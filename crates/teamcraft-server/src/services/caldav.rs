@@ -259,7 +259,7 @@ pub async fn all_resources(
   loop {
     let Some(page) = state
       .database
-      .list_calendar_objects(calendar.id, after, PAGE_SIZE)
+      .list_calendar_objects(calendar.id, after, PAGE_SIZE, false)
       .await?
     else {
       return Ok(Vec::new());

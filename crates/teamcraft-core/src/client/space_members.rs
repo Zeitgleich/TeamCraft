@@ -139,12 +139,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         GroupInfoOutcome::OnServer | GroupInfoOutcome::NotPublished => Ok(true),
       };
     }
-    let is_founded = match self.api.mls_group_info(conversation).await {
-      Ok(_) => true,
-      Err(error) if error.is_not_found() => false,
-      Err(error) => return Err(error.into()),
-    };
-    if is_founded || self.mls_server_epoch(conversation).await? > 0 {
+    if self.is_group_founded(conversation).await? {
       return Ok(false);
     }
     tracing::info!(conversation_id = %conversation, "nobody founded the members group; founding it");
@@ -169,9 +164,23 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       return Ok(false);
     }
     Box::pin(self.pin_own_founding(conversation)).await;
-    let epoch = self.group_or_error(conversation)?.epoch();
-    self.note_member_spans(conversation, &[self.own_member_ids()], &[], epoch)?;
+    self.note_own_founding_span(conversation)?;
     Ok(true)
+  }
+
+  /// Notes this device as the first member of a group it founded.
+  pub(super) fn note_own_founding_span(&mut self, conversation: ConversationId) -> Result<(), CoreError> {
+    let epoch = self.group_or_error(conversation)?.epoch();
+    self.note_member_spans(conversation, &[self.own_member_ids()], &[], epoch)
+  }
+
+  /// Whether a device founded the group already, by what the server holds of it.
+  pub(super) async fn is_group_founded(&mut self, conversation: ConversationId) -> Result<bool, CoreError> {
+    match self.api.mls_group_info(conversation).await {
+      Ok(_) => Ok(true),
+      Err(error) if error.is_not_found() => Ok(self.mls_server_epoch(conversation).await? > 0),
+      Err(error) => Err(error.into()),
+    }
   }
 
   /// The group's epoch on the server.
@@ -379,7 +388,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     conversation: ConversationId,
     update: &MembershipUpdate,
   ) -> Result<(), CoreError> {
-    if !self.is_space_members_group(conversation)? || (update.added.is_empty() && update.removed.is_empty()) {
+    if (update.added.is_empty() && update.removed.is_empty()) || !self.keeps_member_spans(conversation)? {
       return Ok(());
     }
     let epoch = self.group_or_error(conversation)?.epoch();
@@ -409,8 +418,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Whether somebody joining on their own gets the whole history: in a space's members group, yes
   /// (docs/calendar.md §4.2, "History for joiners": every event of the space's team calendars);
   /// the members still take the self-add only from somebody the signed roster vouches for.
+  /// A shared personal calendar is read whole too, by whom its owner lets in (§5.4): by the group
+  /// this device holds, not by the server's word.
   pub(crate) fn joins_with_full_history(&self, conversation: ConversationId) -> Result<bool, CoreError> {
-    self.is_space_members_group(conversation)
+    let is_shared_calendar = self
+      .groups
+      .get(&conversation)
+      .is_some_and(|group| matches!(group.calendar_share(), Ok(Some(_))));
+    Ok(is_shared_calendar || self.is_space_members_group(conversation)?)
   }
 
   /// Notes this device's own merged commit of a space's members group: the devices it added and
@@ -422,7 +437,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     before: &[GroupMember],
     after: &[GroupMember],
   ) -> Result<(), CoreError> {
-    if !self.is_space_members_group(conversation)? {
+    if !self.keeps_member_spans(conversation)? {
       return Ok(());
     }
     let ids = |members: &mut dyn Iterator<Item = &GroupMember>| {
@@ -492,6 +507,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       &changer_key(calendar),
       &ProtectionChanger { counter, user },
     )
+  }
+
+  /// Whether this device notes who was a member when: in every group that seals calendars.
+  fn keeps_member_spans(&mut self, conversation: ConversationId) -> Result<bool, CoreError> {
+    if self.is_space_members_group(conversation)? {
+      return Ok(true);
+    }
+    Ok(self.has_group(conversation)? && self.group_or_error(conversation)?.calendar_share()?.is_some())
   }
 
   /// Whether the conversation is a members group (a space's or the workspace's).

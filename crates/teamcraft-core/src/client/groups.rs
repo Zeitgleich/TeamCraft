@@ -380,7 +380,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // A members group is never a meeting's chat, also not a space-wide meeting's (docs/calendar.md
     // §6.5): the server can't make this device found or manage one as a meeting's. Unknown while
     // offline: the setup is noted below and the chat's kind checked again before anything is made.
-    if self.is_space_members_chat(id).await.unwrap_or(false) {
+    if self.is_calendar_group_chat(id).await.unwrap_or(false) {
       return Ok(true);
     }
     if let Some(meeting) = maybe_meeting {
@@ -390,10 +390,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     self.set_up_meeting_chat_with(id, &admitted).await
   }
 
-  /// Whether `id` is a members group, a space's or the workspace's (as this device knows it, else as
-  /// the server says:
-  /// the server can only make this device leave a chat alone).
-  async fn is_space_members_chat(&mut self, id: ConversationId) -> Result<bool, CoreError> {
+  /// Whether `id` is an encryption group of calendars (as this device knows it, else as the server
+  /// says: the server can only make this device leave a chat alone).
+  async fn is_calendar_group_chat(&mut self, id: ConversationId) -> Result<bool, CoreError> {
     let maybe_kind = self
       .cached_conversations()?
       .get(&id)
@@ -402,10 +401,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       Some(kind) => kind,
       None => self.api.conversation(id).await?.kind,
     };
-    Ok(matches!(
-      kind,
-      ConversationKind::SpaceMembers | ConversationKind::WorkspaceMembers
-    ))
+    Ok(kind.is_members_group())
   }
 
   /// Notes the meeting the app named for a meeting chat, for its founding.
@@ -547,7 +543,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     removed: &[UserId],
   ) -> Result<bool, CoreError> {
     // As in `set_up_meeting_chat_from`.
-    if self.is_space_members_chat(id).await.unwrap_or(false) {
+    if self.is_calendar_group_chat(id).await.unwrap_or(false) {
       return Ok(true);
     }
     if let Some(meeting) = maybe_meeting {
@@ -1417,7 +1413,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // A guest's device adds further devices of its own user only: the members refuse a guest's
     // commit that touches anybody else (e2ee.md §4.6, "What a guest may commit", #1077), so
     // committing another member's new device here would split the group. The members add it.
-    let maybe_only = if self.is_seen_as_guest(conversation).await? {
+    // The same in the group of a shared calendar, where only its owner adds others (docs/calendar.md
+    // §5.4).
+    let maybe_only = if self.is_seen_as_guest(conversation).await? || !self.adds_others(conversation)? {
       Some(self.account.user_id)
     } else {
       None
@@ -1468,6 +1466,18 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     };
     self.remember_member_keys(conversation, &directory, own.at_ms)?;
     Ok(recipients.len())
+  }
+
+  /// Whether this user's device may add further devices of other members: everywhere but in the
+  /// group of a calendar somebody else shares.
+  pub(crate) fn adds_others(&mut self, conversation: ConversationId) -> Result<bool, CoreError> {
+    let me = convert::user(self.account.user_id);
+    Ok(
+      !self
+        .group_or_error(conversation)?
+        .calendar_share()?
+        .is_some_and(|held| held.owner.user_id != me),
+    )
   }
 
   /// Fetches welcomes for this device and joins those groups. Spent key packages aren't deleted
@@ -1863,11 +1873,18 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       && group.strict_roles()?.is_some_and(|roles| {
         teamcraft_crypto::mls::strict_commit_reads_roster(message.payload.as_slice(), &roles)
       });
+    // In the group of a shared calendar only a workspace owner or admin removes somebody else's
+    // devices besides its owner (docs/calendar.md §5.4): whether the signer is one, the roster says.
+    let is_outside_removal = message.kind == MlsMessageKind::Commit
+      && group.calendar_share()?.is_some_and(|held| {
+        let users = teamcraft_crypto::mls::users_named_in_change(message.payload.as_slice());
+        matches!(users.as_slice(), [target, signer] if signer != target && *signer != held.owner.user_id)
+      });
     // A team calendar's protection change is judged on the roster and the policy version it
     // names (crypto review 2, point 3): read them first, as for strict channels.
     let is_protection_commit = message.kind == MlsMessageKind::Commit
       && teamcraft_crypto::mls::calendar_protection_change_of(message.payload.as_slice()).is_some();
-    if reads_roster || is_protection_commit {
+    if reads_roster || is_protection_commit || is_outside_removal {
       // A change a workspace signer may have made in a strict channel: judged on the newest
       // roster, read first (e2ee.md §4.6.2, "Workspace signers"). First, not on a retry:
       // processing spends the epoch's handshake secret, so the commit can't be judged twice. A
@@ -1970,6 +1987,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         self.note_member_changes(conversation, &before, &update)?;
         self.note_space_member_changes(conversation, &update)?;
         self.note_calendar_protection_changes(&update)?;
+        #[cfg(feature = "ui")]
+        if self.is_calendar_share_group(conversation)? {
+          // Who has access, or who is in the group, changed.
+          self.note_calendar_list_stale()?;
+        }
         // Never silent (admin.md §2.4): told from the commit just verified, not from a message.
         let after = self.group_or_error(conversation)?.members()?;
         self.note_admin_joins(
@@ -2071,6 +2093,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         convert::conversation(conversation),
       )?,
     };
+    self.hold_founded_group(conversation, group, maybe_key)
+  }
+
+  /// Keeps a group this device has just founded, with its first content key.
+  pub(super) fn hold_founded_group(
+    &mut self,
+    conversation: ConversationId,
+    group: ConversationGroup,
+    maybe_key: Option<ContentKey>,
+  ) -> Result<(), CoreError> {
     self.groups.insert(conversation, group);
     let ring = self.account.key_bag.ring_mut(convert::conversation(conversation));
     match maybe_key {

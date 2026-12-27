@@ -41,9 +41,9 @@ use teamcraft_crypto::calendar::{
 };
 use teamcraft_proto::synced_settings::{SettingWrite, SettingWriteKind};
 use teamcraft_proto::{
-  Base64Bytes, CalendarEntryKind, CalendarEventId, CalendarId, CalendarOccurrenceKey, CalendarPayload,
-  DeleteCalendarObjectRequest, ErrorCode, ICalendarText, PutCalendarObjectRequest, ReminderChannel,
-  SealedCalendarPayload,
+  Base64Bytes, CalendarEntryKind, CalendarEventId, CalendarId, CalendarObjectWriteResponse,
+  CalendarOccurrenceKey, CalendarPayload, DeleteCalendarObjectRequest, ErrorBody, ErrorCode, ICalendarText,
+  PutCalendarObjectRequest, ReminderChannel, SealedCalendarPayload,
 };
 
 use super::Client;
@@ -68,6 +68,16 @@ struct MergeNotice {
   title: String,
   fields: Vec<String>,
   maybe_losing: Option<EntryDraft>,
+}
+
+/// What came of sealing an object of a shared calendar again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reseal {
+  Sealed,
+  /// The server holds something else than this device by now.
+  Outdated,
+  /// This device lacks what sealing it takes (an override whose series is gone).
+  Impossible,
 }
 
 /// What a sealed write went up as.
@@ -381,7 +391,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         },
         Err(error) => {
           tracing::warn!(calendar_id = %write.calendar_id, %error, "a calendar write failed");
-          self.fail_write(&key, write, WriteFailure::Refused)?;
+          self.fail_write(write, WriteFailure::Refused)?;
         },
       }
     }
@@ -405,8 +415,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// The user's reminders of an entry (§8): part of a personal entry; on a team calendar this
   /// user's own choice in the account data, not a change of the shared entry.
   pub fn set_entry_reminders(&mut self, entry: &EntryRef, rows: Vec<ReminderDraft>) -> Result<(), CoreError> {
-    let calendar = self.writable_calendar(entry.calendar_id)?;
-    if calendar.server.kind.is_group() {
+    let calendar = self.known_calendar(entry.calendar_id)?;
+    if calendar.has_own_reminders() {
       let key = calendar_store::reminder_choice_key(entry.calendar_id, entry.event_id);
       self.update_account_data(|data, now| {
         data.calendar_reminders.insert(
@@ -581,7 +591,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     now: Timestamp,
   ) -> Result<(), CoreError> {
     entry.set_stamp(now);
-    if calendar.server.kind.is_group() {
+    if calendar.server.kind.is_group() || calendar.is_shared_personal() {
       // The creator travels with the entry (docs/calendar.md §4.2b): the series' for an override,
       // this user for a new entry.
       let series_key = calendar_store::object_key(calendar.server.id, event, None);
@@ -635,7 +645,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       None => {
         let (base_revision, maybe_base_ical) = match &maybe_stored {
           Some(object) if object.maybe_parked.is_none() || object.revision > 0 => {
-            (object.revision, object.maybe_ical.clone())
+            (object.write_base(), object.maybe_ical.clone())
           },
           _ => (0, None),
         };
@@ -672,7 +682,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     let maybe_pending = calendar_store::pending(&self.store, &key)?;
     let (base_revision, maybe_base_ical) = maybe_pending.as_ref().map_or_else(
-      || (object.revision, object.maybe_ical.clone()),
+      || (object.write_base(), object.maybe_ical.clone()),
       |pending| (pending.base_revision, pending.maybe_base_ical.clone()),
     );
     let write = PendingWrite {
@@ -784,12 +794,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// conflict, held for a confirmation, keys not here yet, or failed for good).
   async fn send_calendar_write(&mut self, key: &str, mut write: PendingWrite) -> Result<bool, CoreError> {
     let Some(mut calendar) = calendar_store::calendar(&self.store, write.calendar_id)? else {
-      self.fail_write(key, write, WriteFailure::CalendarGone)?;
+      self.fail_write(write, WriteFailure::CalendarGone)?;
       return Ok(false);
     };
     if calendar.server.is_archived {
-      self.fail_write(key, write, WriteFailure::Archived)?;
+      self.fail_write(write, WriteFailure::Archived)?;
       return Ok(false);
+    }
+    if calendar.is_shared_personal() && calendar.sharing_state().is_none() {
+      // This device isn't in the group yet: the edit waits, and is sealed there (§5.4).
+      return self.hold_write(write);
     }
     let synced = token_position(calendar.maybe_token.as_ref()).max(write.base_revision);
     let state = self.calendar_plaintext_state(&calendar)?;
@@ -822,7 +836,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           .as_ref()
           .filter(|sent| sent.base_revision == write.base_revision)
           .and_then(|sent| match &sent.maybe_payload {
-            Some(CalendarPayload::Sealed(sealed)) => Some(sealed.clone()),
+            // Never again in the old form once the calendar is shared.
+            Some(CalendarPayload::Sealed(sealed))
+              if sealed.maybe_mls_epoch.is_some() == calendar.sealing_group().is_some() =>
+            {
+              Some(sealed.clone())
+            },
             _ => None,
           });
         match maybe_reused {
@@ -833,7 +852,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
               Some((sealed.order, sealed.position)),
             ),
             None => {
-              self.fail_write(key, write, WriteFailure::NoKeys)?;
+              self.fail_write(write, WriteFailure::NoKeys)?;
               return Ok(false);
             },
           },
@@ -845,11 +864,86 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_payload: maybe_payload.clone(),
     });
     calendar_store::put_pending(&self.store, &write)?;
-    let answer = match &write.op {
-      PendingOp::Put { .. } => {
-        let Some(payload) = maybe_payload else {
-          return Ok(false);
-        };
+    match self.post_calendar_write(&write).await {
+      Ok(answer) => {
+        self.take_own_write(&mut calendar, key, &write, answer.object.revision, maybe_seal)?;
+        calendar_store::drop_pending(&self.store, key)?;
+        Ok(true)
+      },
+      Err(error) if error.is_version_conflict() => {
+        self.resolve_calendar_conflict(key, write).await?;
+        Ok(false)
+      },
+      Err(error) if error.is_transient() => Err(error.into()),
+      Err(error) if error.error_code() == Some(&ErrorCode::CalendarShared) => {
+        // Shared on another device since: this one hears of it now, joins the group and seals the
+        // same edit there (§5.4).
+        write.maybe_sent = None;
+        self.note_calendar_list_stale()?;
+        self.hold_write(write)
+      },
+      Err(error) => {
+        let reason = failure_of(&error);
+        tracing::warn!(calendar_id = %write.calendar_id, %error, "the server refused a calendar write");
+        self.fail_write(write, reason)?;
+        Ok(false)
+      },
+    }
+  }
+
+  /// Seals an object of a shared calendar again as it is, signed by this device (docs/calendar.md
+  /// §5.4): one from before the first share, or one a former editor wrote last. The user's own
+  /// waiting change of the entry stays in the outbox, on top of the new revision.
+  pub(super) async fn reseal_object(&mut self, object: &StoredObject) -> Result<Reseal, CoreError> {
+    let Some(mut calendar) = calendar_store::calendar(&self.store, object.calendar_id)? else {
+      return Ok(Reseal::Impossible);
+    };
+    let Some(mut write) = PendingWrite::reseal_of(object) else {
+      return Ok(Reseal::Impossible);
+    };
+    let synced = token_position(calendar.maybe_token.as_ref()).max(write.base_revision);
+    let Some(sealed) = self.seal_write(&calendar, &mut write, 0, synced).await? else {
+      return Ok(Reseal::Impossible);
+    };
+    write.maybe_sent = Some(SentWrite {
+      base_revision: write.base_revision,
+      maybe_payload: Some(CalendarPayload::Sealed(sealed.payload.clone())),
+    });
+    let revision = match self.post_calendar_write(&write).await {
+      Ok(answer) => answer.object.revision,
+      Err(error) if error.is_version_conflict() => return Ok(Reseal::Outdated),
+      Err(error) => return Err(error.into()),
+    };
+    let key = calendar_store::object_key(
+      object.calendar_id,
+      object.event_id,
+      object.maybe_occurrence.as_ref(),
+    );
+    self.take_own_write(
+      &mut calendar,
+      &key,
+      &write,
+      revision,
+      Some((sealed.order, sealed.position)),
+    )?;
+    if let Some(mut waiting) = calendar_store::pending(&self.store, &key)?
+      && waiting.base_revision == object.write_base()
+    {
+      waiting.base_revision = revision;
+      waiting.maybe_sent = None;
+      calendar_store::put_pending(&self.store, &waiting)?;
+    }
+    Ok(Reseal::Sealed)
+  }
+
+  /// Sends a write as [`PendingWrite::maybe_sent`] holds it.
+  async fn post_calendar_write(&self, write: &PendingWrite) -> Result<CalendarObjectWriteResponse, ApiError> {
+    let maybe_payload = write
+      .maybe_sent
+      .as_ref()
+      .and_then(|sent| sent.maybe_payload.clone());
+    match (&write.op, maybe_payload) {
+      (PendingOp::Put { .. }, Some(payload)) => {
         let request = PutCalendarObjectRequest {
           device_id: self.account.device_id,
           maybe_occurrence: write.maybe_occurrence.clone(),
@@ -862,7 +956,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           .put_calendar_object(write.calendar_id, write.event_id, &request)
           .await
       },
-      PendingOp::Delete => {
+      (PendingOp::Put { .. }, None) => Err(ApiError::Status {
+        status: 400,
+        maybe_body: Some(ErrorBody::new(
+          ErrorCode::InvalidRequest,
+          "an entry without content",
+        )),
+        maybe_retry_after: None,
+      }),
+      (PendingOp::Delete, maybe_payload) => {
         let request = DeleteCalendarObjectRequest {
           device_id: self.account.device_id,
           maybe_occurrence: write.maybe_occurrence.clone(),
@@ -877,24 +979,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           .delete_calendar_object(write.calendar_id, write.event_id, &request)
           .await
       },
-    };
-    match answer {
-      Ok(answer) => {
-        self.take_own_write(&mut calendar, key, &write, answer.object.revision, maybe_seal)?;
-        Ok(true)
-      },
-      Err(error) if error.is_version_conflict() => {
-        self.resolve_calendar_conflict(key, write).await?;
-        Ok(false)
-      },
-      Err(error) if error.is_transient() => Err(error.into()),
-      Err(error) => {
-        let reason = failure_of(&error);
-        tracing::warn!(calendar_id = %write.calendar_id, %error, "the server refused a calendar write");
-        self.fail_write(key, write, reason)?;
-        Ok(false)
-      },
     }
+  }
+
+  /// Keeps a write for a later round.
+  fn hold_write(&self, mut write: PendingWrite) -> Result<bool, CoreError> {
+    write.next_attempt_ms = self.now_ms().saturating_add(RETRY_BASE_MS);
+    calendar_store::put_pending(&self.store, &write)?;
+    Ok(false)
   }
 
   /// Seals a write for an encrypted calendar. `None`: the keys aren't on this device.
@@ -918,6 +1010,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         return Ok(None);
       }
       Some(group)
+    } else if calendar.is_shared_personal() {
+      match calendar.sealing_group() {
+        Some(group) if self.has_group(group)? => Some(group),
+        _ => return Ok(None),
+      }
     } else {
       if !self.ensure_calendar_ring(calendar, false).await? {
         return Ok(None);
@@ -1023,10 +1120,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         &mut OsRng,
       )?,
     };
-    let order = match sealed.maybe_epoch {
-      Some(epoch) => epoch,
-      None => self.ring_position(calendar.server.id, sealed.content_key_id),
-    };
+    let order = self.key_order_of(calendar, sealed.maybe_epoch, sealed.content_key_id);
     Ok(Some(Sealed {
       payload: SealedCalendarPayload {
         content_key_id: Base64Bytes::new(sealed.content_key_id.as_bytes().to_vec()),
@@ -1065,10 +1159,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       &self.account.device,
       &mut OsRng,
     )?;
-    let order = match sealed.maybe_epoch {
-      Some(epoch) => epoch,
-      None => self.ring_position(calendar.server.id, sealed.content_key_id),
-    };
+    let order = self.key_order_of(calendar, sealed.maybe_epoch, sealed.content_key_id);
     Ok(Sealed {
       payload: SealedCalendarPayload {
         content_key_id: Base64Bytes::new(sealed.content_key_id.as_bytes().to_vec()),
@@ -1080,7 +1171,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     })
   }
 
-  fn ring_position(&self, calendar: CalendarId, key: teamcraft_crypto::content_key::ContentKeyId) -> u64 {
+  pub(super) fn ring_position(
+    &self,
+    calendar: CalendarId,
+    key: teamcraft_crypto::content_key::ContentKeyId,
+  ) -> u64 {
     self
       .account
       .key_bag
@@ -1133,26 +1228,25 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       writer_device_id: self.account.device_id,
       is_first_seen_after_removal: false,
       maybe_parked: None,
+      maybe_sealed_epoch: match write.maybe_sent.as_ref().map(|sent| &sent.maybe_payload) {
+        Some(Some(CalendarPayload::Sealed(sealed))) => sealed.maybe_mls_epoch,
+        _ => None,
+      },
+      maybe_refused_revision: None,
+      is_gone: false,
     };
-    calendar_store::put_object(&self.store, &object)?;
-    calendar_store::drop_pending(&self.store, key)
+    calendar_store::put_object(&self.store, &object)
   }
 
   /// Somebody else wrote the object since this write's base: read their version, merge, try again.
   async fn resolve_calendar_conflict(&mut self, key: &str, mut write: PendingWrite) -> Result<(), CoreError> {
     write.attempts = write.attempts.saturating_add(1);
     if write.attempts > MAX_CONFLICT_ROUNDS {
-      return self.fail_write(key, write, WriteFailure::Refused);
+      return self.fail_write(write, WriteFailure::Refused);
     }
     // Theirs comes in through the change feed, judged like any object.
+    self.note_calendar_stale(write.calendar_id)?;
     Box::pin(self.sync_calendars(false)).await?;
-    if let Some(mut calendar) = calendar_store::calendar(&self.store, write.calendar_id)?
-      && !calendar.is_stale
-    {
-      calendar.is_stale = true;
-      calendar_store::put_calendar(&self.store, &calendar)?;
-      Box::pin(self.sync_calendars(false)).await?;
-    }
     let maybe_theirs =
       calendar_store::object(&self.store, key)?.filter(|object| object.maybe_parked.is_none());
     write.maybe_sent = None;
@@ -1162,13 +1256,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         return calendar_store::drop_pending(&self.store, key);
       },
       (PendingOp::Delete, Some(theirs)) => {
-        write.base_revision = theirs.revision;
+        write.base_revision = theirs.write_base();
         write.maybe_base_ical = theirs.maybe_ical;
       },
       (PendingOp::Put { .. }, None) => {},
       (PendingOp::Put { .. }, Some(theirs)) if theirs.is_deleted || theirs.maybe_ical.is_none() => {
         // Deleted meanwhile: this device's version comes back as the newer write.
-        write.base_revision = theirs.revision;
+        write.base_revision = theirs.write_base();
         write.maybe_base_ical = None;
       },
       (PendingOp::Put { ical }, Some(theirs)) => {
@@ -1196,7 +1290,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           )?;
         }
         write.op = PendingOp::Put { ical: merged };
-        write.base_revision = theirs.revision;
+        write.base_revision = theirs.write_base();
         write.maybe_base_ical = Some(theirs_text);
       },
     }
@@ -1204,17 +1298,22 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     calendar_store::note_changed(&self.store)
   }
 
-  fn fail_write(
-    &mut self,
-    key: &str,
-    mut write: PendingWrite,
-    reason: WriteFailure,
-  ) -> Result<(), CoreError> {
+  fn fail_write(&mut self, mut write: PendingWrite, reason: WriteFailure) -> Result<(), CoreError> {
     write.state = PendingState::Failed { reason };
     write.maybe_sent = None;
     calendar_store::put_pending(&self.store, &write)?;
-    let _ = key;
     calendar_store::note_changed(&self.store)
+  }
+
+  /// Has the calendar read again before anything else is decided about it.
+  pub(super) fn note_calendar_stale(&self, calendar: CalendarId) -> Result<(), CoreError> {
+    if let Some(mut stored) = calendar_store::calendar(&self.store, calendar)?
+      && !stored.is_stale
+    {
+      stored.is_stale = true;
+      calendar_store::put_calendar(&self.store, &stored)?;
+    }
+    Ok(())
   }
 
   fn writable_calendar(&self, calendar: CalendarId) -> Result<StoredCalendar, CoreError> {
@@ -1222,6 +1321,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .ok_or_else(|| CoreError::InvalidRequest(format!("calendar {calendar} isn't known on this device")))?;
     if stored.server.is_archived {
       return Err(CoreError::InvalidRequest("the calendar is archived".into()));
+    }
+    if !stored.can_write() {
+      return Err(CoreError::InvalidRequest(
+        "the calendar is shared with this user to read only".into(),
+      ));
     }
     Ok(stored)
   }
@@ -1231,20 +1335,20 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 }
 
-/// An override of `series` at the occurrence `key`: the series' values at that occurrence.
-/// On a team calendar the reminders of the shared entry stay as they were (a new entry gets none):
-/// each member's own reminders are their account data (§8, `set_entry_reminders`), so an editor
+/// On a team calendar, and one somebody shares with the user, the reminders of the shared entry stay
+/// as they were (a new entry gets none): each member's own reminders are their account data (§8, `set_entry_reminders`), so an editor
 /// showing them never writes them into the shared entry.
 fn keep_shared_reminders(
   calendar: &StoredCalendar,
   maybe_base: Option<&CalendarEntry>,
   entry: &mut CalendarEntry,
 ) {
-  if calendar.server.kind.is_group() {
+  if calendar.has_own_reminders() {
     entry.reminders = maybe_base.map(|base| base.reminders.clone()).unwrap_or_default();
   }
 }
 
+/// An override of `series` at the occurrence `key`: the series' values at that occurrence.
 fn override_of(series: &CalendarEntry, key: &str) -> Option<CalendarEntry> {
   let occurrence = find_occurrence(series, key)?;
   let mut entry = series.clone();
@@ -1382,7 +1486,7 @@ fn failure_of(error: &ApiError) -> WriteFailure {
   }
 }
 
-fn retry_delay_ms(attempts: u32) -> i64 {
+pub(super) fn retry_delay_ms(attempts: u32) -> i64 {
   let shift = attempts.saturating_sub(1).min(10);
   RETRY_BASE_MS.saturating_mul(1_i64 << shift).min(RETRY_MAX_MS)
 }

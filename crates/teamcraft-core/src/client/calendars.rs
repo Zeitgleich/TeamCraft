@@ -29,7 +29,7 @@ use teamcraft_crypto::calendar::{
   Authorship, CalendarCryptoError, CalendarKeyRing, CalendarProtection as CryptoProtection, DeviceListing,
   KeyStanding, ObjectAddress, OccurrenceKey, OpeningKeys, ProtectionAdvance, ProtectionSwitch, SealInfo,
   SealedObject, SeriesSecret, SignedProtectionSwitch, TeamWriterFacts, Writer, accept_protection_switch,
-  check_revision, judge_personal_writer, judge_team_writer, open_object, open_tombstone,
+  check_revision, judge_personal_writer, judge_share_writer, judge_team_writer, open_object, open_tombstone,
 };
 use teamcraft_crypto::content_key::ContentKeyId;
 use teamcraft_crypto::identity::DeviceSigningPublicKey;
@@ -60,6 +60,9 @@ const QUEUED_UPDATES_KEY: &str = "calendar_updates";
 /// At most this many calendars' events wait for the round; past it the whole list is read again,
 /// which covers them all, so a flood of events can't grow the record without bound.
 const MAX_QUEUED_UPDATES: usize = 256;
+/// Where the epochs of a shared personal calendar's group begin in the order of its keys: after
+/// every key of the owner's own ring, which sealed the calendar before.
+const SHARED_KEY_ORDER: u64 = 1 << 32;
 
 /// What came of switching a calendar's protection (docs/calendar.md §5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -389,6 +392,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let attempts = self.settings.max_commit_attempts.max(1);
     for _ in 0..attempts {
       let stored = self.known_calendar(calendar)?;
+      if stored.is_shared_with_me() {
+        return Err(CoreError::InvalidRequest(
+          "only its owner changes a calendar".into(),
+        ));
+      }
       let (name, color) = (stored.name(), stored.color());
       let is_detail_change = changes.maybe_name.is_some() || changes.color != ColorChange::Keep;
       let new_color = match &changes.color {
@@ -415,7 +423,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
             .as_ref()
             .map_or(0, |opened| opened.version)
             .saturating_add(1);
-          Some(self.seal_personal_details(calendar, &new_name, new_color, version)?)
+          Some(self.seal_personal_details(&stored, &new_name, new_color, version)?)
         },
       };
       let new_rule = changes
@@ -490,6 +498,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     maybe_shared_name: Option<&str>,
   ) -> Result<ProtectionSwitchOutcome, CoreError> {
     let stored = self.known_calendar(calendar)?;
+    if stored.is_shared_personal() {
+      // Shared with people or open for calendar apps, not both (docs/calendar.md §5.4).
+      return Ok(if is_readable {
+        ProtectionSwitchOutcome::Refused
+      } else {
+        ProtectionSwitchOutcome::Unchanged
+      });
+    }
     let is_team = stored.server.kind.is_group();
     let protection = if is_readable {
       CryptoProtection::ServerReadable
@@ -604,6 +620,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         calendar.server.protection_counter,
       ));
     }
+    if calendar.is_shared_personal() {
+      return Ok((false, 0));
+    }
     Ok(match calendar.maybe_seen_switch {
       Some(switch) => (switch.is_readable, switch.counter),
       None => (false, 0),
@@ -676,7 +695,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Stores the server's record of a calendar, checking a personal calendar's protection record
   /// and opening its sealed name, and a team calendar's anchor. A team calendar whose anchor
   /// doesn't hold isn't kept (`None`): the server can't invent, move or rename one (e2ee.md §4.15).
-  async fn take_listed_calendar(
+  pub(super) async fn take_listed_calendar(
     &mut self,
     mut server: CalendarResponse,
   ) -> Result<Option<StoredCalendar>, CoreError> {
@@ -712,21 +731,25 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         is_admin: self.workspace()?.is_admin(me),
       });
     }
-    if let Some(opened) = self
-      .open_personal_details(&server, stored.maybe_opened_details.as_ref())
-      .await?
-    {
-      stored.maybe_opened_details = Some(opened);
-    }
-    stored.is_waiting_for_access = match (server.kind.is_group(), server.maybe_conversation_id) {
-      (false, _) => false,
-      (true, Some(group)) => !self.has_group(group)?,
-      (true, None) => true,
-    };
     if stored.maybe_token.as_ref() != Some(&server.sync_token) {
       stored.is_stale = true;
     }
     stored.server = server;
+    if stored.server.kind == CalendarKind::Personal {
+      let had_access = stored.sharing_state().is_some();
+      stored.maybe_sharing = self.read_sharing(&stored).await?;
+      // The entries that waited for the group can be judged now.
+      stored.is_stale |= !had_access && stored.sharing_state().is_some();
+    }
+    if let Some(opened) = self.open_personal_details(&stored).await? {
+      stored.maybe_opened_details = Some(opened);
+    }
+    stored.is_waiting_for_access = match (stored.server.kind.is_group(), stored.server.maybe_conversation_id)
+    {
+      (false, _) => stored.is_shared_personal() && stored.sharing_state().is_none(),
+      (true, Some(group)) => !self.has_group(group)?,
+      (true, None) => true,
+    };
     self.check_protection_record(&mut stored).await?;
     if stored.server.kind.is_group() {
       // The group's context decides; the server's field only mirrors it (§5.1).
@@ -754,7 +777,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// Reads the calendar list: new and changed calendars kept, gone ones forgotten (with what this
   /// device kept of them), the default calendar made once.
-  async fn refresh_calendar_list(&mut self) -> Result<bool, CoreError> {
+  pub(super) async fn refresh_calendar_list(&mut self) -> Result<bool, CoreError> {
     let listed = self.api.list_calendars().await?.calendars;
     let mut gone: BTreeSet<CalendarId> = calendar_store::calendars(&self.store)?
       .into_iter()
@@ -789,7 +812,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     let has_default = calendar_store::calendars(&self.store)?
       .iter()
-      .any(|calendar| calendar.server.kind == CalendarKind::Personal && calendar.server.is_default);
+      .any(StoredCalendar::is_own_default);
     if has_default {
       return Ok(false);
     }
@@ -828,7 +851,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// Reads one calendar's changes since its token, or lists it fully without one (or when the
   /// token expired), then tries the parked objects again.
-  async fn sync_calendar(&mut self, id: CalendarId) -> Result<bool, CoreError> {
+  pub(super) async fn sync_calendar(&mut self, id: CalendarId) -> Result<bool, CoreError> {
     let Some(mut calendar) = calendar_store::calendar(&self.store, id)? else {
       return Ok(false);
     };
@@ -890,7 +913,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     // A first or full listing announces nothing: it isn't news.
     calendar.is_reading_news = false;
     let id = calendar.server.id;
-    let mut query = ListCalendarObjectsQuery::default();
+    let mut query = ListCalendarObjectsQuery {
+      with_deleted: calendar.is_complete_copy,
+      ..ListCalendarObjectsQuery::default()
+    };
     let mut maybe_first_token = None;
     let mut listed = BTreeSet::new();
     let mut is_changed = false;
@@ -912,12 +938,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     for object in calendar_store::objects(&self.store, id)? {
       let key = calendar_store::object_key(id, object.event_id, object.maybe_occurrence.as_ref());
-      if !listed.contains(&key) && !object.is_deleted && object.maybe_parked.is_none() {
+      // A complete copy also lists the deletions: one left out is no longer on the server.
+      let is_known_gone = object.is_gone || (object.is_deleted && !calendar.is_complete_copy);
+      if !listed.contains(&key) && !is_known_gone && object.maybe_parked.is_none() {
+        let was_deleted = object.is_deleted;
         let mut gone = object;
         gone.is_deleted = true;
+        gone.is_gone = true;
         gone.maybe_ical = None;
+        is_changed |= !was_deleted;
         calendar_store::put_object(&self.store, &gone)?;
-        is_changed = true;
       }
     }
     let Some(first_token) = maybe_first_token else {
@@ -981,8 +1011,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           %reason,
           "refused a calendar object"
         );
-        if let Some(mut existing) = maybe_existing.filter(|existing| existing.maybe_parked.is_some()) {
+        if let Some(mut existing) = maybe_existing {
           existing.maybe_parked = None;
+          existing.maybe_refused_revision = Some(object.revision);
           calendar_store::put_object(&self.store, &existing)?;
         }
         Ok(false)
@@ -999,7 +1030,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     maybe_existing: Option<&StoredObject>,
     stored: &StoredObject,
   ) -> Result<(), CoreError> {
-    if !calendar.server.kind.is_group() || object.writer_user_id == self.account.user_id {
+    let has_others = calendar.server.kind.is_group() || calendar.is_shared_personal();
+    if !has_others || object.writer_user_id == self.account.user_id {
       return Ok(());
     }
     let settings = calendar_store::settings(&self.account_data());
@@ -1051,6 +1083,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     object: &CalendarObjectResponse,
     maybe_existing: Option<&StoredObject>,
   ) -> Result<Judged, CoreError> {
+    if let Some(judged) = judge_shared_form(calendar, object) {
+      return Ok(judged);
+    }
     match &object.maybe_payload {
       Some(CalendarPayload::Plain { ical }) if !object.is_deleted => Ok(Judged::Taken(Box::new(
         plain_object(object, ical.as_str(), maybe_existing),
@@ -1127,7 +1162,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       None
     };
     let opened = {
-      let keys = match self.opening_keys(calendar) {
+      let keys = match self.opening_keys(calendar, sealed.maybe_epoch.is_some()) {
         Some(keys) => keys,
         None => return Ok(Judged::Parked),
       };
@@ -1218,6 +1253,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       writer_device_id: object.writer_device_id,
       is_first_seen_after_removal,
       maybe_parked: None,
+      maybe_sealed_epoch: info.maybe_epoch,
+      maybe_refused_revision: None,
+      is_gone: false,
     })))
   }
 
@@ -1309,6 +1347,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         is_first_seen_after_removal,
       )));
     }
+    if let (Some(epoch), Some(sharing)) = (info.maybe_epoch, calendar.maybe_sharing.as_ref()) {
+      return self
+        .judge_shared_writer(calendar, sharing.group, epoch, object, info, maybe_seen_flag)
+        .await;
+    }
     let me = self.account.user_id;
     let listing = self
       .own_device_listing(object.writer_device_id, maybe_seen_flag)
@@ -1327,6 +1370,80 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       judge_personal_writer(info, convert::user(me), writer, listing, key),
       is_first_seen,
     )))
+  }
+
+  /// The verdict on an entry in the group of a shared personal calendar (docs/calendar.md §5.4): by
+  /// the owner's signed list, as this device has it now. `None` while it can't tell: it isn't in the
+  /// group, or the entry is of an epoch it hasn't reached, whose list may give the writer the right.
+  async fn judge_shared_writer(
+    &mut self,
+    calendar: &StoredCalendar,
+    group: teamcraft_proto::ConversationId,
+    epoch: u64,
+    object: &CalendarObjectResponse,
+    info: &SealInfo,
+    maybe_seen_flag: Option<bool>,
+  ) -> Result<Option<(Result<Authorship, CalendarCryptoError>, bool)>, CoreError> {
+    let Some(held) = self.verified_share(calendar, group)? else {
+      return Ok(None);
+    };
+    if epoch > self.group_or_error(group)?.epoch() {
+      return Ok(None);
+    }
+    let maybe_signer =
+      self.calendar_signer_standing(group, object.writer_user_id, object.writer_device_id)?;
+    let writer = convert::user(object.writer_user_id);
+    // Seen only now, though its writer's device is gone or the writer lost the right to edit.
+    let is_first_seen_after_loss = maybe_seen_flag.unwrap_or_else(|| {
+      maybe_signer.is_some_and(|signer| signer.maybe_removed_epoch.is_some())
+        || held
+          .access
+          .former_editors()
+          .iter()
+          .any(|former| former.user_id == writer)
+    });
+    let facts = TeamWriterFacts {
+      maybe_signer,
+      key: KeyStanding {
+        maybe_superseded_at_revision: calendar.superseded_at(self.key_order(calendar, info)),
+        maybe_epochs: self.key_epoch_span(group, info.content_key_id)?,
+      },
+      is_first_seen_after_removal: is_first_seen_after_loss,
+    };
+    let verdict = judge_share_writer(
+      info,
+      held.owner.user_id,
+      writer,
+      &held.access,
+      facts,
+      is_first_seen_after_loss,
+    );
+    Ok(Some((verdict, is_first_seen_after_loss)))
+  }
+
+  /// Where a device of `user` stands on their signed device list: a calendar's owner, this user or
+  /// somebody else.
+  pub(super) async fn calendar_owner_listing(
+    &mut self,
+    user: UserId,
+    device: DeviceId,
+  ) -> Result<DeviceListing, CoreError> {
+    if user == self.account.user_id {
+      return self.own_device_listing(device, Some(false)).await;
+    }
+    let directory = self.trusted_directory([user]).await?;
+    let is_listed = self.stored_device_lists(&directory, &[user]).iter().any(|list| {
+      !list.is_revoked(convert::device(device))
+        && list
+          .devices()
+          .iter()
+          .any(|entry| entry.device_id == convert::device(device))
+    });
+    Ok(if is_listed {
+      DeviceListing::Listed
+    } else {
+      DeviceListing::Unlisted
+    })
   }
 
   /// Where one of this user's devices stands on their signed device list.
@@ -1395,14 +1512,20 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(None)
   }
 
-  /// The keys that open the calendar's objects: the personal ring, or the members group's.
-  fn opening_keys(&self, calendar: &StoredCalendar) -> Option<OpeningKeys<'_>> {
-    match calendar.server.kind {
-      CalendarKind::Team | CalendarKind::Workspace => calendar
-        .server
-        .maybe_conversation_id
-        .and_then(|group| self.account.key_bag.ring(convert::conversation(group)))
+  /// The keys that open an object of the calendar: the owner's personal ring, or the group's (of the
+  /// members, or of a shared personal calendar for what `is_sealed_in_group`).
+  pub(super) fn opening_keys(
+    &self,
+    calendar: &StoredCalendar,
+    is_sealed_in_group: bool,
+  ) -> Option<OpeningKeys<'_>> {
+    match calendar.sealing_group() {
+      Some(group) if calendar.server.kind.is_group() || is_sealed_in_group => self
+        .account
+        .key_bag
+        .ring(convert::conversation(group))
         .map(OpeningKeys::Team),
+      None if calendar.server.kind.is_group() => None,
       _ => self
         .account
         .key_bag
@@ -1411,18 +1534,23 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
   }
 
-  /// The order of the key an object was sealed under: the epoch (team) or its place in the ring.
+  /// The order of the key an object was sealed under: the epoch (a group's key) or its place in the
+  /// owner's ring.
   pub(crate) fn key_order(&self, calendar: &StoredCalendar, info: &SealInfo) -> u64 {
-    if let Some(epoch) = info.maybe_epoch {
-      return epoch;
+    self.key_order_of(calendar, info.maybe_epoch, info.content_key_id)
+  }
+
+  pub(super) fn key_order_of(
+    &self,
+    calendar: &StoredCalendar,
+    maybe_epoch: Option<u64>,
+    key_id: ContentKeyId,
+  ) -> u64 {
+    match maybe_epoch {
+      Some(epoch) if calendar.server.kind == CalendarKind::Personal => SHARED_KEY_ORDER.saturating_add(epoch),
+      Some(epoch) => epoch,
+      None => self.ring_position(calendar.server.id, key_id),
     }
-    self
-      .account
-      .key_bag
-      .calendar_ring(convert::calendar(calendar.server.id))
-      .and_then(|ring| ring.keys().iter().position(|key| key.id() == info.content_key_id))
-      .and_then(|position| u64::try_from(position).ok())
-      .unwrap_or(0)
   }
 
   /// Checks a personal calendar's protection record and keeps the highest verified switch (never
@@ -1434,7 +1562,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// account's first applies it by itself, with a quiet line; only a device restored from a backup
   /// alone that first sees the calendar readable asks once (`ServerReadableUnconfirmed`).
   async fn check_protection_record(&mut self, calendar: &mut StoredCalendar) -> Result<(), CoreError> {
-    if calendar.server.kind != CalendarKind::Personal {
+    // The owner's record; a shared calendar stays encrypted without one (docs/calendar.md §5.4).
+    if !calendar.is_own_personal() || calendar.is_shared_personal() {
       return Ok(());
     }
     let calendar_key = calendar.server.id.to_string();
@@ -1692,7 +1821,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         maybe_series_secret: None,
         entry_kind: object.entry_kind.clone(),
         op: PendingOp::Put { ical: text.clone() },
-        base_revision: object.revision,
+        base_revision: object.write_base(),
         maybe_base_ical: Some(text),
         maybe_sent: None,
         state: PendingState::Waiting,
@@ -1713,7 +1842,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     )
   }
 
-  fn known_calendar(&self, calendar: CalendarId) -> Result<StoredCalendar, CoreError> {
+  pub(super) fn known_calendar(&self, calendar: CalendarId) -> Result<StoredCalendar, CoreError> {
     calendar_store::calendar(&self.store, calendar)?
       .ok_or_else(|| CoreError::InvalidRequest(format!("calendar {calendar} isn't known on this device")))
   }
@@ -1734,6 +1863,39 @@ pub(crate) enum PlaintextState {
   NeedsConfirmation,
   /// Readable by the context, but the signed policy no longer allows it: nothing goes up.
   Held,
+}
+
+/// What the form of an object already settles in a shared personal calendar (docs/calendar.md
+/// §5.4): only what is sealed in its group counts, but for the owner's devices until everything is
+/// sealed again. `None`: it goes on to be opened and judged.
+fn judge_shared_form(calendar: &StoredCalendar, object: &CalendarObjectResponse) -> Option<Judged> {
+  if calendar.server.kind != CalendarKind::Personal {
+    return None;
+  }
+  let is_sealed_in_group = matches!(&object.maybe_payload, Some(CalendarPayload::Sealed(sealed)) if sealed.maybe_mls_epoch.is_some());
+  if !calendar.is_shared_personal() {
+    // This device hasn't heard of the sharing yet.
+    return is_sealed_in_group.then_some(Judged::Parked);
+  }
+  if calendar.sharing_state().is_none() {
+    return Some(Judged::Parked);
+  }
+  if is_sealed_in_group {
+    return None;
+  }
+  if !calendar.takes_unshared_objects() {
+    return Some(Judged::Refused(
+      "an entry of a shared calendar that isn't sealed in its group".into(),
+    ));
+  }
+  // Plaintext the calendar had while calendar apps could read it, and never otherwise: sealing it
+  // again puts the owner's signature on it.
+  let was_readable = calendar
+    .maybe_seen_switch
+    .is_some_and(|switch| switch.counter > 0);
+  let is_plain = matches!(&object.maybe_payload, Some(CalendarPayload::Plain { .. }));
+  (is_plain && !was_readable)
+    .then(|| Judged::Refused("plaintext in a calendar that was always encrypted".into()))
 }
 
 /// An object of a readable calendar: plaintext, nobody's signature.
@@ -1763,6 +1925,9 @@ fn plain_object(
     writer_device_id: object.writer_device_id,
     is_first_seen_after_removal: false,
     maybe_parked: None,
+    maybe_sealed_epoch: None,
+    maybe_refused_revision: None,
+    is_gone: false,
   }
 }
 
@@ -1785,6 +1950,9 @@ fn placeholder(object: &CalendarObjectResponse) -> StoredObject {
     writer_device_id: object.writer_device_id,
     is_first_seen_after_removal: false,
     maybe_parked: None,
+    maybe_sealed_epoch: None,
+    maybe_refused_revision: None,
+    is_gone: false,
   }
 }
 

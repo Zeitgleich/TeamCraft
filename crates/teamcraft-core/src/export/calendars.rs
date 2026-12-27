@@ -21,10 +21,11 @@ pub fn calendar_path(calendar: CalendarId, name: &str) -> String {
 }
 
 /// Whether the export takes the calendar: every personal calendar of the user, and team calendars
-/// this device can open (not those still waiting for access).
+/// and calendars shared with the user that this device can open (not those still waiting for
+/// access).
 pub fn is_exported(calendar: &StoredCalendar) -> bool {
   match calendar.server.kind {
-    CalendarKind::Personal => true,
+    CalendarKind::Personal => calendar.is_own_personal() || !calendar.is_waiting_for_access,
     CalendarKind::Team | CalendarKind::Workspace => !calendar.is_waiting_for_access,
     _ => false,
   }

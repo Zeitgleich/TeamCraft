@@ -432,6 +432,30 @@ impl ServerApi for FakeServerApi {
     self.answer_set_calendar_protection(calendar, request).await
   }
 
+  async fn ensure_calendar_share_group(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+  ) -> Result<teamcraft_proto::CalendarShareGroupResponse, ApiError> {
+    self.with(|state, me| state.ensure_calendar_share_group(calendar, me))
+  }
+
+  async fn set_calendar_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    user: UserId,
+    request: &teamcraft_proto::SetCalendarShareRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self.with(|state, me| state.set_calendar_share(calendar, user, &request.level, me))
+  }
+
+  async fn remove_calendar_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    user: UserId,
+  ) -> Result<(), ApiError> {
+    self.with(|state, me| state.remove_calendar_share(calendar, user, me))
+  }
+
   async fn put_calendar_object(
     &self,
     calendar: teamcraft_proto::CalendarId,

@@ -94,7 +94,8 @@ users, so no compatibility period is needed for the old mirror.
 - Created by the user's first device on first start after the feature ships, no question asked; one
   per user, named "Calendar" (i18n), cannot be deleted. Further personal calendars ("Private",
   "Sport") are allowed, limited per user (`max_personal_calendars`, default 10).
-- Visible only to the user's own devices. Delegation ("my assistant manages my calendar") is later.
+- Visible only to the user's own devices, unless the user shares it with single people of the team
+  (§5.4), to read or to edit. Inviting or answering in the owner's name is later.
 - The organizer's meetings and the meetings a user accepted appear in it (§6).
 
 ### 4.2 Team calendars
@@ -329,6 +330,8 @@ The protection is state the server can't withhold or roll back (crypto review on
 
 ### 5.3 What the server learns from an encrypted calendar
 
+(For a personal calendar its owner shares, also the list in §5.4, "What the server learns".)
+
 That the calendar exists, its kind, its space (team) or user (personal), its member list (team),
 how many events it holds, their sizes rounded to the padding buckets, when they were written and by
 which device (which reveals working patterns), whether an object is an event or a task, how many
@@ -343,6 +346,142 @@ the admin console; same rule here). A personal calendar's name and colour are se
 An event linked to a meeting inherits the meeting record's server-readable title, time and
 invitees (§6.1); the app marks such events as not end-to-end encrypted, like the missing lock badge
 of a readable calendar. App reminders of encrypted calendars are device-local only (§8); an e-mail reminder the user chooses gives the server that entry's title, time and place (§8.2).
+
+### 5.4 Shared personal calendars (issue #2565)
+
+The owner shares a personal calendar with single people of the team, each as **All details** (read) or
+**Edit**. Every entry is visible to everybody it is shared with; the share dialog says so. Guests
+never. An entry somebody else may edit is still the owner's calendar: nobody invites or answers in the
+owner's name.
+
+**Mechanism.** One encryption group per shared calendar, of the same kind of machinery as a team
+calendar's: a conversation of kind `calendar_share`, never shown as a chat, whose MLS group the
+owner's device founds and anchors (e2ee.md §4.6.5) with kind `calendar_share { calendar_id }`. The
+founder the anchor names *is* the owner. The entries are sealed with the group's current content key,
+like a team calendar's. People who get access see the whole history, like a new space member.
+
+**Who has access is signed state.** The group's context carries the owner's signed **access list**: for
+each person their identity key, the level and the epoch it began, and the *former editors* (below). The
+server's own copy decides only what the server hands out and takes; the apps never derive a right from
+it. A reader holds the same key as an editor, so what a reader may not do is refused by every app that
+reads the entry, and by the server on top.
+
+**Always encrypted.** Nobody can make a shared calendar readable by the server, the owner included.
+The group's rules refuse the protection change of the team calendars for this kind of group
+(`judge_calendar_protection_change` in `mls/group.rs` knows only members groups), the apps treat a
+shared calendar as `Encrypted` whatever the owner's personal protection record (§5.1) says, and the
+server refuses CalDAV and plaintext for it. Shared or CalDAV, not both: turning on one is refused while
+the other is on.
+
+**Who may commit what** (`mls/group/share.rs`; each row has its tests in `mls/group/tests/share.rs`):
+
+| Commit                                    | Signed by                                                 | Committed by          | Effect on the grant                                        |
+|-------------------------------------------|-----------------------------------------------------------|-----------------------|------------------------------------------------------------|
+| A new access list                         | A device of the owner                                     | That device           | Exactly what the list says                                 |
+| Adding a person the list names            | The owner                                                 | A device of the owner | –                                                          |
+| Adding a further device of a person       | – (certified by that person's identity key)               | That person, owner    | –                                                          |
+| A further device joining on its own       | – (that person's signed device list)                      | That device           | –                                                          |
+| Adding a member's lost device back        | That device                                               | Any member            | –                                                          |
+| Removing a person                         | That person, the owner, or a workspace owner or admin     | Any member            | Ends it                                                    |
+| Removing one of a person's devices        | That person, the owner, or a workspace owner or admin     | Any member            | Ends it if an admin removes the last one                   |
+| Removing a device of the owner            | The owner                                                 | Any member            | –                                                          |
+| Refreshing the committer's own keys       | –                                                         | Any member            | –                                                          |
+| Protection, name, strict roles, the owner | Nobody                                                    | Nobody                | –                                                          |
+
+- An added device must be certified by the identity key the list names for its user. After an encryption
+  reset a person has another one: the owner's app asks the owner before it grants access again.
+- A workspace owner or admin signs removals from outside (§9.3) and never becomes a member that way;
+  the owner can share the calendar with them like with anybody else.
+- An access list names the epoch it was signed in and counts only there, with the next counter. An
+  older list can't be replayed, and a list signed before somebody's removal can't undo it.
+
+**A removal ends the grant** in the same commit: the removing device adds the person to the *ended
+grants* next to the owner's list, every member computes the same result and refuses a removal without
+it. A reactivated account, or a guest who is a member again, gets back in only by a new list of the
+owner's. Signing out on one's last device isn't such a removal: the owner's device adds the next device
+of somebody who still has a grant. Somebody who has a grant but never joined has no device to remove:
+the owner's app drops the grant when the account is deactivated or becomes a guest.
+
+**Former editors.** Somebody who loses the right to edit (removed, or set to All details) keeps the keys
+of the epochs they were in and could seal an entry into the past, claiming one of them. The signed
+state settles which entries count, the same on every device, also on one that joins later:
+
+| The writer                                   | An entry sealed in an epoch …                      | Verdict                                                           |
+|----------------------------------------------|----------------------------------------------------|-------------------------------------------------------------------|
+| The owner                                    | any                                                | Accepted                                                          |
+| May edit                                     | since their right began                            | Accepted                                                          |
+| Lost the right, entries not all sealed again | before they lost it                                | Accepted; marked if this device first sees it after the loss      |
+| Lost the right, entries not all sealed again | after they lost it                                 | Refused                                                           |
+| Doesn't have the right (settled, or never)   | any                                                | Refused                                                           |
+
+On top come the checks of every group calendar (e2ee.md §4.15 "Writers"): the key was the group's in
+that epoch, the device a member then. When somebody loses the right:
+
+1. The server refuses their writes at once.
+2. The owner's device commits the new list or the removal; the person is now a former editor.
+3. An owner's device reads the calendar completely and seals and signs again every object that person
+   wrote last, overrides and deletions included, in batches. The work list is what is still signed by
+   that person, so it goes on where it stopped after a restart, on whichever of the owner's devices.
+   Such an entry then names the owner as who changed it last; who created it stays inside the entry.
+   For this the device lists the calendar once with its deletions and without the 13-month window, and
+   drops the older part again afterwards.
+4. When none is left, the owner signs a list without that former editor. From then on every device
+   refuses whatever that person signed in this calendar.
+
+Until step 4 a late or backdated entry of theirs is shown and marked, not dropped. A former editor who
+gets the right again before step 4 has a new beginning; their older entries still wait for step 3.
+Changing somebody from Edit to All details doesn't replace the group's key: they may go on reading, and
+the key proves nothing about who may write; the epoch the entry names does.
+
+**The first share, and the owner's other devices.** The owner's app founds the group, signs the first
+list and seals the name, the colour and every entry again under the group's key, in batches that can be
+interrupted. From the start of the sharing the server takes no write under the personal key. When the
+last entry is done the owner signs a list that says so (`history: complete`, never taken back), and the
+owner's devices refuse any object of this calendar under the personal key from then on; the people it is
+shared with never had that key.
+
+An edit waiting on another of the owner's devices is sealed only when it is sent, never in the queue.
+That device therefore learns of the sharing first (the server answers a write in the old form with
+`calendar_shared`), joins the group and seals the same edit under the group's key; if the entry changed
+meanwhile it is merged like every conflict. Nothing is lost, and nothing is sent under the old key.
+
+**Ending the sharing** removes everybody. The group stays with the owner as its only member, and the
+calendar stays sealed under the group's key: going back to the personal key would need the whole history
+sealed once more for nothing. A shared calendar is deleted by its owner only.
+
+**Order of a withdrawal:** the server's copy first (it stops handing out and taking entries at once),
+then the commits. The owner's device keeps what it is about to do in its own store until the group says
+so, and never fills in the list from the server's copy: a server that adds a name there gives nobody a
+key.
+
+**What the server learns** beyond §5.3: that the calendar is shared, with whom, at which level and since
+when, and which person's device wrote each object. Not the name, colour, titles, places, times or what an
+entry says. Whoever holds `manage_users` can ask it who is in the group, as for a members group (§9.3): that
+is what taking a leaver out needs. They see neither the calendar nor the group's messages.
+
+**Known limits.**
+
+- *What somebody already read stays with them*, as with any shared content.
+- *Hiding:* the server can withhold the commit that takes a right away from a single device, like every
+  commit (e2ee.md §4.6). That device goes on accepting the former editor's entries until it catches up;
+  it can't be made to take a list the owner didn't sign.
+- *A member who makes up a welcome* can hand a new device a group whose context leaves grants out or
+  carries an older list of the owner's. They can't add a grant or raise a level the owner never signed.
+- *Laundering:* until step 4, a former editor who works together with the server can slip in an entry
+  sealed into the past, and the owner's device seals it again as the owner's. No device can tell such an
+  entry from an honest one that arrived late. The window is kept short: the withdrawing device reads the
+  calendar completely right before it commits the withdrawal, and sealing starts right after it. Dropping
+  everything not seen before the withdrawal would close it, and lose what an honest editor wrote last.
+- *A lost group:* resetting the owner's encryption deletes their encrypted personal calendars, the shared
+  ones included, so the people they were shared with lose them, too. The owner's copy is the original;
+  there is no other.
+- *A device of the owner has to be online* to add people, to add their next device after they signed out
+  everywhere, and to seal a former editor's entries again.
+
+**The compliance vault** (§9.4) isn't built, so sharing brings a calendar into no archive: no app adds one,
+and the group's rules let nobody in whom the owner's list doesn't name. A personal calendar follows the
+rule of direct messages, shared or not. Whether an archive that covers everything may join these groups,
+and what the share dialog then says, is decided with the vault (#2134).
 
 ## 6. Meetings, invitations and free/busy
 
@@ -950,8 +1089,10 @@ The server sends them, so they arrive while every device of the user is off.
   nothing is cancelled silently.
 - The leaver's personal calendars are deleted with the account (after the account deletion period),
   their busy records at once.
-- A member demoted to guest is removed from team calendars like a leaver; their personal calendar
-  stays theirs. Removed or demoted by a space admin who isn't a workspace admin: workspace owners' and
+- Personal calendars shared with the leaver (§5.4): the same run signs the removal from each of those
+  groups, which ends the grant for good. Calendars the leaver shared go with their account.
+- A member demoted to guest is removed from team calendars like a leaver, and from the personal
+  calendars shared with them; their own personal calendar stays theirs, and is shared with nobody any more. Removed or demoted by a space admin who isn't a workspace admin: workspace owners' and
   admins' devices in the group remove them by themselves (§5.2 "As built"); until then the person still
   gets the team calendars' new keys, and the space's member list says "removal pending".
 
@@ -1012,8 +1153,9 @@ same moment (#2143 does it for conversations). Both are follow-ups.
 joins a space's members group like any member device when archive mode covers the space (e2ee.md
 §11: covered by `covers.spaces`, the members group is a conversation of the space), and personal
 calendars follow the direct-message rule (`covers.scope = all`): they have no group, so the vault
-would need the calendar key from the owner's key bag, which no design gives it yet. Missing: member
-apps adding the archive to members groups, and a way for personal calendars.
+would need the calendar key from the owner's key bag, which no design gives it yet. A shared personal
+calendar (§5.4) has a group, but its rules let no archive in either; that is decided with the vault.
+Missing: member apps adding the archive to members groups, and a way for personal calendars.
 
 **Leavers.** The leaver run removes the person from the members groups with the channels (A2a: the
 per-user conversation listing includes them; the server drops the group membership on the admin's signed

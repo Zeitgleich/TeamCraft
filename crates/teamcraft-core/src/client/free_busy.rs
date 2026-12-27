@@ -176,6 +176,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let mut is_changed = false;
     let mut mapped = BTreeMap::new();
     for calendar in calendar_store::calendars(&self.store)? {
+      // Somebody else's appointments say nothing about when this user is free.
+      if calendar.is_shared_with_me() {
+        continue;
+      }
       let look = settings.calendars.entry(calendar.server.id).or_default();
       let key = match look
         .maybe_busy_source

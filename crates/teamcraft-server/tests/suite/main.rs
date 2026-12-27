@@ -19,6 +19,7 @@ mod brand_mail;
 mod brand_shares;
 mod caldav;
 mod calendar_admin;
+mod calendar_shares;
 mod calendars;
 mod call_e2e;
 mod call_features;

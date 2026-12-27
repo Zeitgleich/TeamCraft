@@ -372,6 +372,7 @@ fn apply(settings: &mut Settings, section: &RuntimeSettingsSection) {
       limits.max_busy_record_dates = values.max_busy_record_dates;
       limits.max_free_busy_users = values.max_free_busy_users;
       limits.max_free_busy_range_days = values.max_free_busy_range_days;
+      limits.max_calendar_shares = values.max_calendar_shares;
       limits.max_calendar_access_per_user = values.max_calendar_access_per_user;
       limits.max_calendars_per_access = values.max_calendars_per_access;
       limits.max_email_reminders_per_user = values.max_email_reminders_per_user;
@@ -515,6 +516,7 @@ fn view(settings: &Settings, sources: Vec<RuntimeSettingsState>) -> RuntimeSetti
       max_busy_record_dates: limits.max_busy_record_dates,
       max_free_busy_users: limits.max_free_busy_users,
       max_free_busy_range_days: limits.max_free_busy_range_days,
+      max_calendar_shares: limits.max_calendar_shares,
       max_calendar_access_per_user: limits.max_calendar_access_per_user,
       max_calendars_per_access: limits.max_calendars_per_access,
       max_email_reminders_per_user: limits.max_email_reminders_per_user,
@@ -1172,6 +1174,12 @@ fn check_calendar_limits(values: &LimitSettings) -> Result<(), ApiError> {
   check_range(
     "max_calendars_per_access",
     u64::from(values.max_calendars_per_access),
+    1,
+    500,
+  )?;
+  check_range(
+    "max_calendar_shares",
+    u64::from(values.max_calendar_shares),
     1,
     500,
   )?;

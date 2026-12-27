@@ -26,6 +26,11 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
       handlers::delete_calendar_object_handler
     ))
     .routes(routes!(handlers::set_calendar_protection_handler))
+    .routes(routes!(handlers::ensure_calendar_share_group_handler))
+    .routes(routes!(
+      handlers::set_calendar_share_handler,
+      handlers::delete_calendar_share_handler
+    ))
     .routes(routes!(handlers::list_calendar_objects_handler))
     .routes(routes!(handlers::calendar_changes_handler))
     .routes(routes!(handlers::list_calendar_access_handler))

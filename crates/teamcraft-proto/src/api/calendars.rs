@@ -27,6 +27,9 @@ pub const DEFAULT_MAX_CALENDAR_PAYLOAD_BYTES: u64 = 64 * 1024;
 /// Default of `[limits] calendar_tombstone_retention_days`: how long a deleted object is still
 /// reported to devices syncing by token. A device whose token is older resyncs the calendar fully.
 pub const DEFAULT_CALENDAR_TOMBSTONE_RETENTION_DAYS: u32 = 90;
+/// Default of `[limits] max_calendar_shares`: people one personal calendar is shared with
+/// (docs/calendar.md §5.4).
+pub const DEFAULT_MAX_CALENDAR_SHARES: u32 = 50;
 /// Objects per page of a listing or a change feed when the request names no limit.
 pub const DEFAULT_CALENDAR_PAGE_SIZE: u32 = 200;
 /// Most objects per page; a larger `limit` is cut to this.
@@ -77,6 +80,17 @@ wire_enum! {
     Encrypted => "encrypted",
     /// Objects are iCalendar text, for CalDAV access (§7). Chosen by a visible, signed decision.
     ServerReadable => "server_readable",
+  }
+}
+
+wire_enum! {
+  /// What somebody may do with a personal calendar shared with them (docs/calendar.md §5.4). The
+  /// owner's signed list in the calendar's group decides; the server's copy says what it hands out.
+  pub enum CalendarShareLevel {
+    /// Read every entry with all details.
+    Read => "read",
+    /// Also create, change and delete entries.
+    Edit => "edit",
   }
 }
 
@@ -163,6 +177,22 @@ pub struct CalendarResponse {
   /// again on every request.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub can_manage: bool,
+  /// The owner of a personal calendar shared with the caller; absent for the caller's own.
+  #[serde(rename = "owner_user_id", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_owner_user_id: Option<UserId>,
+  /// What the caller may do with a personal calendar shared with them.
+  #[serde(rename = "share_level", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_share_level: Option<CalendarShareLevel>,
+  /// Who the caller's own personal calendar is shared with, as the server has it.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub shares: Vec<CalendarShare>,
+}
+
+/// Somebody a personal calendar is shared with (docs/calendar.md §5.4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarShare {
+  pub user_id: UserId,
+  pub level: CalendarShareLevel,
 }
 
 /// Name and colour of a calendar. A team calendar's are readable by the server, like a channel's
@@ -187,7 +217,7 @@ pub enum CalendarDetails {
 pub struct SealedCalendarPayload {
   /// The content key: a personal calendar's key in the key bag, or a team calendar group's key.
   pub content_key_id: Base64Bytes,
-  /// The group's epoch the key belongs to (team calendars).
+  /// The group's epoch the key belongs to (team calendars and shared personal ones).
   #[serde(rename = "mls_epoch", default, skip_serializing_if = "Option::is_none")]
   pub maybe_mls_epoch: Option<u64>,
   pub ciphertext: Base64Bytes,
@@ -231,8 +261,8 @@ pub struct CalendarObjectResponse {
   pub updated_at: UnixMillis,
 }
 
-/// `GET /api/v1/me/calendars`: the caller's personal calendars and the team calendars of the
-/// spaces they are a member (not a guest) of.
+/// `GET /api/v1/me/calendars`: the caller's personal calendars, those shared with them, and the team
+/// calendars of the spaces they are a member (not a guest) of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ListCalendarsResponse {
   pub calendars: Vec<CalendarResponse>,
@@ -279,6 +309,25 @@ pub struct SpaceMembersGroupResponse {
   /// Made by this request: nobody founded its encryption group yet.
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub is_new: bool,
+}
+
+/// `PUT /api/v1/calendars/{id}/share-group`: the encryption group of the caller's personal calendar,
+/// made now if it doesn't exist yet with the owner as its only member (docs/calendar.md §5.4). From
+/// then on the server takes only entries sealed in it. The owner's device founds the group if nobody
+/// did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarShareGroupResponse {
+  pub conversation_id: ConversationId,
+  /// Made by this request: nobody founded its encryption group yet.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_new: bool,
+}
+
+/// `PUT /api/v1/calendars/{id}/shares/{user_id}`: shares the caller's personal calendar with a member
+/// account, or changes what they may do. The calendar needs its share group first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SetCalendarShareRequest {
+  pub level: CalendarShareLevel,
 }
 
 /// `PATCH /api/v1/calendars/{id}`: only the fields that are present change.
@@ -384,11 +433,15 @@ pub struct ListCalendarObjectsQuery {
   pub maybe_after: Option<u64>,
   #[serde(rename = "limit", default, skip_serializing_if = "Option::is_none")]
   pub maybe_limit: Option<u32>,
+  /// Deletions the server still keeps too: the owner of a shared calendar signs them again
+  /// (docs/calendar.md §5.4).
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub with_deleted: bool,
 }
 
-/// One page of a full listing (live objects only). A full resync keeps the **first** page's
-/// `sync_token` and, after the last page, asks for the changes since it: they cover what changed
-/// while it paged.
+/// One page of a full listing (live objects, with `with_deleted` deletions too). A full resync keeps
+/// the **first** page's `sync_token` and, after the last page, asks for the changes since it: they
+/// cover what changed while it paged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ListCalendarObjectsResponse {
   pub objects: Vec<CalendarObjectResponse>,

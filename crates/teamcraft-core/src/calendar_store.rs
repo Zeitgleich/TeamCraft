@@ -36,8 +36,8 @@ use teamcraft_client_api::calendar::view::{
 };
 use teamcraft_proto::{
   Base64Bytes, CalendarDetails, CalendarEditRule, CalendarEntryKind, CalendarEventId, CalendarId,
-  CalendarKind, CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse,
-  CalendarSyncToken, DeviceId, EmailReminderContent, EmailReminderRegistration,
+  CalendarKind, CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse, CalendarShare,
+  CalendarSyncToken, ConversationId, DeviceId, EmailReminderContent, EmailReminderRegistration,
   MAX_EMAIL_REMINDER_OCCURRENCES, MailLanguage, ReminderChannel, UnixMillis, UserId,
 };
 
@@ -134,6 +134,59 @@ pub struct StoredCalendar {
   /// context (docs/calendar.md §5.1).
   #[serde(rename = "readable_by", default, skip_serializing_if = "Option::is_none")]
   pub maybe_readable_by: Option<ReadableByView>,
+  /// A personal calendar its owner shares (docs/calendar.md §5.4), the user's own or somebody
+  /// else's. Once set it stays: such a calendar is always sealed in its group.
+  #[serde(rename = "sharing", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_sharing: Option<CalendarSharing>,
+  /// This device keeps every entry, however old, and the deletions: it seals the calendar again
+  /// (docs/calendar.md §5.4).
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_complete_copy: bool,
+}
+
+/// A shared personal calendar's encryption group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarSharing {
+  pub group: ConversationId,
+  /// What the owner signed; absent until this device is in the group.
+  #[serde(rename = "state", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_state: Option<SharingState>,
+}
+
+/// Who may do what with a shared personal calendar, from its group's verified context and never
+/// from the server's list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharingState {
+  pub owner: UserId,
+  /// What this device's user may do.
+  pub right: SharingRight,
+  /// Every entry from before the first share is sealed in the group.
+  pub is_history_sealed: bool,
+  #[serde(default)]
+  pub shares: Vec<CalendarShare>,
+  #[serde(default)]
+  pub former_editors: Vec<FormerCalendarEditor>,
+  /// People with access without a device in the group.
+  #[serde(default)]
+  pub absent: Vec<UserId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharingRight {
+  Owner,
+  Edit,
+  Read,
+  /// The owner's list doesn't name this user (any more).
+  Nothing,
+}
+
+/// Somebody who lost the right to edit and whose last entries aren't all sealed again yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormerCalendarEditor {
+  pub user: UserId,
+  /// The first epoch without the right.
+  pub until_epoch: u64,
 }
 
 /// This device's user as an editor of a calendar with an edit rule.
@@ -200,6 +253,16 @@ pub struct StoredObject {
   /// arrived): tried again with every sync of the calendar.
   #[serde(rename = "parked", default, skip_serializing_if = "Option::is_none")]
   pub maybe_parked: Option<Box<teamcraft_proto::CalendarObjectResponse>>,
+  /// The group's epoch it was sealed in; `None` for the owner's personal key and plaintext. Read
+  /// for shared personal calendars only.
+  #[serde(rename = "sealed_epoch", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_sealed_epoch: Option<u64>,
+  /// A later revision this device refused: a new write has to replace that one.
+  #[serde(rename = "refused_revision", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_refused_revision: Option<u64>,
+  /// The server holds nothing of it any more, not even the deletion.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_gone: bool,
 }
 
 /// A write this device made that the server didn't take yet (docs/calendar.md §11, "Offline
@@ -315,7 +378,71 @@ impl StoredCalendar {
       is_reading_news: false,
       maybe_protection_notice: None,
       maybe_readable_by: None,
+      maybe_sharing: None,
+      is_complete_copy: false,
     }
+  }
+
+  /// Somebody else's personal calendar.
+  pub fn is_shared_with_me(&self) -> bool {
+    self.server.kind == CalendarKind::Personal && self.server.maybe_owner_user_id.is_some()
+  }
+
+  /// The user's own personal calendar.
+  pub fn is_own_personal(&self) -> bool {
+    self.server.kind == CalendarKind::Personal && self.server.maybe_owner_user_id.is_none()
+  }
+
+  /// The user's own default calendar (a calendar shared with them may be its owner's).
+  pub fn is_own_default(&self) -> bool {
+    self.is_own_personal() && self.server.is_default
+  }
+
+  /// A personal calendar that is shared, the user's own or somebody else's.
+  pub fn is_shared_personal(&self) -> bool {
+    self.maybe_sharing.is_some() || self.is_shared_with_me()
+  }
+
+  pub fn sharing_state(&self) -> Option<&SharingState> {
+    self
+      .maybe_sharing
+      .as_ref()
+      .and_then(|sharing| sharing.maybe_state.as_ref())
+  }
+
+  /// The group whose key seals the entries; `None` for a personal calendar that isn't shared.
+  pub fn sealing_group(&self) -> Option<ConversationId> {
+    if self.server.kind.is_group() {
+      self.server.maybe_conversation_id
+    } else {
+      self.maybe_sharing.as_ref().map(|sharing| sharing.group)
+    }
+  }
+
+  /// Whether the user keeps reminders of their own instead of those in the entry, which belong to
+  /// somebody else (docs/calendar.md §8).
+  pub fn has_own_reminders(&self) -> bool {
+    self.server.kind.is_group() || self.is_shared_with_me()
+  }
+
+  /// Whether the user may write entries at all. On their own calendar also while this device waits
+  /// for its group: the edit is queued.
+  pub fn can_write(&self) -> bool {
+    if self.server.is_archived {
+      return false;
+    }
+    match self.sharing_state() {
+      Some(state) => matches!(state.right, SharingRight::Owner | SharingRight::Edit),
+      None => !self.is_shared_with_me(),
+    }
+  }
+
+  /// Whether this device still takes objects that aren't sealed in the group of a shared calendar:
+  /// only the owner's devices, until everything is sealed again.
+  pub fn takes_unshared_objects(&self) -> bool {
+    self
+      .sharing_state()
+      .is_some_and(|state| state.right == SharingRight::Owner && !state.is_history_sealed)
   }
 
   /// Whether this device's user may write a revision of an entry `maybe_creator` created: always
@@ -333,6 +460,10 @@ impl StoredCalendar {
   /// The protection this device acts on: a personal calendar's verified switch, else the
   /// server's (team calendars: the caller reads the group context, which decides).
   pub fn is_readable(&self) -> bool {
+    // A shared calendar is always encrypted, whatever the owner's protection record says.
+    if self.is_shared_personal() {
+      return false;
+    }
     let maybe_held = match self.server.kind {
       CalendarKind::Personal => self.maybe_seen_switch,
       _ => self.maybe_group_protection,
@@ -385,6 +516,8 @@ impl StoredCalendar {
   /// (the default calendar's is empty: [`Self::shown_name`] fills in the account's).
   pub fn name(&self) -> String {
     match (&self.server.details, &self.maybe_opened_details) {
+      // Nobody signed it: the owner's app never sends a shared calendar's name readable.
+      (CalendarDetails::Plain { .. }, _) if self.is_shared_with_me() => String::new(),
       (CalendarDetails::Plain { name, .. }, _) => name.clone(),
       (CalendarDetails::Sealed(_), Some(opened)) => opened.name.clone(),
       _ => String::new(),
@@ -395,7 +528,7 @@ impl StoredCalendar {
   /// server) the account's display name, empty while none is known (the UI shows its word then).
   pub fn shown_name(&self, account_name: &str) -> String {
     let name = self.name();
-    if name.trim().is_empty() && self.server.kind == CalendarKind::Personal && self.server.is_default {
+    if name.trim().is_empty() && self.is_own_default() {
       account_name.trim().to_owned()
     } else {
       name
@@ -417,11 +550,44 @@ impl StoredObject {
   pub fn entries(&self) -> Vec<CalendarEntry> {
     self.maybe_ical.as_deref().map(parse_entries).unwrap_or_default()
   }
+
+  /// The revision a write of this device replaces: the server's latest, one this device refused
+  /// included.
+  pub fn write_base(&self) -> u64 {
+    self
+      .maybe_refused_revision
+      .map_or(self.revision, |refused| refused.max(self.revision))
+  }
 }
 
 impl PendingWrite {
   pub fn is_failed(&self) -> bool {
     matches!(self.state, PendingState::Failed { .. })
+  }
+
+  /// The write that seals the object again as it is (docs/calendar.md §5.4). Never in the outbox:
+  /// what is left to seal shows in the stored objects.
+  pub fn reseal_of(object: &StoredObject) -> Option<Self> {
+    let op = match &object.maybe_ical {
+      _ if object.is_deleted => PendingOp::Delete,
+      Some(ical) => PendingOp::Put { ical: ical.clone() },
+      None => return None,
+    };
+    Some(Self {
+      calendar_id: object.calendar_id,
+      event_id: object.event_id,
+      maybe_occurrence: object.maybe_occurrence.clone(),
+      maybe_recurrence_key: object.maybe_recurrence_key.clone(),
+      maybe_series_secret: None,
+      entry_kind: object.entry_kind.clone(),
+      op,
+      base_revision: object.write_base(),
+      maybe_base_ical: object.maybe_ical.clone(),
+      maybe_sent: None,
+      state: PendingState::Waiting,
+      attempts: 0,
+      next_attempt_ms: 0,
+    })
   }
 
   fn write_state(&self) -> WriteState {
@@ -686,17 +852,18 @@ pub fn calendar_views(store: &impl LocalStore, me: UserId) -> Result<Vec<Calenda
           (_, Some(space_id)) => CalendarScope::Team { space_id },
           (_, None) => CalendarScope::Personal,
         },
-        name: calendar.shown_name(&account_name),
+        name: shown_name(store, &calendar, &account_name),
         maybe_color: look
           .and_then(|look| look.maybe_color.clone())
           .or_else(|| calendar.color()),
         protection: protection_view(&calendar),
-        is_default: calendar.server.is_default,
+        is_default: calendar.is_own_default(),
         is_archived: calendar.server.is_archived,
         is_hidden: look.is_some_and(|look| look.is_hidden),
-        can_manage: calendar.server.can_manage || calendar.server.kind == CalendarKind::Personal,
+        can_manage: calendar.is_own_personal()
+          || (calendar.server.can_manage && !calendar.is_shared_with_me()),
         edit_rule: calendar.edit_rule.clone(),
-        can_write: !calendar.server.is_archived,
+        can_write: calendar.can_write(),
         sync: if calendar.has_failed {
           CalendarSyncState::Failed
         } else if calendar.is_stale || calendar.maybe_token.is_none() {
@@ -723,6 +890,16 @@ pub fn calendar_views(store: &impl LocalStore, me: UserId) -> Result<Vec<Calenda
     )
   });
   Ok(views)
+}
+
+/// The name shown for a calendar; for somebody else's default calendar, which has none of its own,
+/// its owner's.
+fn shown_name(store: &impl LocalStore, calendar: &StoredCalendar, account_name: &str) -> String {
+  let name = calendar.shown_name(account_name);
+  match calendar.server.maybe_owner_user_id {
+    Some(owner) if name.trim().is_empty() => self::account_name(store, owner),
+    _ => name,
+  }
 }
 
 fn protection_view(calendar: &StoredCalendar) -> ProtectionView {
@@ -907,10 +1084,13 @@ pub fn entry_details(
   };
   // On a team calendar the editor shows the user's own reminders (§8), when they chose any.
   let mut draft = draft;
-  if calendar.server.kind.is_group() {
+  if calendar.has_own_reminders() {
     let data = crate::client::stored_account_data(store)?;
-    if let Some(rows) = own_choice(&data, entry.calendar_id, entry.event_id) {
-      draft.reminders = rows;
+    match own_choice(&data, entry.calendar_id, entry.event_id) {
+      Some(rows) => draft.reminders = rows,
+      // The entry's are its owner's.
+      None if calendar.is_shared_with_me() => draft.reminders.clear(),
+      None => {},
     }
   }
   Ok(Some(EntryDetailsView {
@@ -923,7 +1103,7 @@ pub fn entry_details(
     write_state: shown.write_state.clone(),
     author: shown.author,
     maybe_writer: shown.maybe_writer,
-    can_edit: !calendar.server.is_archived
+    can_edit: calendar.can_write()
       && calendar.may_edit(
         event
           .maybe_series
@@ -1106,14 +1286,18 @@ fn held_reminder_entries(
   let settings = settings(data);
   let mut held = Vec::new();
   for calendar in shown_calendars(store, &settings, &[])? {
-    let is_team = calendar.server.kind.is_group();
     for event in event_objects(store, calendar.server.id)? {
       let Some(series) = event.maybe_series else {
         continue;
       };
       let mut series_entry = series.entry;
       let mut overrides: Vec<CalendarEntry> = event.overrides.into_iter().map(|shown| shown.entry).collect();
-      if is_team && let Some(rows) = own_choice(data, calendar.server.id, event.event) {
+      let maybe_own_rows = match own_choice(data, calendar.server.id, event.event) {
+        _ if !calendar.has_own_reminders() => None,
+        None if calendar.is_shared_with_me() => Some(Vec::new()),
+        maybe_rows => maybe_rows,
+      };
+      if let Some(rows) = maybe_own_rows {
         series_entry.reminders = choice_reminders(&series_entry, &rows);
         for entry in &mut overrides {
           entry.reminders = choice_reminders(entry, &rows);
@@ -1122,7 +1306,7 @@ fn held_reminder_entries(
       let has_server_push = series_entry.maybe_meeting.is_some();
       held.push((
         calendar.server.id,
-        calendar.shown_name(account_name),
+        shown_name(store, &calendar, account_name),
         series_entry,
         overrides,
         has_server_push,
@@ -1749,6 +1933,9 @@ mod tests {
       object_count: 0,
       created_at: UnixMillis(0),
       can_manage: true,
+      maybe_owner_user_id: None,
+      maybe_share_level: None,
+      shares: Vec::new(),
     })
   }
 
@@ -1776,6 +1963,9 @@ mod tests {
       writer_device_id: Id::from_snowflake(Snowflake::new(6).unwrap()),
       is_first_seen_after_removal: false,
       maybe_parked: None,
+      maybe_sealed_epoch: None,
+      maybe_refused_revision: None,
+      is_gone: false,
     }
   }
 

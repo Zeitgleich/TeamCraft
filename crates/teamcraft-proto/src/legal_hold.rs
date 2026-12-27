@@ -76,6 +76,7 @@ impl PersonLegalHold {
       ConversationKind::Meeting
       | ConversationKind::SpaceMembers
       | ConversationKind::WorkspaceMembers
+      | ConversationKind::CalendarShare
       | ConversationKind::Unknown(_) => false,
     };
     is_kind_covered && people.contains(&self.user_id)

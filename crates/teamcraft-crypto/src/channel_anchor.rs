@@ -24,7 +24,7 @@ use tls_codec::{
 
 use crate::domain;
 use crate::identity::{DeviceKeyPair, IdentityPublicKey, SignedDeviceCertificate, VerifiedDevice};
-use crate::ids::{ConversationId, MeetingId, SpaceId, UserId};
+use crate::ids::{CalendarId, ConversationId, MeetingId, SpaceId, UserId};
 use crate::membership::{IdentityDirectory, MembershipAuthority};
 use crate::strict_roles::{StrictRoleKind, StrictRoles, StrictSigner, TreeLeaf};
 use crate::workspace::{WorkspaceLog, WorkspaceLogError, claimed_signer, sign_log_entry, verify_log_entry};
@@ -94,6 +94,10 @@ pub enum AnchorKind {
   /// name no space and an empty name.
   #[tls_codec(discriminant = 4)]
   WorkspaceMembers,
+  /// The group of one shared personal calendar (docs/calendar.md §5.4); its founder is the
+  /// calendar's owner. Never shown as a chat, never renamed or moved.
+  #[tls_codec(discriminant = 5)]
+  CalendarShare { calendar_id: CalendarId },
 }
 
 /// How the anchor came to be. Only `Founded` is signed by this release; the other two are read so
@@ -212,6 +216,12 @@ pub enum ExpectedKind {
   },
   /// The workspace's `workspace_members` group: the anchor must name no space.
   WorkspaceMembers,
+  /// A shared personal calendar's group: the anchor must name the calendar, and as its founder
+  /// the owner the server names.
+  CalendarShare {
+    calendar_id: CalendarId,
+    owner: UserId,
+  },
 }
 
 /// Which device list or roster a check reads (e2ee.md §4.6.5, "Judged as of the anchoring").
@@ -321,6 +331,8 @@ pub enum AnchorError {
   WrongKind,
   #[error("meeting chat's anchor doesn't name the organizer as founder")]
   NotTheOrganizer,
+  #[error("shared calendar's anchor doesn't name the owner as founder")]
+  NotTheCalendarOwner,
   #[error("a pinned identity key of {0} differs from the one the founding names")]
   PinnedKeyDiffers(UserId),
   #[error("founding signature: {0}")]
@@ -709,6 +721,20 @@ impl ChannelAnchor {
           Ok(())
         } else {
           Err(AnchorError::WrongKind)
+        }
+      },
+      (
+        ExpectedKind::CalendarShare { calendar_id, owner },
+        AnchorKind::CalendarShare {
+          calendar_id: anchored,
+        },
+      ) => {
+        if calendar_id != anchored || self.founding_properties.maybe_space_id.is_some() {
+          return Err(AnchorError::WrongKind);
+        }
+        match self.founding.origin {
+          AnchorOrigin::Founded { founder_user_id, .. } if founder_user_id == owner => Ok(()),
+          _ => Err(AnchorError::NotTheCalendarOwner),
         }
       },
       _ => Err(AnchorError::WrongKind),
@@ -1309,11 +1335,12 @@ fn is_listed_signer(device: &VerifiedDevice, directory: &impl IdentityDirectory)
 /// Whether a value the decoder didn't know sits in the founding's kind or origin, the parts a newer
 /// app may add to (an update helps); an unknown value anywhere else is a malformed anchor.
 fn has_newer_kind_or_origin(bytes: &[u8]) -> bool {
-  // format (1) ‖ conversation_id (8) ‖ kind tag; a meeting chat's kind carries its meeting ID (8).
+  // format (1) ‖ conversation_id (8) ‖ kind tag; a meeting chat, a space's members group and a
+  // shared calendar carry an ID (8).
   const KIND: usize = 1 + 8;
   let origin = match bytes.get(KIND) {
-    Some(1) => KIND + 1,
-    Some(2) => KIND + 1 + 8,
+    Some(1 | 4) => KIND + 1,
+    Some(2 | 3 | 5) => KIND + 1 + 8,
     _ => return true,
   };
   !matches!(bytes.get(origin), Some(1..=3))

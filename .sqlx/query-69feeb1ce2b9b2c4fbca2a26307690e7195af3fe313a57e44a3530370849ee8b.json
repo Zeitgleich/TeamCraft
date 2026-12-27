@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at, dav_name\n       FROM calendars\n       WHERE owner_user_id = $1\n          OR space_id IN (SELECT space_id FROM space_members WHERE user_id = $1 AND role <> 'guest')\n          OR (kind = 'workspace' AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND kind = 'member'))\n       ORDER BY id",
+  "query": "SELECT id, kind, owner_user_id, space_id, conversation_id, protection, protection_counter, protection_record, name, color, details_key_id,\n         details_epoch, details_ciphertext, anchor, edit_rule, is_default, archived_at, version, change_seq, pruned_seq,\n         object_count, created_at, dav_name\n       FROM calendars\n       WHERE owner_user_id = $1\n          OR space_id IN (SELECT space_id FROM space_members WHERE user_id = $1 AND role <> 'guest')\n          OR (kind = 'workspace' AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND kind = 'member'))\n          OR id IN (SELECT calendar_id FROM calendar_shares WHERE user_id = $1)\n       ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -288,5 +288,5 @@
       true
     ]
   },
-  "hash": "316dbe4babb6a9cf606c8b0a717ad70e6e89bd50fd8defb374d9e0d3e14d6349"
+  "hash": "69feeb1ce2b9b2c4fbca2a26307690e7195af3fe313a57e44a3530370849ee8b"
 }

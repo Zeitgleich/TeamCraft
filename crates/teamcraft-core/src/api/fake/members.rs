@@ -919,6 +919,7 @@ impl FakeServerApi {
         // Idempotent like the server: already gone.
         return Ok(());
       }
+      state.calendars.end_share_of_group(conversation, user);
       recipients.retain(|member| *member != user);
       // The removed user learns about it once, then stops receiving the conversation's events.
       recipients.push(user);

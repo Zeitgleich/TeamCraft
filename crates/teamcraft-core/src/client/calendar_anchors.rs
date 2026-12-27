@@ -15,19 +15,19 @@
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use teamcraft_crypto::calendar::{
-  CalendarEditRule as CalendarEditRuleCrypto, DeviceListing, SealedObject, SignedTeamCalendarAnchor,
-  TeamCalendarProperties, calendar_details_writer, check_details_version, open_calendar_details,
-  seal_calendar_details, team_calendar_name_hash,
+  CalendarEditRule as CalendarEditRuleCrypto, DeviceListing, SealedObject, SealingKey,
+  SignedTeamCalendarAnchor, TeamCalendarProperties, calendar_details_writer, check_details_version,
+  open_calendar_details, seal_calendar_details, team_calendar_name_hash,
 };
 use teamcraft_crypto::content_key::ContentKeyId;
 use teamcraft_proto::{
-  Base64Bytes, CalendarDetails, CalendarEditRule, CalendarId, CalendarResponse, SealedCalendarPayload,
-  UpdateCalendarRequest,
+  Base64Bytes, CalendarDetails, CalendarEditRule, CalendarId, CalendarKind, CalendarResponse,
+  SealedCalendarPayload, UpdateCalendarRequest,
 };
 
 use super::{Client, MembersScope};
 use crate::api::ServerApi;
-use crate::calendar_store::OpenedDetails;
+use crate::calendar_store::{OpenedDetails, StoredCalendar};
 use crate::convert;
 use crate::error::CoreError;
 use crate::records;
@@ -219,47 +219,66 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(anchored)
   }
 
-  /// A personal calendar's name and colour sealed under its ring at `version`, signed by this
-  /// device, as the details of a request.
+  /// A personal calendar's name and colour sealed at `version` under its ring or, once it is shared,
+  /// its group's key, signed by this device, as the details of a request.
   pub(super) fn seal_personal_details(
-    &self,
-    calendar: CalendarId,
+    &mut self,
+    calendar: &StoredCalendar,
     name: &str,
     maybe_color: Option<String>,
     version: u64,
   ) -> Result<CalendarDetails, CoreError> {
-    let ring = self
-      .account
-      .key_bag
-      .calendar_ring(convert::calendar(calendar))
-      .ok_or(CoreError::InvalidRequest(
-        "the calendar's keys aren't on this device".into(),
-      ))?;
+    let missing = || CoreError::InvalidRequest("the calendar's keys aren't on this device".into());
+    let id = convert::calendar(calendar.server.id);
+    let maybe_group = match calendar.sealing_group() {
+      Some(group) => Some((group, self.group_or_error(group)?.epoch())),
+      None => None,
+    };
+    let bag = &self.account.key_bag;
+    let key = match maybe_group {
+      Some((group, epoch)) => SealingKey::Team {
+        ring: bag.ring(convert::conversation(group)).ok_or_else(missing)?,
+        epoch,
+      },
+      None => SealingKey::Personal(bag.calendar_ring(id).ok_or_else(missing)?),
+    };
     let plain = serde_json::to_vec(&DetailsPlain {
       name: name.to_owned(),
       maybe_color,
     })
     .map_err(|error| CoreError::InvalidRequest(error.to_string()))?;
-    let sealed = seal_calendar_details(ring, &plain, version, &self.account.device, &mut OsRng)
+    let sealed = seal_calendar_details(key, id, &plain, version, &self.account.device, &mut OsRng)
       .map_err(teamcraft_crypto::mls::MlsError::from)?;
     Ok(CalendarDetails::Sealed(SealedCalendarPayload {
       content_key_id: Base64Bytes::new(sealed.content_key_id.as_bytes().to_vec()),
-      maybe_mls_epoch: None,
+      maybe_mls_epoch: sealed.maybe_epoch,
       ciphertext: Base64Bytes::new(sealed.envelope),
     }))
   }
 
   /// Opens a personal calendar's sealed details: signed by a device of the owner on the owner's
-  /// signed device list, at no lower version than `maybe_known` (what this device showed before).
+  /// signed device list, at no lower version than this device showed before.
   /// `None` keeps what this device had: keys not here yet, a writer not listed (a removed device
   /// holding the ring key), an older version (a rollback), or anything that doesn't open.
   pub(super) async fn open_personal_details(
     &mut self,
-    calendar: &CalendarResponse,
-    maybe_known: Option<&OpenedDetails>,
+    stored: &StoredCalendar,
   ) -> Result<Option<OpenedDetails>, CoreError> {
+    let calendar = &stored.server;
     let CalendarDetails::Sealed(payload) = &calendar.details else {
       return Ok(None);
+    };
+    let is_sealed_in_group = payload.maybe_mls_epoch.is_some();
+    if calendar.kind != CalendarKind::Personal
+      || (stored.is_shared_personal() && !is_sealed_in_group && !stored.takes_unshared_objects())
+    {
+      return Ok(None);
+    }
+    // For a calendar shared with this user the owner its group names, never the server's word.
+    let owner = match stored.sharing_state() {
+      Some(state) => state.owner,
+      None if stored.is_shared_with_me() => return Ok(None),
+      None => self.account.user_id,
     };
     let Ok(key_id) = <[u8; 16]>::try_from(payload.content_key_id.as_slice()) else {
       return Ok(None);
@@ -278,8 +297,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let Ok(writer_device) = convert::device_from_crypto(writer.device_id) else {
       return Ok(None);
     };
-    if writer_user != self.account.user_id
-      || self.own_device_listing(writer_device, Some(false)).await? != DeviceListing::Listed
+    if writer_user != owner
+      || self.calendar_owner_listing(writer_user, writer_device).await? != DeviceListing::Listed
     {
       tracing::warn!(calendar_id = %calendar.id, "a calendar's details from a device not on the owner's list are left out");
       return Ok(None);
@@ -287,12 +306,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let Some(writer_key) = self.calendar_writer_key(writer_user, writer_device).await? else {
       return Ok(None);
     };
-    let Some(ring) = self.account.key_bag.calendar_ring(convert::calendar(calendar.id)) else {
+    let Some(keys) = self.opening_keys(stored, is_sealed_in_group) else {
       return Ok(None);
     };
-    let Ok(opened) = open_calendar_details(ring, &sealed, &writer_key) else {
+    let Ok(opened) = open_calendar_details(keys, convert::calendar(calendar.id), &sealed, &writer_key) else {
       return Ok(None);
     };
+    let maybe_known = stored.maybe_opened_details.as_ref();
     if check_details_version(maybe_known.map(|known| known.version), &opened).is_err() {
       tracing::warn!(calendar_id = %calendar.id, "older calendar details than this device showed are left out");
       return Ok(None);

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT archived_at, change_seq, object_count FROM calendars WHERE id = $1 FOR NO KEY UPDATE",
+  "query": "SELECT archived_at, change_seq, object_count, kind = 'personal' AS \"is_personal!\",\n         conversation_id IS NOT NULL AS \"has_group!\", owner_user_id\n       FROM calendars WHERE id = $1 FOR NO KEY UPDATE",
   "describe": {
     "columns": [
       {
@@ -35,6 +35,29 @@
             "name": "object_count"
           }
         }
+      },
+      {
+        "ordinal": 3,
+        "name": "is_personal!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "has_group!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "owner_user_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "owner_user_id"
+          }
+        }
       }
     ],
     "parameters": {
@@ -45,8 +68,11 @@
     "nullable": [
       true,
       false,
-      false
+      false,
+      null,
+      null,
+      true
     ]
   },
-  "hash": "3347b90fa20a3b1c8c7310e80a4c2bce3c1bdeb715a23a07f65d867eabe81267"
+  "hash": "9402498225e712c4c5926a5526a39e4fbec1859abfa525033fa54a4e62419087"
 }

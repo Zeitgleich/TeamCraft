@@ -4244,7 +4244,8 @@ availability and speed, never more than today's guarantees.
 
 The anchor is a private-use group context extension (RFC 9420 §17.3) of type **`0xF7C1`** (`channel_anchor`).
 TeamCraft's private-use extension types are `0xF7C0` for §4.6.2's strict roles and `0xF7C1` for the anchor; a new
-one takes the next number (`0xF7C2` is §4.15's calendar protections, `0xF7C3` §4.6.2's record of a strict
+one takes the next number (`0xF7C2` is §4.15's calendar protections, `0xF7C4` its access list of a shared
+calendar, `0xF7C3` §4.6.2's record of a strict
 "off"). Its content is TLS-encoded (RFC 9420 §2.1 presentation language, `<V>` a variable-length
 vector with a varint length) and at most `max_anchor_bytes` (client, 4 KiB):
 
@@ -6048,6 +6049,27 @@ anchor names the scope (`Space(space)` or `Workspace`) instead of only a space; 
 reader requires its signer to be an owner or admin of the verified roster (the roster carries
 workspace roles). Protection changes in that group follow the team rules
 (workspace owner or admin, policy).
+
+**Shared personal calendars** (calendar.md §5.4, which has the rules and their reasons; #2565). The owner's
+device founds one group per shared calendar: a conversation of kind `calendar_share`, anchored as
+`AnchorKind::CalendarShare { calendar_id }` with the owner as founder. Its context holds, from epoch 0 and
+required of every leaf, the extension **`0xF7C4`** (`ShareAccess`):
+
+- the owner's `SignedShareAccessList` (label `TeamCraft-v1 calendar share access`), verified under the
+  identity key the anchor's founding names: conversation, calendar, counter, the epoch it was signed for,
+  whether the earlier history is sealed again, the grants (user, identity key, level, first epoch) and the
+  former editors (user, first epoch without the right), both sorted;
+- the **ended grants**: users whose grant a signed removal ended since, with the epoch.
+
+A new list is a commit with one group context extensions proposal and the list in the authenticated data
+(`TCCS`), made by the owner's device that signed it. Members take it only with the next counter, signed
+for exactly the current epoch, and only if it is what the current state and its grants lead to
+(`ShareAccess::next_list`): starts of new grants, former editors and the sealed history can't be told
+otherwise. A signed removal of a person carries a second proposal in the same commit that adds the ended
+grant; members compute the context themselves and compare. Everything else that would change the context
+is refused, so such a group is never renamed, turned strict or made readable by the server.
+`ShareAccess::writer_standing` and `judge_share_writer` decide from this state alone whether an entry's
+writer could edit in the epoch it names, on top of `judge_team_writer`.
 
 **Edit rule** (calendar.md §4.2b, D6). The anchor also carries the calendar's edit rule (`everyone` or
 `creator_and_admins`), so changing it is a signed re-anchoring. Every entry names its creator inside the

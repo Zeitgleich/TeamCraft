@@ -881,6 +881,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if device == self.account.device_id || !self.has_group(conversation)? {
       return Ok(());
     }
+    if user != self.account.user_id && !self.adds_others(conversation)? {
+      return Ok(());
+    }
     let crypto_user = convert::user(user);
     let members = self.group_or_error(conversation)?.members()?;
     if !members.iter().any(|member| member.user_id == crypto_user) {

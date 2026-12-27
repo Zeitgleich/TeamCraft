@@ -292,6 +292,7 @@ async fn the_free_busy_and_caldav_limits_are_runtime_settings() {
     ("max_free_busy_range_days", 62),
     ("max_calendar_access_per_user", 20),
     ("max_calendars_per_access", 50),
+    ("max_calendar_shares", 50),
   ] {
     assert_eq!(limits[name], default, "{name}");
   }
@@ -303,6 +304,7 @@ async fn the_free_busy_and_caldav_limits_are_runtime_settings() {
     ("max_free_busy_range_days", 31),
     ("max_calendar_access_per_user", 1),
     ("max_calendars_per_access", 2),
+    ("max_calendar_shares", 3),
   ] {
     limits[name] = json!(value);
   }

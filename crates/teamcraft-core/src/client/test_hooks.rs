@@ -59,7 +59,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       .calendar_ring(crate::convert::calendar(calendar))
       .ok_or(CoreError::InvalidRequest("no ring for the calendar".into()))?;
     let sealed = teamcraft_crypto::calendar::seal_calendar_details(
-      ring,
+      teamcraft_crypto::calendar::SealingKey::Personal(ring),
+      ring.calendar_id(),
       details_json,
       version,
       signer,

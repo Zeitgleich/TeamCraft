@@ -14,6 +14,7 @@ mod busy_record;
 mod calendar;
 mod calendar_access;
 mod calendar_admin;
+mod calendar_share;
 mod call_history;
 mod call_recording;
 mod channel_deletion;
@@ -106,6 +107,7 @@ pub use calendar_access::{
   CalendarObjectName, CreateCalendarAccessOutcome, NewCalendarAccess, StoredCalendarAccess,
 };
 pub use calendar_admin::{LeftBehindMeeting, LeftBehindScope, TeamCalendarRow};
+pub use calendar_share::{SetShareOutcome, ShareGroupOutcome, StoredCalendarShare};
 pub use call_history::{MissedCall, StoredCall};
 pub use call_recording::{CallRecordingStart, EndedCallRecording, RecordingAudit, RunningCallRecording};
 pub use channel_deletion::{

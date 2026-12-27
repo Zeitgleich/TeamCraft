@@ -1486,8 +1486,9 @@ impl<S: LocalStore> CoreChatBackend<S> {
   pub(crate) fn conversations_raw(&self) -> Vec<ConversationResponse> {
     let mut conversations: Vec<ConversationResponse> =
       self.read(records::list_json(&self.store, Table::Conversations));
-    // A space's members group is no chat (docs/calendar.md §5.2): nothing in the UI lists it.
-    conversations.retain(|conversation| conversation.kind != ConversationKindProto::SpaceMembers);
+    // The encryption groups of calendars are no chats (docs/calendar.md §5.2): nothing in the UI
+    // lists them.
+    conversations.retain(|conversation| !conversation.kind.is_members_group());
     conversations
   }
 

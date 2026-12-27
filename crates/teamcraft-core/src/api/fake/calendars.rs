@@ -6,14 +6,14 @@ use std::collections::BTreeMap;
 use teamcraft_proto::{
   CalendarChangesResponse, CalendarDetails, CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind,
   CalendarObjectResponse, CalendarObjectWriteResponse, CalendarOccurrenceKey, CalendarPayload,
-  CalendarProtection, CalendarResponse, CalendarSyncToken, ConversationId, DeleteCalendarObjectRequest,
-  DeviceId, ErrorCode, ListCalendarObjectsResponse, PutCalendarObjectRequest, SetCalendarProtectionRequest,
-  SpaceId, UnixMillis, UpdateCalendarRequest, UserId,
+  CalendarProtection, CalendarResponse, CalendarShare, CalendarShareGroupResponse, CalendarShareLevel,
+  CalendarSyncToken, ChannelRole, ConversationId, ConversationKind, DeleteCalendarObjectRequest, DeviceId,
+  ErrorCode, GatewayEvent, HistoryPolicy, ListCalendarObjectsResponse, PutCalendarObjectRequest,
+  SetCalendarProtectionRequest, SpaceId, SpaceRole, UnixMillis, UpdateCalendarRequest, UserId, UserKind,
 };
 
 use super::{FakeServer, FakeServerApi, State, calendars};
 use crate::api::ApiError;
-use teamcraft_proto::{ConversationKind, GatewayEvent, HistoryPolicy, SpaceRole, UserKind};
 
 /// Objects per page when a request names no limit (like the server).
 const PAGE_SIZE: usize = 200;
@@ -30,12 +30,15 @@ pub(super) struct Calendars {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Rights {
   pub can_read: bool,
+  pub can_write: bool,
   pub can_manage: bool,
 }
 
 pub(super) struct Calendar {
   pub response: CalendarResponse,
   pub maybe_owner: Option<UserId>,
+  /// Who the owner shares it with, as the server keeps it (docs/calendar.md §5.4).
+  pub shares: BTreeMap<UserId, CalendarShareLevel>,
   change_seq: u64,
   /// Tokens below this are refused with `calendar_sync_token_expired`.
   pruned_seq: u64,
@@ -98,6 +101,7 @@ impl Calendars {
       Calendar {
         response: response.clone(),
         maybe_owner,
+        shares: BTreeMap::new(),
         change_seq: 0,
         pruned_seq: 0,
         objects: BTreeMap::new(),
@@ -143,12 +147,100 @@ impl Calendars {
     Ok(())
   }
 
+  /// Makes a personal calendar a shared one: from then on only what its group sealed is taken.
+  pub(super) fn link_share_group(&mut self, id: CalendarId, group: ConversationId) -> Result<(), ApiError> {
+    let calendar = self.get_mut(id)?;
+    if calendar.response.protection != CalendarProtection::Encrypted {
+      return Err(ApiError::status(
+        409,
+        ErrorCode::CalendarServerReadable,
+        "the server can read the calendar",
+      ));
+    }
+    calendar.response.maybe_conversation_id = Some(group);
+    calendar.response.version += 1;
+    Ok(())
+  }
+
+  /// Sets or ends (`None`) somebody's access; whether that changed anything.
+  pub(super) fn set_share(
+    &mut self,
+    id: CalendarId,
+    user: UserId,
+    maybe_level: Option<CalendarShareLevel>,
+  ) -> Result<bool, ApiError> {
+    let calendar = self.get_mut(id)?;
+    let before = calendar.shares.get(&user).cloned();
+    if before == maybe_level {
+      return Ok(false);
+    }
+    match maybe_level {
+      Some(level) => calendar.shares.insert(user, level),
+      None => calendar.shares.remove(&user),
+    };
+    calendar.response.version += 1;
+    Ok(true)
+  }
+
+  /// Somebody left a calendar's group, or was removed from it: their access goes with it.
+  pub(super) fn end_share_of_group(&mut self, group: ConversationId, user: UserId) {
+    for calendar in self.calendars.values_mut() {
+      if calendar.maybe_owner.is_some() && calendar.response.maybe_conversation_id == Some(group) {
+        calendar.shares.remove(&user);
+      }
+    }
+  }
+
+  /// Puts an object in place as it is, as a hostile server could.
+  pub(super) fn plant(&mut self, id: CalendarId, mut object: CalendarObjectResponse) {
+    if let Some(calendar) = self.calendars.get_mut(&id) {
+      calendar.change_seq += 1;
+      let seq = calendar.change_seq;
+      object.revision = seq;
+      let key = (object.event_id, occurrence_text(object.maybe_occurrence.as_ref()));
+      calendar.objects.insert(key, Stored { object, seq });
+      calendar.recount();
+    }
+  }
+
+  pub(super) fn withhold(&mut self, id: CalendarId, event: CalendarEventId) {
+    if let Some(calendar) = self.calendars.get_mut(&id) {
+      calendar.objects.retain(|(held, _), _| *held != event);
+      calendar.recount();
+    }
+  }
+
+  pub(super) fn relink(&mut self, id: CalendarId, group: ConversationId) {
+    if let Some(calendar) = self.calendars.get_mut(&id) {
+      calendar.response.maybe_conversation_id = Some(group);
+      calendar.response.version += 1;
+    }
+  }
+
+  /// Every object of a calendar, deletions included.
+  pub(super) fn objects(&self, id: CalendarId) -> Vec<CalendarObjectResponse> {
+    self
+      .calendars
+      .get(&id)
+      .map(|calendar| {
+        calendar
+          .objects
+          .values()
+          .map(|stored| stored.object.clone())
+          .collect()
+      })
+      .unwrap_or_default()
+  }
+
   pub(super) fn set_protection(
     &mut self,
     id: CalendarId,
     request: &SetCalendarProtectionRequest,
   ) -> Result<CalendarResponse, ApiError> {
     let calendar = self.get_mut(id)?;
+    if calendar.is_shared() {
+      return Err(shared("a shared calendar stays encrypted"));
+    }
     let response = &mut calendar.response;
     let is_same = request.counter == response.protection_counter
       && request.protection == response.protection
@@ -223,6 +315,7 @@ impl Calendars {
         "the payload's form doesn't match the protection",
       ));
     }
+    calendar.check_sealed_in_group(Some(&request.payload))?;
     let key = (event, occurrence_text(request.maybe_occurrence.as_ref()));
     let maybe_stored = calendar.objects.get(&key);
     if let Some(stored) = maybe_stored {
@@ -268,11 +361,23 @@ impl Calendars {
     let calendar = self.get_mut(id)?;
     calendar.check_writable()?;
     let key = (event, occurrence_text(request.maybe_occurrence.as_ref()));
+    let maybe_tombstone = request.maybe_tombstone.clone().map(CalendarPayload::Sealed);
+    calendar.check_sealed_in_group(maybe_tombstone.as_ref())?;
     let Some(stored) = calendar.objects.get(&key) else {
       return Err(conflict());
     };
     if stored.object.is_deleted {
-      return Ok((calendar.answer(&key), false));
+      // Like the server: the owner signs a deletion again that the others couldn't verify.
+      let is_verifiable = stored.object.writer_user_id == writer.0
+        && stored
+          .object
+          .maybe_payload
+          .as_ref()
+          .is_some_and(is_sealed_in_group);
+      let is_renewal = calendar.is_shared() && calendar.maybe_owner == Some(writer.0) && !is_verifiable;
+      if !is_renewal {
+        return Ok((calendar.answer(&key), false));
+      }
     }
     if stored.object.revision != request.base_revision {
       return Err(conflict());
@@ -294,7 +399,7 @@ impl Calendars {
       entry_kind,
       revision: seq,
       is_deleted: true,
-      maybe_payload: request.maybe_tombstone.clone().map(CalendarPayload::Sealed),
+      maybe_payload: maybe_tombstone,
       writer_device_id: writer.1,
       writer_user_id: writer.0,
       updated_at: UnixMillis(now),
@@ -309,13 +414,14 @@ impl Calendars {
     id: CalendarId,
     maybe_after: Option<u64>,
     maybe_limit: Option<u32>,
+    with_deleted: bool,
   ) -> Result<ListCalendarObjectsResponse, ApiError> {
     let calendar = self.get(id)?;
     let limit = page_size(maybe_limit);
     let live: Vec<(u64, &Stored)> = calendar
       .objects
       .values()
-      .filter(|stored| !stored.object.is_deleted)
+      .filter(|stored| with_deleted || !stored.object.is_deleted)
       .enumerate()
       .map(|(index, stored)| (u64::try_from(index).unwrap_or(u64::MAX) + 1, stored))
       .filter(|(row, _)| maybe_after.is_none_or(|after| *row > after))
@@ -377,13 +483,181 @@ impl Calendars {
   }
 }
 
+/// The requests about sharing a personal calendar (docs/calendar.md §5.4), like the server's.
+impl State {
+  pub(super) fn ensure_calendar_share_group(
+    &mut self,
+    id: CalendarId,
+    me: UserId,
+  ) -> Result<CalendarShareGroupResponse, ApiError> {
+    self.check_calendar_owner(id, me)?;
+    if let Some(group) = self.calendars.get(id)?.response.maybe_conversation_id {
+      return Ok(CalendarShareGroupResponse {
+        conversation_id: group,
+        is_new: false,
+      });
+    }
+    let group = self.create_conversation(
+      ConversationKind::CalendarShare,
+      None,
+      None,
+      HistoryPolicy::Full,
+      &[me],
+    );
+    if let Err(error) = self.calendars.link_share_group(id, group) {
+      self.conversations.remove(&group);
+      return Err(error);
+    }
+    self.publish(
+      [me],
+      &GatewayEvent::ConversationUpdate {
+        conversation_id: group,
+      },
+    );
+    self.publish_calendar_by_id(id)?;
+    Ok(CalendarShareGroupResponse {
+      conversation_id: group,
+      is_new: true,
+    })
+  }
+
+  pub(super) fn set_calendar_share(
+    &mut self,
+    id: CalendarId,
+    user: UserId,
+    level: &CalendarShareLevel,
+    me: UserId,
+  ) -> Result<CalendarResponse, ApiError> {
+    self.check_calendar_owner(id, me)?;
+    if user == me || self.user(user)?.kind != UserKind::Member {
+      return Err(ApiError::status(
+        400,
+        ErrorCode::InvalidRequest,
+        "shared with other member accounts only",
+      ));
+    }
+    if self.calendars.get(id)?.response.maybe_conversation_id.is_none() {
+      return Err(ApiError::status(409, ErrorCode::Conflict, "no share group yet"));
+    }
+    self.force_calendar_share(id, user, Some(level.clone()));
+    let rights = self.calendar_rights(id, me)?;
+    Ok(self.calendars.get(id)?.response_for(me, rights))
+  }
+
+  pub(super) fn remove_calendar_share(
+    &mut self,
+    id: CalendarId,
+    user: UserId,
+    me: UserId,
+  ) -> Result<(), ApiError> {
+    if user != me {
+      self.check_calendar_owner(id, me)?;
+    }
+    self.force_calendar_share(id, user, None);
+    Ok(())
+  }
+
+  /// Changes the server's copy and the group's member list with it, and tells everybody concerned.
+  pub(super) fn force_calendar_share(
+    &mut self,
+    id: CalendarId,
+    user: UserId,
+    maybe_level: Option<CalendarShareLevel>,
+  ) {
+    let is_granted = maybe_level.is_some();
+    if !self.calendars.set_share(id, user, maybe_level).unwrap_or(false) {
+      return;
+    }
+    let Some(group) = self
+      .calendars
+      .get(id)
+      .ok()
+      .and_then(|calendar| calendar.response.maybe_conversation_id)
+    else {
+      return;
+    };
+    let floor = self.peek_id();
+    let summary = self.user(user).ok().cloned();
+    if let Some(entry) = self.conversations.get_mut(&group) {
+      let mut audience: Vec<UserId> = entry.members.keys().copied().chain([user]).collect();
+      audience.dedup();
+      if is_granted && !entry.members.contains_key(&user) {
+        entry.members.insert(user, (ChannelRole::Member, floor));
+        if let Some(user) = summary {
+          self.publish(
+            audience,
+            &GatewayEvent::MembershipAdd {
+              conversation_id: group,
+              user,
+            },
+          );
+        }
+      } else if !is_granted && entry.members.remove(&user).is_some() {
+        self.publish(
+          audience,
+          &GatewayEvent::MembershipRemove {
+            conversation_id: group,
+            user_id: user,
+          },
+        );
+      }
+    }
+    let _ = self.publish_calendar_by_id(id);
+    if let Ok(calendar) = self.calendars.get(id) {
+      let event = calendar_event(&calendar.response);
+      self.publish([user], &event);
+    }
+  }
+
+  fn publish_calendar_by_id(&mut self, id: CalendarId) -> Result<(), ApiError> {
+    let response = self.calendars.get(id)?.response.clone();
+    self.publish_calendar(&response)
+  }
+
+  fn check_calendar_owner(&self, id: CalendarId, me: UserId) -> Result<(), ApiError> {
+    if self.calendars.get(id)?.maybe_owner == Some(me) {
+      return Ok(());
+    }
+    Err(ApiError::status(
+      403,
+      ErrorCode::Forbidden,
+      "only its owner shares a calendar",
+    ))
+  }
+}
+
 impl Calendar {
-  /// What the caller sees: its rights as a hint, the current token and count.
-  pub(super) fn response_for(&self, rights: Rights) -> CalendarResponse {
+  /// What `user` sees: their rights as a hint, whom it is shared with, the current token and count.
+  pub(super) fn response_for(&self, user: UserId, rights: Rights) -> CalendarResponse {
     let mut response = self.response.clone();
     response.can_manage = rights.can_manage;
+    if self.maybe_owner == Some(user) {
+      response.shares = self
+        .shares
+        .iter()
+        .map(|(user_id, level)| CalendarShare {
+          user_id: *user_id,
+          level: level.clone(),
+        })
+        .collect();
+    } else {
+      response.maybe_owner_user_id = self.maybe_owner;
+      response.maybe_share_level = self.shares.get(&user).cloned();
+    }
     response.sync_token = token(self.change_seq);
     response
+  }
+
+  /// A personal calendar with a group is a shared one, also with nobody left in it.
+  fn is_shared(&self) -> bool {
+    self.maybe_owner.is_some() && self.response.maybe_conversation_id.is_some()
+  }
+
+  fn check_sealed_in_group(&self, maybe_payload: Option<&CalendarPayload>) -> Result<(), ApiError> {
+    if self.is_shared() && !maybe_payload.is_some_and(is_sealed_in_group) {
+      return Err(shared("sealed in the calendar's group only"));
+    }
+    Ok(())
   }
 
   fn check_writable(&self) -> Result<(), ApiError> {
@@ -447,7 +721,18 @@ pub(super) fn new_calendar(
     created_at: UnixMillis(now),
     can_manage: false,
     edit_rule: teamcraft_proto::CalendarEditRule::Everyone,
+    maybe_owner_user_id: None,
+    maybe_share_level: None,
+    shares: Vec::new(),
   }
+}
+
+fn is_sealed_in_group(payload: &CalendarPayload) -> bool {
+  matches!(payload, CalendarPayload::Sealed(sealed) if sealed.maybe_mls_epoch.is_some())
+}
+
+fn shared(message: &str) -> ApiError {
+  ApiError::status(409, ErrorCode::CalendarShared, message)
 }
 
 fn occurrence_text(maybe: Option<&CalendarOccurrenceKey>) -> String {
@@ -526,6 +811,43 @@ impl FakeServer {
     previous: &teamcraft_proto::CalendarResponse,
   ) {
     self.lock().calendars.serve_protection(calendar, previous);
+  }
+
+  /// Puts a calendar object in place as it is, as a hostile server could.
+  pub fn plant_calendar_object(&self, object: teamcraft_proto::CalendarObjectResponse) {
+    self.lock().calendars.plant(object.calendar_id, object);
+  }
+
+  /// Every object the server holds of a calendar, deletions included.
+  pub fn calendar_objects(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+  ) -> Vec<teamcraft_proto::CalendarObjectResponse> {
+    self.lock().calendars.objects(calendar)
+  }
+
+  /// Withholds an object the server took: nobody is told about it.
+  pub fn withhold_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+  ) {
+    self.lock().calendars.withhold(calendar, event);
+  }
+
+  /// Names another group for a calendar, as a hostile server could.
+  pub fn relink_calendar_group(&self, calendar: teamcraft_proto::CalendarId, group: ConversationId) {
+    self.lock().calendars.relink(calendar, group);
+  }
+
+  /// Changes somebody's access behind the owner's back, as a hostile server could.
+  pub fn force_calendar_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    user: UserId,
+    maybe_level: Option<teamcraft_proto::CalendarShareLevel>,
+  ) {
+    self.lock().force_calendar_share(calendar, user, maybe_level);
   }
 
   /// The busy records `user`'s devices published, by source (docs/calendar.md §6.3).
@@ -636,7 +958,7 @@ impl FakeServerApi {
       let members = state.workspace_calendar_members();
       state.publish(members, &calendar_event(&created));
       let rights = state.calendar_rights(created.id, me)?;
-      Ok(state.calendars.get(created.id)?.response_for(rights))
+      Ok(state.calendars.get(created.id)?.response_for(me, rights))
     })
   }
 
@@ -649,7 +971,7 @@ impl FakeServerApi {
       for id in ids {
         let rights = state.calendar_rights(id, me)?;
         if rights.can_read {
-          calendars.push(state.calendars.get(id)?.response_for(rights));
+          calendars.push(state.calendars.get(id)?.response_for(me, rights));
         }
       }
       Ok(teamcraft_proto::ListCalendarsResponse { calendars })
@@ -679,7 +1001,7 @@ impl FakeServerApi {
       let created = state.calendars.create(id, response, Some(me), maybe_key);
       state.publish([me], &calendar_event(&created));
       let rights = state.calendar_rights(created.id, me)?;
-      Ok(state.calendars.get(created.id)?.response_for(rights))
+      Ok(state.calendars.get(created.id)?.response_for(me, rights))
     })
   }
 
@@ -742,7 +1064,7 @@ impl FakeServerApi {
       let members = state.space_calendar_members(space)?;
       state.publish(members, &calendar_event(&created));
       let rights = state.calendar_rights(created.id, me)?;
-      Ok(state.calendars.get(created.id)?.response_for(rights))
+      Ok(state.calendars.get(created.id)?.response_for(me, rights))
     })
   }
 
@@ -758,7 +1080,7 @@ impl FakeServerApi {
       }
       let updated = state.calendars.update(calendar, request)?;
       state.publish_calendar(&updated)?;
-      Ok(state.calendars.get(calendar)?.response_for(rights))
+      Ok(state.calendars.get(calendar)?.response_for(me, rights))
     })
   }
 
@@ -796,7 +1118,7 @@ impl FakeServerApi {
       }
       let updated = state.calendars.set_protection(calendar, request)?;
       state.publish_calendar(&updated)?;
-      Ok(state.calendars.get(calendar)?.response_for(rights))
+      Ok(state.calendars.get(calendar)?.response_for(me, rights))
     })
   }
 
@@ -856,7 +1178,7 @@ impl FakeServerApi {
       }
       state
         .calendars
-        .list(calendar, query.maybe_after, query.maybe_limit)
+        .list(calendar, query.maybe_after, query.maybe_limit, query.with_deleted)
     })
   }
 
@@ -1022,8 +1344,10 @@ impl State {
     let stored = self.calendars.get(calendar)?;
     if let Some(owner) = stored.maybe_owner {
       let is_owner = owner == user;
+      let maybe_share = stored.shares.get(&user);
       return Ok(calendars::Rights {
-        can_read: is_owner,
+        can_read: is_owner || maybe_share.is_some(),
+        can_write: is_owner || maybe_share == Some(&teamcraft_proto::CalendarShareLevel::Edit),
         can_manage: is_owner,
       });
     }
@@ -1031,32 +1355,38 @@ impl State {
       let can_read = self.workspace_calendar_members().contains(&user);
       return Ok(calendars::Rights {
         can_read,
+        can_write: can_read,
         can_manage: can_read && self.admins.contains(&user),
       });
     }
     let Some(space) = stored.response.maybe_space_id else {
       return Ok(calendars::Rights {
         can_read: false,
+        can_write: false,
         can_manage: false,
       });
     };
     let can_read = self.space_calendar_members(space)?.contains(&user);
     let can_manage = self.manages_space(space, user)?;
-    Ok(calendars::Rights { can_read, can_manage })
+    Ok(calendars::Rights {
+      can_read,
+      can_write: can_read,
+      can_manage,
+    })
   }
 
-  /// Object writes: readers only, and only from one of their own registered devices.
+  /// Object writes: only who may, and only from one of their own registered devices.
   pub(super) fn check_calendar_writer(
     &mut self,
     calendar: teamcraft_proto::CalendarId,
     user: UserId,
     device: DeviceId,
   ) -> Result<(), ApiError> {
-    if !self.calendar_rights(calendar, user)?.can_read {
+    if !self.calendar_rights(calendar, user)?.can_write {
       return Err(ApiError::status(
         403,
         ErrorCode::Forbidden,
-        "not a reader of the calendar",
+        "may not write the calendar",
       ));
     }
     let _ = device;
@@ -1070,7 +1400,16 @@ impl State {
     match (&calendar.kind, calendar.maybe_space_id) {
       (teamcraft_proto::CalendarKind::Workspace, _) => Ok(self.workspace_calendar_members()),
       (_, Some(space)) => self.space_calendar_members(space),
-      (_, None) => Ok(self.calendars.get(calendar.id)?.maybe_owner.into_iter().collect()),
+      (_, None) => {
+        let stored = self.calendars.get(calendar.id)?;
+        Ok(
+          stored
+            .maybe_owner
+            .into_iter()
+            .chain(stored.shares.keys().copied())
+            .collect(),
+        )
+      },
     }
   }
 

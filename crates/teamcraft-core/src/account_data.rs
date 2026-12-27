@@ -164,6 +164,11 @@ pub struct AccountData {
   /// device to device in a link, so a linked device knows the true latest state without asking.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub calendar_protections: BTreeMap<String, CalendarProtectionFloor>,
+  /// The encryption group of each personal calendar the user shares (docs/calendar.md §5.4), by
+  /// calendar ID. Never taken back: a device that knows it writes nothing under the calendar's
+  /// personal key any more, whatever the server lists.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub calendar_share_groups: BTreeMap<String, ConversationId>,
   /// The voice messages the user played (issue #204), with their own merge rule and bound. `None`
   /// until a device merged the account once: nothing counts as unplayed then. An older app drops
   /// the field on upload, and the next newer device puts it back.
@@ -409,6 +414,9 @@ impl AccountData {
     for (calendar, theirs) in &other.calendar_protections {
       self.note_calendar_protection(calendar, theirs.clone());
     }
+    for (calendar, theirs) in &other.calendar_share_groups {
+      self.note_calendar_share_group(calendar, *theirs);
+    }
     for (key, theirs) in &other.pruned_senders {
       let entry = self.pruned_senders.entry(key.clone()).or_insert(*theirs);
       entry.left_at_ms = entry.left_at_ms.max(theirs.left_at_ms);
@@ -618,6 +626,25 @@ impl AccountData {
       return false;
     }
     self.calendar_protections.insert(calendar.to_owned(), floor);
+    true
+  }
+
+  /// The encryption group of a personal calendar the user shares.
+  pub fn calendar_share_group(&self, calendar: &str) -> Option<ConversationId> {
+    self.calendar_share_groups.get(calendar).copied()
+  }
+
+  /// Keeps the group of a shared calendar; returns whether that changed anything. A calendar has one
+  /// group: two devices can only differ if the server named two, and then all keep the older one.
+  pub fn note_calendar_share_group(&mut self, calendar: &str, group: ConversationId) -> bool {
+    if self
+      .calendar_share_groups
+      .get(calendar)
+      .is_some_and(|held| *held <= group)
+    {
+      return false;
+    }
+    self.calendar_share_groups.insert(calendar.to_owned(), group);
     true
   }
 

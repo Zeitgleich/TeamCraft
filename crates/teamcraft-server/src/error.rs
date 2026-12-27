@@ -80,6 +80,13 @@ pub enum ApiError {
   /// The calendar is archived: its objects can't be written.
   #[error("the calendar is archived")]
   CalendarArchived,
+  /// A personal calendar shared with people takes only what is sealed in its group and stays
+  /// encrypted (docs/calendar.md §5.4).
+  #[error("the calendar is shared with people")]
+  CalendarShared,
+  /// The calendar is readable by the server for calendar apps, so it can't be shared with people.
+  #[error("the calendar is open for calendar apps")]
+  CalendarServerReadable,
   /// The user's default personal calendar can't be deleted.
   #[error("the default calendar can't be deleted")]
   CalendarIsDefault,
@@ -526,6 +533,8 @@ impl ApiError {
       | Self::PollClosed
       | Self::CalendarLimit { .. }
       | Self::CalendarArchived
+      | Self::CalendarShared
+      | Self::CalendarServerReadable
       | Self::CalendarIsDefault
       | Self::EmailRemindersNoAddress
       | Self::EmailReminderLimit { .. }
@@ -626,6 +635,8 @@ impl ApiError {
       Self::CalendarSyncTokenExpired => ErrorCode::CalendarSyncTokenExpired,
       Self::CalendarLimit { .. } => ErrorCode::CalendarLimit,
       Self::CalendarArchived => ErrorCode::CalendarArchived,
+      Self::CalendarShared => ErrorCode::CalendarShared,
+      Self::CalendarServerReadable => ErrorCode::CalendarServerReadable,
       Self::CalendarIsDefault => ErrorCode::CalendarIsDefault,
       Self::EmailRemindersOff => ErrorCode::EmailRemindersOff,
       Self::EmailRemindersUnavailable => ErrorCode::EmailRemindersUnavailable,
@@ -1196,6 +1207,16 @@ mod tests {
         ApiError::CalendarArchived,
         StatusCode::CONFLICT,
         ErrorCode::CalendarArchived,
+      ),
+      (
+        ApiError::CalendarShared,
+        StatusCode::CONFLICT,
+        ErrorCode::CalendarShared,
+      ),
+      (
+        ApiError::CalendarServerReadable,
+        StatusCode::CONFLICT,
+        ErrorCode::CalendarServerReadable,
       ),
       (
         ApiError::CalendarIsDefault,
