@@ -20,6 +20,7 @@ mod common;
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::large_workspace::{Seeded, Shape};
 use rand_core::{OsRng, RngCore};
@@ -46,6 +47,15 @@ const PAGE_ROWS: usize = 50;
 const WRITTEN_MESSAGES: i64 = 1_000;
 /// How often each step is measured; the median is reported.
 const RUNS: usize = 3;
+/// The bursts of `bench_send_latency`, their sends, and the pause after each: long enough that
+/// the store gets its idle moment.
+const SEND_BURSTS: usize = 40;
+const SENDS_PER_BURST: usize = 25;
+const BURST_PAUSE: Duration = Duration::from_millis(1_500);
+/// A send that took this long waited for the disk (a sync), not for SQL.
+const SLOW_SEND_MS: f64 = 10.0;
+/// The MLS state a send saves beside its message, about a small group's.
+const MLS_STATE_BYTES: usize = 8 * 1024;
 /// The web-sized shape of the large workspace: the same 300 conversations and structure as
 /// [`Shape::LARGE`], a third of its messages (the longest conversation 9,000 rows). The IndexedDB
 /// store holds every record's ciphertext in memory, and the whole run fits a test's time.
@@ -392,6 +402,57 @@ async fn bench_sql_write_cost() {
   drop(memory);
   drop(encrypted);
   close(opfs, &name);
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// What a send waits for in the worker's store: one message and the MLS state per group, the purge
+/// asked for as the MLS storage does, in bursts with a pause between them, as people write. Reports
+/// the spread, not only the median: a checkpoint's syncs hit few sends, but hard (#2768).
+#[wasm_bindgen_test]
+#[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+async fn bench_send_latency() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = Arc::new(open(&name, &key).await);
+  let seeded = Seeded::build(WEB_SHAPE, Arc::clone(&store)).await;
+  let store = Arc::into_inner(store).unwrap();
+  if let Some(rules) = UnreadRules::from_store(&store) {
+    store.set_row_classifier(Arc::new(rules)).unwrap();
+  }
+  store.purge_freed().unwrap();
+  // As the core holds it: with whatever it does between the commits.
+  let store = teamcraft_core::store::WebStore::sql(store);
+  let mut sends = Vec::new();
+  let mut row = WEB_SHAPE.rows_of(0);
+  for burst in 0..SEND_BURSTS {
+    for send in 0..SENDS_PER_BURST {
+      let state = [u8::try_from((burst + send) % 251).unwrap(); MLS_STATE_BYTES];
+      let started = Instant::now();
+      write_group(&store, || {
+        store.upsert_message(&seeded.later_row(0, row))?;
+        store.put(Table::MlsStorage, "bench", &state)
+      })
+      .unwrap();
+      store.purge_freed_soon();
+      sends.push(millis(started));
+      row += 1;
+    }
+    teamcraft_core::platform::sleep(BURST_PAUSE).await;
+  }
+  let total: f64 = sends.iter().sum();
+  let slow = sends.iter().filter(|send| **send >= SLOW_SEND_MS).count();
+  sends.sort_by(f64::total_cmp);
+  let at = |share: f64| sends[((sends.len() - 1) as f64 * share) as usize];
+  console_log!(
+    "BENCH sends: {} in bursts of {SENDS_PER_BURST}, total {total:.0} ms, median {:.2}, p95 {:.2}, p99 {:.2}, max {:.1} ms, {slow} of {SLOW_SEND_MS} ms or more",
+    sends.len(),
+    at(0.5),
+    at(0.95),
+    at(0.99),
+    at(1.0),
+  );
+  drop(store);
+  release_sql_store_files(&name).unwrap();
   delete_sql_store(&name).await.unwrap();
 }
 
