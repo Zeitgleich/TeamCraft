@@ -1387,13 +1387,15 @@ impl Canvas {
         .conversation(self.conversation)
         .map(|conversation| conversation.member_ids)
         .unwrap_or_default();
-      let candidates: Vec<User> = members
+      let others = members
         .into_iter()
         .filter(|member| *member != self.me)
-        .filter_map(|member| backend.user(member))
-        .filter(|user| !user.is_bot)
-        .collect();
-      mention_candidates(&found.query, candidates)
+        .filter_map(|member| backend.user(member));
+      crate::mention::matching_people(&found.query, others)
+        .into_iter()
+        .take(MAX_MENTION_CANDIDATES)
+        .map(|(_, user)| user)
+        .collect::<Vec<User>>()
     });
     if people.is_empty() {
       self.mention_pick.set(None);
@@ -1459,27 +1461,24 @@ impl Canvas {
     let Some(user) = pick.people.get(index).cloned() else {
       return;
     };
-    let label_units = utf16_len(&format!(
-      "@{}",
-      user.display_name.split_whitespace().collect::<Vec<_>>().join(" ")
-    ));
     let _ = self
       .editor
-      .try_update_value(|editor| editor.pick_mention(user.id));
+      .try_update_value(|editor| editor.pick_mention(user.id, &pick.block));
+    let mut maybe_focus = None;
     self.edit(|page| {
-      page
-        .insert_mention(&pick.block, pick.start, pick.end, user.id, &user.display_name)
-        .into_iter()
-        .collect()
+      let typed = page.mention(&pick.block, pick.start, pick.end, user.id, &user.display_name);
+      maybe_focus = typed.maybe_focus;
+      typed.updates
     });
-    let after = pick.start + label_units + 1;
-    focus_block_later(
-      pick.block,
-      Caret {
-        start: after,
-        end: after,
-      },
-    );
+    if let Some(focus) = maybe_focus {
+      focus_block_later(
+        focus.block,
+        Caret {
+          start: focus.caret,
+          end: focus.caret,
+        },
+      );
+    }
   }
 
   /// Backspace right after (or inside) a mention takes all of it; whether there was one.
@@ -2147,32 +2146,6 @@ fn focus_block(id: &str, caret: Caret) -> bool {
     canvas_editor::set_selection(&element, caret);
   }
   true
-}
-
-/// The people whose display name or username starts with `query`, then those containing it, each
-/// by name; at most [`MAX_MENTION_CANDIDATES`].
-fn mention_candidates(query: &str, people: Vec<User>) -> Vec<User> {
-  let needle = query.to_lowercase();
-  let mut ranked: Vec<(u8, User)> = people
-    .into_iter()
-    .filter_map(|user| {
-      let names = [user.display_name.to_lowercase(), user.username.to_lowercase()];
-      let rank = if names.iter().any(|name| name.starts_with(&needle)) {
-        0
-      } else if names.iter().any(|name| name.contains(&needle)) {
-        1
-      } else {
-        return None;
-      };
-      Some((rank, user))
-    })
-    .collect();
-  ranked.sort_by_key(|(rank, user)| (*rank, user.display_name.to_lowercase()));
-  ranked
-    .into_iter()
-    .take(MAX_MENTION_CANDIDATES)
-    .map(|(_, user)| user)
-    .collect()
 }
 
 fn utf16_len(text: &str) -> u32 {

@@ -268,7 +268,6 @@ async fn a_further_page_travels_on_its_own_and_is_listed_on_the_first() {
   assert_eq!(texts(&further.blocks()), ["decided"]);
 }
 
-/// The page as `ui` holds it.
 #[tokio::test]
 async fn a_mention_on_the_page_notifies_the_member_once_and_never_from_a_snapshot() {
   let (server, mut alice, mut bob, channel) = channel_with_two().await;
@@ -323,6 +322,60 @@ async fn a_mention_on_the_page_notifies_the_member_once_and_never_from_a_snapsho
   assert_eq!(bob_ui.page_mentions().len(), 1);
 }
 
+#[tokio::test]
+async fn a_mention_of_a_member_who_left_before_the_edit_went_out_notifies_nobody() {
+  let (server, mut alice, bob, channel) = channel_with_two().await;
+  let alice_ui = backend_of(&alice);
+  let bob_id = bob.client.user_id();
+  let mut page = CanvasDoc::new();
+  let (id, first) = page.insert_block(None, BlockKind::Paragraph, "ask @b");
+  alice_ui.edit_canvas(channel, None, first, false, Vec::new());
+  let mention = page.insert_mention(&id, 4, 6, bob_id, "Bob").unwrap();
+  alice_ui.edit_canvas(channel, None, mention, false, vec![bob_id]);
+
+  // Somebody else removes him, and her device hears of it before the queued edit goes out.
+  server.remove_member_as_admin(channel, bob_id);
+  settle(&mut [&mut alice]).await;
+  run_commands(&mut alice, &alice_ui).await;
+
+  assert!(server.stored_mentions().iter().all(Vec::is_empty));
+  assert_eq!(texts(&page_of(&alice_ui, channel).blocks()), ["ask @Bob "]);
+}
+
+#[tokio::test]
+async fn a_mention_made_while_another_types_in_its_block_stays_and_notifies_once() {
+  let (server, mut alice, mut bob, channel) = channel_with_two().await;
+  let (alice_ui, bob_ui) = (backend_of(&alice), backend_of(&bob));
+  let bob_id = bob.client.user_id();
+  let mut alice_page = CanvasDoc::new();
+  let (id, first) = alice_page.insert_block(None, BlockKind::Paragraph, "ask @b");
+  alice_ui.edit_canvas(channel, None, first, false, Vec::new());
+  run_commands(&mut alice, &alice_ui).await;
+  settle(&mut [&mut alice, &mut bob]).await;
+
+  // Both edit the block before they see the other's change.
+  let mention = alice_page.insert_mention(&id, 4, 6, bob_id, "Bob").unwrap();
+  alice_ui.edit_canvas(channel, None, mention, false, vec![bob_id]);
+  let typed = page_of(&bob_ui, channel).set_text(&id, "please ask @b").unwrap();
+  bob_ui.edit_canvas(channel, None, typed, false, Vec::new());
+  run_commands(&mut alice, &alice_ui).await;
+  run_commands(&mut bob, &bob_ui).await;
+  settle(&mut [&mut alice, &mut bob]).await;
+
+  for ui in [&alice_ui, &bob_ui] {
+    let page = page_of(ui, channel);
+    assert_eq!(texts(&page.blocks()), ["please ask @Bob "]);
+    assert_eq!(page.mentioned_users().into_iter().collect::<Vec<_>>(), [bob_id]);
+  }
+  assert_eq!(bob_ui.page_mentions().len(), 1);
+  let named = server
+    .stored_mentions()
+    .into_iter()
+    .filter(|mentions| !mentions.is_empty());
+  assert_eq!(named.count(), 1);
+}
+
+/// The page as `ui` holds it.
 fn page_of(ui: &impl ChatBackend, channel: ConversationId) -> CanvasDoc {
   CanvasDoc::from_updates(&ui.canvas(channel, None).updates).unwrap()
 }
