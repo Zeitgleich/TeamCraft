@@ -1805,7 +1805,9 @@ mod key_attestation {
   //! Identity keys attested by the provider the owners pinned (e2ee.md §3.1, issue #1279).
   use teamcraft_core::ClientSettings;
   use teamcraft_core::api::ServerApi as _;
+  use teamcraft_core::clock::ManualClock;
   use teamcraft_core::records::{PinnedIdentity, pinned_identities};
+  use teamcraft_core::store::{LocalStore as _, Table};
   use teamcraft_proto::{ConversationId, Id as _, KeyAttestationMode};
 
   use super::*;
@@ -2063,6 +2065,74 @@ mod key_attestation {
     assert!(!pin.is_attested);
   }
 
+  /// The user's word on a changed key counts for all their devices, and for good: the next sync
+  /// doesn't bring the old key back from the account data.
+  #[tokio::test]
+  async fn an_accepted_key_outlives_the_next_sync_and_reaches_the_other_device() {
+    let world = World::new();
+    let mut changed = ChangedKey::meet(&world).await;
+    let mut laptop = crate::common::link_device(&mut changed.alice).await;
+    laptop.sync_account_data().await.unwrap();
+    assert_eq!(
+      laptop.account_data().pinned_key(changed.bob_id),
+      Some(changed.old_key)
+    );
+    let lists = |alice: &Peer| {
+      let list = alice.store.get(Table::DeviceLists, &changed.bob_id.to_string());
+      list.unwrap().is_some()
+    };
+    assert!(lists(&changed.alice));
+
+    // Between two devices the later decision wins.
+    changed.clock.advance(1);
+    changed
+      .alice
+      .client
+      .accept_identity_change(changed.bob_id)
+      .unwrap();
+    assert!(!lists(&changed.alice), "the old key signed it");
+    changed.alice.client.sync_account_data().await.unwrap();
+    laptop.sync_account_data().await.unwrap();
+
+    let pin = pin_of(&changed.alice, changed.bob_id);
+    assert_eq!(pin.public_key, changed.new_key);
+    assert_eq!(pin.maybe_changed_to, None);
+    assert!(!pin.is_attested);
+    for client in [&changed.alice.client, &laptop] {
+      let data = client.account_data();
+      assert_eq!(data.pinned_key(changed.bob_id), Some(changed.new_key));
+      assert_eq!(data.retired_keys_of(changed.bob_id), [changed.old_key]);
+    }
+  }
+
+  /// Browsers up to v1.0.57 pinned an accepted key on the device only. The next sync takes the
+  /// account's key again, and the user is asked again when the person's key is next needed, not a
+  /// day later: when the server was last asked says nothing about the key that came back.
+  #[tokio::test]
+  async fn a_key_accepted_on_one_device_only_is_asked_about_again() {
+    let world = World::new();
+    let mut changed = ChangedKey::meet(&world).await;
+    // The daily recheck of the shipped settings from here on.
+    restart(&world, &mut changed.alice);
+    accept_as_browsers_did(&changed);
+
+    changed.alice.client.sync_account_data().await.unwrap();
+    assert_eq!(pin_of(&changed.alice, changed.bob_id).public_key, changed.old_key);
+    let _ = add_to_new_channel(&mut changed.alice, changed.bob_id).await;
+    assert_eq!(
+      changed.alice.client.changed_identities().unwrap(),
+      [changed.bob_id]
+    );
+
+    changed
+      .alice
+      .client
+      .accept_identity_change(changed.bob_id)
+      .unwrap();
+    changed.alice.client.sync_account_data().await.unwrap();
+    assert_eq!(pin_of(&changed.alice, changed.bob_id).public_key, changed.new_key);
+  }
+
   #[tokio::test]
   async fn a_server_without_the_endpoint_doesnt_stop_owners_from_signing() {
     let world = World::new();
@@ -2134,6 +2204,58 @@ mod key_attestation {
     let channel = peer.client.create_channel(space, "attested").await?;
     peer.client.add_member(channel, user).await?;
     Ok(channel)
+  }
+
+  /// Alice's app pinned Bob's key and shared the pin, then the server showed another key for him.
+  struct ChangedKey {
+    clock: Arc<ManualClock>,
+    alice: Peer,
+    bob_id: UserId,
+    old_key: [u8; 32],
+    new_key: [u8; 32],
+  }
+
+  impl ChangedKey {
+    async fn meet(world: &World) -> Self {
+      let settings = ClientSettings {
+        attestation_recheck: std::time::Duration::ZERO,
+        ..crate::common::settings()
+      };
+      let clock = Arc::new(*crate::common::clock());
+      let api = world.server.add_user("Alice");
+      let mut alice = Peer::enroll_on_clock(api, "Alice", settings, Box::new(clock.clone())).await;
+      alice
+        .client
+        .set_jwks_source(Box::new(Jwks(world.provider.clone())));
+      world.give_token(&alice, &["owner"], T0);
+      alice.client.run_role_signing().await.unwrap();
+      let mut bob = world.peer("Bob").await;
+      settle(&mut [&mut alice, &mut bob]).await;
+      let bob_id = bob.client.user_id();
+      add_to_new_channel(&mut alice, bob_id).await.unwrap();
+      alice.client.sync_account_data().await.unwrap();
+      let old_key = pin_of(&alice, bob_id).public_key;
+      let new_key = teamcraft_crypto::identity::IdentityKeyPair::generate(&mut rand_core::OsRng).public_key();
+      world
+        .server
+        .replace_identity_key(bob_id, new_key.as_bytes().to_vec());
+      let _ = add_to_new_channel(&mut alice, bob_id).await;
+      assert_eq!(alice.client.changed_identities().unwrap(), [bob_id]);
+      Self {
+        clock,
+        alice,
+        bob_id,
+        old_key,
+        new_key: *new_key.as_bytes(),
+      }
+    }
+  }
+
+  /// What browsers up to v1.0.57 did instead of [`teamcraft_core::Client::accept_identity_change`].
+  fn accept_as_browsers_did(changed: &ChangedKey) {
+    let mut pin = pin_of(&changed.alice, changed.bob_id);
+    pin.public_key = pin.maybe_changed_to.take().unwrap();
+    teamcraft_core::records::pin_identity(&*changed.alice.store, changed.bob_id, &pin).unwrap();
   }
 
   /// The app is started again on the same store.

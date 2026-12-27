@@ -3870,14 +3870,7 @@ impl Core {
         return Ok(());
       },
       ChatAction::AcceptKeyChange { user } => {
-        let mut pinned = records::pinned_identities(client.store()).map_err(describe_failure)?;
-        if let Some(entry) = pinned.get_mut(user)
-          && let Some(new_key) = entry.maybe_changed_to.take()
-        {
-          entry.public_key = new_key;
-          records::pin_identity(client.store(), *user, entry).map_err(describe_failure)?;
-        }
-        return Ok(());
+        return client.accept_identity_change(*user).map_err(describe_failure);
       },
       _ => {},
     }
