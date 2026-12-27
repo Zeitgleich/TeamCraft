@@ -81,7 +81,7 @@ pub fn DateJumpPanel(conversation: ConversationId, menu: DateJumpMenu) -> impl I
       .collect::<String>(),
   );
   let go = move |days_back: i64| {
-    jump_to_day(state, conversation, local_day_start(now_ms(), days_back));
+    state.jump_to_date(conversation, local_day_start(now_ms(), days_back));
     close();
   };
   Effect::new(move |_| {
@@ -139,7 +139,7 @@ pub fn DateJumpPanel(conversation: ConversationId, menu: DateJumpMenu) -> impl I
                 max=latest_day
                 on:change=move |ev| {
                   if let Some(day) = parse_local_datetime(&format!("{}T00:00", event_target_value(&ev))) {
-                    jump_to_day(state, conversation, day);
+                    state.jump_to_date(conversation, day);
                     close();
                   }
                 }
@@ -150,39 +150,6 @@ pub fn DateJumpPanel(conversation: ConversationId, menu: DateJumpMenu) -> impl I
       }}
     </Show>
   }
-}
-
-/// Scrolls the feed to the first message of the day starting at `day_start`, or to the newest
-/// message when nothing was written since.
-fn jump_to_day(state: crate::state::AppState, conversation: ConversationId, day_start: i64) {
-  let count = state.read(|backend| backend.message_count(conversation));
-  let index = first_index_at_or_after(count, day_start, |index| {
-    state
-      .read(|backend| backend.messages(conversation, index, 1))
-      .first()
-      .map(|message| message.sent_at)
-  });
-  if index >= count {
-    state.jump_to_latest.update(|jumps| *jumps += 1);
-  } else {
-    state.jump_to_index.set(Some((conversation, index)));
-  }
-}
-
-/// The first index in `0..count` whose time is at or after `target`, found by bisection over the
-/// time-ordered messages (log time, not a scan of the conversation). A message that is not loaded
-/// counts as older, so the search lands on the nearest loaded one.
-fn first_index_at_or_after(count: usize, target: i64, sent_at: impl Fn(usize) -> Option<i64>) -> usize {
-  let (mut low, mut high) = (0, count);
-  while low < high {
-    let middle = low + (high - low) / 2;
-    if sent_at(middle).is_some_and(|time| time >= target) {
-      high = middle;
-    } else {
-      low = middle + 1;
-    }
-  }
-  low
 }
 
 fn placed((x, y): (f64, f64)) -> (f64, f64) {
@@ -222,32 +189,5 @@ fn move_focus(menu: NodeRef<html::Div>, is_forward: bool) {
   };
   if let Some(item) = nodes.get(next) {
     drop(item.focus());
-  }
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn finds_the_first_message_of_the_day() {
-    let times = [10, 20, 30, 40, 50];
-    let at = |target| first_index_at_or_after(times.len(), target, |index| times.get(index).copied());
-    assert_eq!(at(0), 0);
-    assert_eq!(at(30), 2);
-    assert_eq!(at(31), 3);
-    assert_eq!(at(51), 5);
-  }
-
-  #[test]
-  fn an_empty_feed_has_nothing_to_jump_to() {
-    assert_eq!(first_index_at_or_after(0, 5, |_| None), 0);
-  }
-
-  #[test]
-  fn unloaded_messages_count_as_older() {
-    // Only the newest are loaded: the search lands on the first loaded one at or after the day.
-    let at = |index: usize| (index >= 3).then_some(index as i64 * 10);
-    assert_eq!(first_index_at_or_after(5, 25, at), 3);
   }
 }

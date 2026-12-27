@@ -338,7 +338,7 @@ fn HitCard(hit: SearchHit) -> impl IntoView {
           .collect_view()}
       </p>
       <div class="hit-actions">
-        <button class="btn btn-small" on:click=move |_| state.open_message(conversation, message_id, None)>
+        <button class="btn btn-small" on:click=move |_| state.open_message_in_feed(conversation, message_id, maybe_thread)>
           {move || i18n.t("search-open-conversation")}
         </button>
         {maybe_thread

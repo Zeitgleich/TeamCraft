@@ -45,6 +45,30 @@ pub fn ThreadPanel(
     thread_messages.track();
     state.write(|backend| backend.mark_thread_read(conversation, thread));
   });
+  // Opened at a reply (`message_jump.rs`): the panel scrolls to it once its rows are here.
+  Effect::new(move |_| {
+    let Some(message) = state.thread_jump(conversation, thread) else {
+      return;
+    };
+    let is_here = thread_messages.with(|messages| messages.iter().any(|row| row.id == message));
+    if !is_here {
+      return;
+    }
+    request_animation_frame(move || {
+      let maybe_row = scroll.try_get_untracked().flatten().and_then(|list| {
+        list
+          .query_selector(&format!("[data-msg-id=\"{message}\"]"))
+          .ok()
+          .flatten()
+      });
+      if let Some(row) = maybe_row {
+        let options = web_sys::ScrollIntoViewOptions::new();
+        options.set_block(web_sys::ScrollLogicalPosition::Center);
+        row.scroll_into_view_with_scroll_into_view_options(&options);
+        state.end_jump(conversation);
+      }
+    });
+  });
 
   view! {
     <aside class="side-panel thread-panel" class:embedded=embedded aria-label=move || i18n.t("thread-panel-label")
