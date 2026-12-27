@@ -991,7 +991,7 @@ impl AccountData {
   /// of the key bag ([`draft_files_budget`], the file then stays on this device), nor when it was
   /// removed meanwhile (a tombstone that is newer).
   pub fn add_draft_file(&mut self, id: &str, mut file: DraftFile, now_ms: i64, budget_bytes: u64) -> bool {
-    if self.draft_files.get(id).is_some_and(|entry| entry.is_removed) {
+    if self.has_left_draft(id) {
       return false;
     }
     if !self.draft_files.contains_key(id) && self.live_draft_files().count() >= MAX_DRAFT_FILES {
@@ -1046,6 +1046,11 @@ impl AccountData {
       .filter(|(id, _)| maybe_except != Some(id.as_str()))
       .map(|(id, entry)| encoded_len(entry).saturating_add(id.len() as u64))
       .sum()
+  }
+
+  /// Whether the file left its draft, removed or sent: it is not attached or sent again.
+  pub fn has_left_draft(&self, id: &str) -> bool {
+    self.draft_files.get(id).is_some_and(|entry| entry.is_removed)
   }
 
   /// Takes a file out of its draft (removed, or sent): returns it if it was there. The tombstone

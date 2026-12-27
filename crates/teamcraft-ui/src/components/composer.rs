@@ -1,3 +1,5 @@
+mod draft_files;
+
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -68,6 +70,8 @@ use crate::tab_handover::PERSIST_DRAFTS_EVENT;
 use crate::unread_divider::DividerEvent;
 use crate::viewport::is_touch_primary;
 use crate::voice_recorder::{ComposerKey, VoiceRecorder};
+
+use self::draft_files::{DraftListing, draft_upload, from_draft, is_sendable, new_draft_id, status_key};
 
 /// How long typing pauses before the draft is stored.
 const DRAFT_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
@@ -513,18 +517,23 @@ pub fn Composer(
   let editor_id = StoredValue::new(editor_id);
 
   // The picture being edited before it is sent (#1354), by its place in the list.
-  let editing = RwSignal::new(None::<usize>);
+  let editing = RwSignal::new(None::<String>);
   let attachment_list = move || {
     attachments
       .get()
       .into_iter()
-      .enumerate()
-      .map(|(index, file)| {
+      .map(|file| {
         let is_editable = is_editable_picture(&file);
         let is_picture = essence(&file.media_type).starts_with("image/");
-        (index, file.name, file.maybe_preview_url, is_editable, is_picture)
+        (
+          file.draft_id,
+          file.name,
+          file.maybe_preview_url,
+          is_editable,
+          is_picture,
+        )
       })
-      .collect::<Vec<(usize, String, Option<String>, bool, bool)>>()
+      .collect::<Vec<(String, String, Option<String>, bool, bool)>>()
   };
   // Thumbnails of files that were removed free their object URL. Those of sent files were handed
   // to their message's row (`local_previews`), which frees them.
@@ -559,6 +568,8 @@ pub fn Composer(
   // composer closes and on the user's other devices. One removed here leaves the draft; one sent
   // was taken by its message. `gone_ids` keeps both from showing again while the core catches up.
   let gone_ids = StoredValue::new(Vec::<String>::new());
+  // Which picked files the draft has listed: one that left it elsewhere loses its chip (#2821).
+  let listing = StoredValue::new(DraftListing::default());
   // A large file is handed over once; a send before that is done joins it (#2364).
   let handovers = StoredValue::new_local(Handovers::default());
   let attach_to_draft = move |file: PendingFile| {
@@ -620,7 +631,8 @@ pub fn Composer(
       .filter(|id| !current.iter().any(|file| &file.draft_id == *id))
     {
       handovers.update_value(|running| running.forget(id));
-      if !gone_ids.with_value(|gone| gone.contains(id)) {
+      if !listing.with_value(|listing| listing.has_left(id)) && !gone_ids.with_value(|gone| gone.contains(id))
+      {
         gone_ids.update_value(|gone| gone.push(id.clone()));
         state.write(|backend| backend.remove_draft_file(conversation, maybe_thread, id));
       }
@@ -640,6 +652,20 @@ pub fn Composer(
       .filter(|item| !attachments.with(|list| list.iter().any(|file| file.draft_id == item.id)))
       .filter(|item| !gone_ids.with_value(|gone| gone.contains(&item.id)))
       .collect::<Vec<DraftFileItem>>()
+  });
+  // A file picked here and removed or sent on another device goes; the text stays as typed, and a
+  // file the draft doesn't list yet stays.
+  Effect::new(move |_| {
+    let draft = draft_files.get();
+    let held = editing.get();
+    let picked: Vec<String> =
+      attachments.with(|list| list.iter().map(|file| file.draft_id.clone()).collect());
+    let left = listing
+      .try_update_value(|listing| listing.take_left(&picked, &draft, held.as_deref()))
+      .unwrap_or_default();
+    if !left.is_empty() {
+      attachments.update(|list| list.retain(|file| !left.contains(&file.draft_id)));
+    }
   });
   let has_files =
     move || !attachments.with(Vec::is_empty) || other_files.with(|files| files.iter().any(is_sendable));
@@ -1943,9 +1969,10 @@ pub fn Composer(
       >
         <Show when=move || !attachments.with(Vec::is_empty) || !other_files.with(Vec::is_empty) fallback=|| ()>
           <ul class="attachment-chips" aria-label=move || i18n.t("composer-attachments")>
-            <For each=attachment_list key=|(i, name, url, ..)| (*i, name.clone(), url.clone()) let:item>
+            <For each=attachment_list key=|(id, name, url, ..)| (id.clone(), name.clone(), url.clone()) let:item>
               {
-                let (index, name, maybe_preview_url, is_editable, is_picture) = item;
+                let (id, name, maybe_preview_url, is_editable, is_picture) = item;
+                let edit_id = id.clone();
                 let edit_label = name.clone();
                 let leading = match (maybe_preview_url, is_editable) {
                   // A picture opens the editor (crop and rotate) from its thumbnail.
@@ -1955,7 +1982,7 @@ pub fn Composer(
                       class="chip-thumb-button"
                       aria-label=move || i18n.t_with("picture-edit", &[("name", &edit_label)])
                       title=move || i18n.t("picture-edit-title")
-                      on:click=move |_| editing.set(Some(index))
+                      on:click=move |_| editing.set(Some(edit_id.clone()))
                     >
                       <img class="chip-thumb" src=url alt="" />
                     </button>
@@ -1972,7 +1999,7 @@ pub fn Composer(
                     <button
                       class="icon-btn icon-btn-small"
                       aria-label=move || i18n.t("composer-remove-attachment") title=move || i18n.t("composer-remove-attachment")
-                      on:click=move |_| attachments.update(|list| { if index < list.len() { list.remove(index); } })
+                      on:click=move |_| attachments.update(|list| list.retain(|file| file.draft_id != id))
                     >
                       <Icon name=IconName::Close />
                     </button>
@@ -2018,13 +2045,13 @@ pub fn Composer(
           </ul>
         </Show>
         {move || {
-          let index = editing.get()?;
-          let file = attachments.with_untracked(|list| list.get(index).cloned())?;
+          let id = editing.get()?;
+          let file = attachments.with_untracked(|list| list.iter().find(|file| file.draft_id == id).cloned())?;
           let FileContent::Read(bytes) = file.content else { return None };
           let on_done = Callback::new(move |(edited, media_type): (Vec<u8>, String)| {
             let maybe_url = object_url_of(&edited, &media_type);
             attachments.update(|list| {
-              if let Some(target) = list.get_mut(index) {
+              if let Some(target) = list.iter_mut().find(|file| file.draft_id == id) {
                 target.name = edited_name(&target.name, &media_type);
                 target.media_type = media_type.clone();
                 target.content = FileContent::Read(edited.into());
@@ -2658,28 +2685,6 @@ fn pending_file_in_shell(file: ShellFile) -> PendingFile {
   }
 }
 
-/// Whether a draft's file goes out with the message: not one that failed or expired.
-fn is_sendable(item: &DraftFileItem) -> bool {
-  matches!(
-    item.state,
-    DraftFileState::Ready | DraftFileState::Uploading | DraftFileState::OnThisDevice
-  )
-}
-
-/// What a draft's file's chip says about it, for one that won't go out.
-fn status_key(state: &DraftFileState) -> Option<&'static str> {
-  match state {
-    DraftFileState::Failed | DraftFileState::Unknown => Some("composer-draft-file-failed"),
-    DraftFileState::Expired => Some("composer-draft-file-expired"),
-    DraftFileState::Ready | DraftFileState::Uploading | DraftFileState::OnThisDevice => None,
-  }
-}
-
-/// A fresh ID for a file attached to the draft (the core's draft file IDs are of this form).
-fn new_draft_id() -> String {
-  ClientMessageId::random().to_hex()
-}
-
 /// Sends `message` once its large files are handed over: `handovers` belong to the last of its
 /// files, in order, which are stand-ins until then. A file that can't be handed over is left out
 /// and `report`ed by name; a message left with nothing to send is taken back from the feed.
@@ -2711,42 +2716,6 @@ async fn send_after_handover(
     state.try_write(|backend| backend.withdraw_before_send(&message));
   } else {
     state.try_write(|backend| backend.send_message(message));
-  }
-}
-
-/// What the core reads a file of the draft from, as it is attached (`None`: a large file that is
-/// handed over first).
-fn draft_upload(file: &PendingFile) -> Option<OutgoingFile> {
-  let source = match (&file.content, &file.maybe_staged) {
-    (FileContent::Read(_) | FileContent::Large(_), Some(staged)) => staged.clone(),
-    (FileContent::Read(bytes), None) if !large_files::stages_every_file() => FileSource::Bytes {
-      bytes: bytes.to_vec(),
-    },
-    (FileContent::Read(_) | FileContent::Large(_), None) | (FileContent::Reading(_), _) => return None,
-  };
-  Some(OutgoingFile {
-    file_name: file.name.clone(),
-    media_type: file.media_type.clone(),
-    source,
-    maybe_thumbnail: file.maybe_thumbnail.clone(),
-    maybe_duration_ms: file.maybe_duration_ms,
-    maybe_waveform: None,
-    maybe_draft_id: Some(file.draft_id.clone()),
-    maybe_motion: None,
-  })
-}
-
-/// A file attached on another device (or before this composer opened), sent from the draft.
-fn from_draft(item: &DraftFileItem) -> OutgoingFile {
-  OutgoingFile {
-    file_name: item.file_name.clone(),
-    media_type: item.media_type.clone(),
-    source: FileSource::Draft { id: item.id.clone() },
-    maybe_thumbnail: None,
-    maybe_duration_ms: None,
-    maybe_waveform: None,
-    maybe_draft_id: None,
-    maybe_motion: None,
   }
 }
 

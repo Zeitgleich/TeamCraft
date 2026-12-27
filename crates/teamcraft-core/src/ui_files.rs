@@ -339,11 +339,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
     pending: &mut Vec<PendingFile>,
     taken: &mut Vec<String>,
   ) {
-    let maybe_draft_id = match &file.source {
-      FileSource::Draft { id } => Some(id.clone()),
-      _ => file.maybe_draft_id.clone(),
-    };
-    let Some(id) = maybe_draft_id else {
+    let Some(id) = draft_id(&file).map(str::to_owned) else {
       pending.extend(pending_file(file));
       return;
     };
@@ -362,8 +358,9 @@ impl<S: LocalStore> CoreChatBackend<S> {
           pending.extend(pending_file(file));
         }
       },
-      // Removed on another device meanwhile: the message goes without it.
-      None if is_from_draft_only => {
+      // Removed or sent on another device meanwhile: the message goes without it, also when the
+      // app still holds the file it picked (#2821).
+      None if is_from_draft_only || data.has_left_draft(&id) => {
         tracing::debug!(conversation_id = %conversation, "a draft's file to send is gone");
       },
       // Its attachment hasn't reached the core yet: read it now, and don't attach it later.
@@ -825,6 +822,14 @@ impl<S: LocalStore> CoreChatBackend<S> {
       .into_iter()
       .map(|attachment| attachment.attachment_id)
       .find(|attachment| attachment.to_string() == file_id)
+  }
+}
+
+/// The draft's file this one is, if it is one.
+fn draft_id(file: &OutgoingFile) -> Option<&str> {
+  match &file.source {
+    FileSource::Draft { id } => Some(id),
+    _ => file.maybe_draft_id.as_deref(),
   }
 }
 

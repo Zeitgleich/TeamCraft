@@ -91,6 +91,8 @@ mod web_composer_paste;
 #[cfg(feature = "browser")]
 mod web_directory;
 #[cfg(feature = "browser")]
+mod web_draft_files;
+#[cfg(feature = "browser")]
 mod web_failed_upload;
 #[cfg(feature = "browser")]
 mod web_feed_stability;
