@@ -210,6 +210,10 @@ pub fn prepare() {
 
 /// Turns inline formatting on or off for the selection.
 pub fn toggle_inline(editor: &HtmlElement, style: InlineStyle) {
+  // The browser would "unbold" with a `style` attribute, which the page's CSP blocks.
+  if style == InlineStyle::Bold && is_bold_fixed(editor) {
+    return;
+  }
   match style {
     InlineStyle::Bold => command("bold", ""),
     InlineStyle::Italic => command("italic", ""),
@@ -222,6 +226,7 @@ pub fn toggle_inline(editor: &HtmlElement, style: InlineStyle) {
 /// Whether the caret or selection is in that formatting (for the toolbar's pressed state).
 pub fn is_inline_active(editor: &HtmlElement, style: InlineStyle) -> bool {
   let name = match style {
+    InlineStyle::Bold if is_bold_fixed(editor) => return false,
     InlineStyle::Bold => "bold",
     InlineStyle::Italic => "italic",
     InlineStyle::Underline => "underline",
@@ -229,6 +234,12 @@ pub fn is_inline_active(editor: &HtmlElement, style: InlineStyle) -> bool {
     InlineStyle::Code => return caret_closest(editor, "code").is_some(),
   };
   html_document().is_some_and(|document| document.query_command_state(name).unwrap_or(false))
+}
+
+/// Whether the caret is in a block that is bold by itself (a heading, a table header), where bold
+/// can't be turned on or off. `queryCommandState` judges the shown weight, so it says bold there.
+pub fn is_bold_fixed(editor: &HtmlElement) -> bool {
+  caret_closest(editor, "h1, h2, h3, h4, h5, h6, th").is_some()
 }
 
 /// The block format at the caret.

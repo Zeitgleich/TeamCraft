@@ -134,6 +134,9 @@ pub fn to_blocks(nodes: &[DomNode], whitespace: Whitespace) -> Vec<Block> {
   };
   builder.walk(nodes, &Context::default());
   builder.flush(LineKind::Text);
+  if whitespace == Whitespace::Collapse {
+    drop_fixed_bold(&mut builder.out);
+  }
   group(builder.out)
 }
 
@@ -369,7 +372,9 @@ impl Builder {
         self.add_text(" ", context);
       },
       _ => {
-        let style = inline_style(element, &context.style);
+        // Only pasted HTML is styled by its CSS: the page's CSP blocks the `style` attributes the
+        // browser writes into the editor, so reading them would send formatting nobody sees.
+        let style = inline_style(element, &context.style, self.whitespace);
         self.walk(
           &element.children,
           &Context {
@@ -394,9 +399,10 @@ impl Builder {
     }
     let mut read_rows: Vec<Vec<Cell>> = Vec::with_capacity(rows.len());
     for row in &rows {
+      let is_header = read_rows.is_empty();
       let mut cells = row
         .iter()
-        .map(|cell| self.cell(cell, context))
+        .map(|cell| self.cell(cell, context, is_header))
         .collect::<Option<Vec<Cell>>>()?;
       cells.resize(columns, Cell::new());
       read_rows.push(cells);
@@ -418,7 +424,7 @@ impl Builder {
   }
 
   /// A cell's content as one line: its lines joined by a space. `None` for anything but lines.
-  fn cell(&self, cell: &DomElement, context: &Context) -> Option<Cell> {
+  fn cell(&self, cell: &DomElement, context: &Context, is_header: bool) -> Option<Cell> {
     if has_descendant(&cell.children, &["table", "pre"]) {
       return None;
     }
@@ -458,6 +464,11 @@ impl Builder {
       last.text = last.text.trim_end().to_owned();
     }
     runs.retain(|run| !run.text.is_empty());
+    if is_header && self.whitespace == Whitespace::Collapse {
+      for run in &mut runs {
+        run.style.is_bold = false;
+      }
+    }
     Some(inlines(&runs))
   }
 
@@ -617,7 +628,7 @@ fn trimmed(whitespace: Whitespace, mut runs: Vec<Run>) -> Vec<Run> {
 }
 
 /// The formatting an inline element adds; links only with a scheme the subset allows.
-fn inline_style(element: &DomElement, outer: &Style) -> Style {
+fn inline_style(element: &DomElement, outer: &Style, whitespace: Whitespace) -> Style {
   let mut style = outer.clone();
   match element.tag.as_str() {
     "b" | "strong" => style.is_bold = true,
@@ -635,7 +646,9 @@ fn inline_style(element: &DomElement, outer: &Style) -> Style {
     },
     _ => {},
   }
-  if let Some(css) = &element.maybe_style {
+  if whitespace == Whitespace::Collapse
+    && let Some(css) = &element.maybe_style
+  {
     apply_css(css, &mut style);
   }
   style
@@ -739,6 +752,18 @@ fn group(out: Vec<Out>) -> Vec<Block> {
     }
   }
   blocks
+}
+
+/// Headings are bold as a whole, so bold that comes with a pasted one isn't a formatting of its
+/// own: it couldn't be seen, nor taken away (table headers: [`Builder::cell`]).
+fn drop_fixed_bold(out: &mut [Out]) {
+  for item in out {
+    if let Out::Line(LineKind::Heading(_), runs) = item {
+      for run in runs {
+        run.style.is_bold = false;
+      }
+    }
+  }
 }
 
 /// Styled runs as nested inlines, from the outside in: underline, bold, strike, italic, then code or
@@ -1214,6 +1239,39 @@ mod tests {
       );
     }
 
+    #[test]
+    fn bold_of_a_pasted_heading_or_table_header_is_not_kept() {
+      // The heading is bold already: kept, the bold couldn't be seen or taken away.
+      let heading = el(
+        "h1",
+        vec![el(
+          "strong",
+          vec![styled("span", "font-weight:700", vec![text("AB*CD*EF")])],
+        )],
+      );
+      assert_eq!(paste_source(&[heading]), "# AB\\*CD\\*EF");
+      let table = el(
+        "table",
+        vec![
+          el(
+            "tr",
+            vec![
+              el("th", vec![el("b", vec![text("a")])]),
+              el("th", vec![text("b")]),
+            ],
+          ),
+          el(
+            "tr",
+            vec![
+              el("td", vec![el("b", vec![text("c")])]),
+              el("td", vec![text("d")]),
+            ],
+          ),
+        ],
+      );
+      assert_eq!(paste_source(&[table]), "| a | b |\n| --- | --- |\n| **c** | d |");
+    }
+
     fn paste_source(nodes: &[DomNode]) -> String {
       to_source(&to_blocks(nodes, Whitespace::Collapse))
     }
@@ -1221,6 +1279,13 @@ mod tests {
 
   mod editor {
     use super::*;
+
+    #[test]
+    fn css_in_the_editor_is_not_formatting() {
+      // The page's CSP blocks `style` attributes, so the editor shows none of this.
+      let line = el("p", vec![styled("span", "font-weight:700", vec![text("plain")])]);
+      assert_eq!(to_source(&to_blocks(&[line], Whitespace::Preserve)), "plain");
+    }
 
     #[test]
     fn markdown_round_trips_through_the_editor() {

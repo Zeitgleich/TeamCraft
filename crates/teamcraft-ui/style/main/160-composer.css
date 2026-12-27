@@ -189,6 +189,11 @@ ol.md-list {
   }
 }
 
+.format-btn[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .format-btn[aria-pressed="true"] {
   /* The fill alone is 1.2:1 against the toolbar; the edge makes the state 3:1 (WCAG 1.4.11, #843). */
   border-color: var(--accent);

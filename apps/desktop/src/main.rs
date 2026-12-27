@@ -403,6 +403,7 @@ fn main() -> anyhow::Result<()> {
       shared_files::shared_files_finish,
       clipboard_paste::clipboard_paste_files,
       clipboard_paste::clipboard_read_image,
+      clipboard_paste::clipboard_read_text,
       calls::commands::call_snapshot,
       calls::commands::call_media_devices,
       calls::commands::call_action,

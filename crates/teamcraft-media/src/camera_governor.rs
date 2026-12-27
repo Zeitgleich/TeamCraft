@@ -425,7 +425,7 @@ impl EncoderLoad {
     let skip_ratio = f64::from(tally.skipped) / f64::from(offered);
     let queue_depth = f64::from(tally.queued) / f64::from(tally.given.max(1));
     let maybe_encode_share = (!tally.frame_interval.is_zero())
-      .then(|| tally.encode_time.as_secs_f64() / tally.frame_interval.as_secs_f64());
+      .then_some(tally.encode_time.as_secs_f64() / tally.frame_interval.as_secs_f64());
     let maybe_reason = if skip_ratio > config.overload_skip_ratio {
       Some(OverloadReason::SkippedFrames)
     } else if queue_depth >= config.overload_queue_depth {

@@ -43,7 +43,7 @@ use crate::emoji_catalog::{self, SkinTone};
 use crate::emoji_support;
 use crate::feedback::PendingAction;
 use crate::i18n::use_i18n;
-use crate::keys::{is_enter, t_with_shortcuts};
+use crate::keys::{PASTE_PLAIN, Platform, is_enter, t_with_shortcuts};
 use crate::large_files::{self, Handover, Handovers, LargeFile};
 use crate::markdown;
 use crate::media_formats::{displayable_type, essence, media_type_for, needs_app_thumbnail};
@@ -54,7 +54,9 @@ use crate::model::{MessageKind, User};
 use crate::notifier::{
   GroupMentionReach, group_mention_reach, needs_channel_confirmation, needs_group_confirmation,
 };
-use crate::paste::{PasteKind, paste_from_shell};
+use crate::paste::{
+  PasteKind, needs_shell_for_plain_paste, paste_from_shell, paste_plain_from_shell, plain_paste_text,
+};
 use crate::raster;
 use crate::reactive::SetIfAlive;
 use crate::settings::SendMode;
@@ -749,6 +751,7 @@ pub fn Composer(
     };
     let mut formats = ActiveFormats {
       block: composer_editor::block_format(&element),
+      is_bold_fixed: composer_editor::is_bold_fixed(&element),
       ..ActiveFormats::default()
     };
     for style in INLINE_STYLES {
@@ -1201,6 +1204,18 @@ pub fn Composer(
     save_draft();
     refresh_formats();
   };
+  // Text that goes in exactly as it is (a plain paste, dropped text). `insertText` fires `input` for
+  // each line, which must not run the typed-Markdown shortcuts on it.
+  let is_inserting_literal = StoredValue::new(false);
+  let insert_literal = move |text: &str| {
+    is_inserting_literal.set_value(true);
+    composer_editor::insert_text(text);
+    is_inserting_literal.set_value(false);
+    after_edit();
+    refresh_suggestions();
+  };
+  // The key press being handled is "paste without formatting"; its `paste` event follows at once.
+  let is_plain_paste = StoredValue::new(false);
   let accept_suggestion = move |index: usize| {
     let Some(chosen) = suggestions.with_untracked(|list| list.get(index).cloned()) else {
       return;
@@ -1355,7 +1370,20 @@ pub fn Composer(
     true
   };
 
+  let drop_zone = use_context::<DroppedFiles>().unwrap_or_default();
   let on_keydown = move |ev: web_sys::KeyboardEvent| {
+    let is_plain = PASTE_PLAIN.matches(&ev, Platform::current());
+    is_plain_paste.set_value(is_plain);
+    if is_plain && needs_shell_for_plain_paste() {
+      ev.prevent_default();
+      paste_plain_from_shell(state, i18n, move |maybe_text| match maybe_text {
+        // Without text its files or picture attach, as with a normal paste.
+        None => paste_from_shell(drop_zone, state, i18n),
+        Some(text) if editor.try_get_untracked().flatten().is_some() => insert_literal(&text),
+        Some(_) => {},
+      });
+      return;
+    }
     // An input method owns the key while composing. WebKit (Safari, the macOS app, iOS) ends the
     // composition before the Enter that confirms it arrives, with `isComposing` already false: that
     // Enter has key code 229, or comes in the same task as `compositionend`. It must not send.
@@ -1485,6 +1513,9 @@ pub fn Composer(
   };
 
   let on_input = move |ev: web_sys::Event| {
+    if is_inserting_literal.get_value() {
+      return;
+    }
     let Some(element) = editor.get_untracked() else {
       return;
     };
@@ -1684,7 +1715,6 @@ pub fn Composer(
   };
   // Drops anywhere on the conversation or thread arrive through its drop zone (`FileDrop`). A
   // composer outside one has its own, for the files the desktop shell reads after a drop.
-  let drop_zone = use_context::<DroppedFiles>().unwrap_or_default();
   let DroppedFiles(dropped, dropped_in_shell) = drop_zone;
   // A drop leaves the focus where it was (the feed, the sidebar): the composer takes it, so Enter
   // sends what was just dropped (#2387).
@@ -1750,8 +1780,7 @@ pub fn Composer(
           && !text.is_empty()
         {
           drop(element.focus());
-          composer_editor::insert_text(&text);
-          after_edit();
+          insert_literal(&text);
         }
       },
     }
@@ -1771,19 +1800,26 @@ pub fn Composer(
       .filter(|list| !list.is_empty());
     let maybe_html = data.get_data("text/html").ok().filter(|html| !html.is_empty());
     // What the event didn't carry (a screenshot, copied files) the desktop shell reads (#761).
-    match PasteKind::classify(
+    let kind = PasteKind::classify(
       !files.is_empty(),
       crate::auth::tauri::is_available(),
       maybe_uri_list.as_deref(),
       &plain,
       maybe_html.as_deref(),
-    ) {
+    );
+    if is_plain_paste.get_value()
+      && let Some(text) = plain_paste_text(kind, &plain)
+    {
+      insert_literal(&text);
+      return;
+    }
+    match kind {
       PasteKind::Files => {
         add_files(files.into_iter().map(PageFile::from).collect());
         return;
       },
-      kind @ (PasteKind::CopiedFiles | PasteKind::Picture) => {
-        paste_from_shell(kind, drop_zone, state, i18n);
+      PasteKind::FromShell => {
+        paste_from_shell(drop_zone, state, i18n);
         return;
       },
       PasteKind::Text => {},
@@ -1794,11 +1830,11 @@ pub fn Composer(
     let url = plain.trim();
     let has_selection = !composer_editor::selected_text().is_empty();
     if composer_editor::block_format(&element) == BlockFormat::CodeBlock {
-      composer_editor::insert_text(&plain);
+      insert_literal(&plain);
+      return;
     } else if has_selection && markdown::is_allowed_link(url) {
       composer_editor::insert_link(url, "");
     } else {
-      let maybe_html = data.get_data("text/html").ok();
       composer_editor::insert_blocks(&composer_editor::pasted_blocks(maybe_html.as_deref(), &plain));
     }
     after_edit();
@@ -2216,6 +2252,7 @@ pub fn Composer(
             data-placeholder=placeholder_text
             node_ref=editor
             on:keydown=on_keydown
+            on:keyup:capture=move |_| is_plain_paste.set_value(false)
             on:compositionend=on_composition_end
             on:input=on_input
             on:click=move |_| {

@@ -89,6 +89,7 @@ const COMMANDS: &[&str] = &[
   "shared_files_finish",
   "clipboard_paste_files",
   "clipboard_read_image",
+  "clipboard_read_text",
   "call_snapshot",
   "call_media_devices",
   "call_action",
