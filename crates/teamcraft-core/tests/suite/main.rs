@@ -22,6 +22,7 @@ mod calendar_protection;
 mod calendar_retention;
 mod calendar_series;
 mod calendar_shares;
+mod calendar_team_shares;
 mod calendars;
 mod call_lines;
 mod calls;

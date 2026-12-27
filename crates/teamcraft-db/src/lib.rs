@@ -107,7 +107,10 @@ pub use calendar_access::{
   CalendarObjectName, CreateCalendarAccessOutcome, NewCalendarAccess, StoredCalendarAccess,
 };
 pub use calendar_admin::{LeftBehindMeeting, LeftBehindScope, TeamCalendarRow};
-pub use calendar_share::{SetShareOutcome, ShareGroupOutcome, StoredCalendarShare};
+pub use calendar_share::{
+  RequestShareOutcome, SetShareOutcome, ShareGroupOutcome, StoredCalendarOffer, StoredCalendarShare,
+  StoredTeamShare,
+};
 pub use call_history::{MissedCall, StoredCall};
 pub use call_recording::{CallRecordingStart, EndedCallRecording, RecordingAudit, RunningCallRecording};
 pub use channel_deletion::{

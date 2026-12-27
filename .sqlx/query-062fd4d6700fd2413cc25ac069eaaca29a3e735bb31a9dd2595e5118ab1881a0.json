@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id FROM calendars c JOIN users u ON u.id = c.owner_user_id\n       WHERE c.id = $1 AND c.team_share_level IS NOT NULL AND c.owner_user_id <> $2 AND c.archived_at IS NULL\n         AND u.kind = 'member' AND u.deactivated_at IS NULL\n       FOR NO KEY UPDATE OF c",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "062fd4d6700fd2413cc25ac069eaaca29a3e735bb31a9dd2595e5118ab1881a0"
+}

@@ -18,6 +18,7 @@ use teamcraft_client_api::calendar::view::{
 };
 use teamcraft_proto::{CalendarEditRule, CalendarId, Role};
 
+use crate::calendar_offers::use_calendar_offers;
 use crate::channel_access::is_guest;
 use crate::components::calendar_colleagues::ColleaguesSection;
 use crate::components::calendar_mini_month::MiniMonth;
@@ -130,6 +131,9 @@ pub fn CalendarSidebar() -> impl IntoView {
         .collect::<Vec<_>>()
     })
   });
+  // What is offered to everyone in the team is for its members, never for guests.
+  let has_offers = use_calendar_offers().is_some();
+  let can_add_shared = move || has_offers && !is_guest(state);
   // "Whole team" (docs/calendar.md §4.2a): shown when there are whole-team calendars, or to the
   // workspace owners and admins who make them; never to guests.
   let whole_team = Memo::new(move |_| {
@@ -182,9 +186,12 @@ pub fn CalendarSidebar() -> impl IntoView {
             <NewCalendarRow target=NewCalendarIn::Personal is_open=new_personal />
           </ul>
         </section>
-        <Show when=move || !shared_with_me.with(Vec::is_empty)>
+        <Show when=move || !shared_with_me.with(Vec::is_empty) || can_add_shared()>
           <section class="cal-list-section" aria-labelledby="cal-list-shared">
-            <SectionHead id="cal-list-shared" maybe_add=None>
+            <SectionHead
+              id="cal-list-shared"
+              maybe_add=can_add_shared().then(|| ("calendar-offers-title", Callback::new(move |()| state.overlay.set(Overlay::CalendarOffers))))
+            >
               {move || i18n.t("calendar-list-shared")}
             </SectionHead>
             <ul class="cal-list">
@@ -192,6 +199,9 @@ pub fn CalendarSidebar() -> impl IntoView {
                 <CalendarRow calendar=calendar settings=settings />
               </For>
             </ul>
+            <Show when=move || shared_with_me.with(Vec::is_empty)>
+              <p class="cal-list-hint">{move || i18n.t("calendar-shared-empty")}</p>
+            </Show>
           </section>
         </Show>
         <Show when=move || !is_guest(state) && (!whole_team.with(Vec::is_empty) || can_make_whole_team())>
@@ -311,9 +321,11 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
   let is_hidden = calendar.is_hidden;
   let checkbox_id = format!("cal-show-{id}");
   let protection = calendar.protection;
-  let shared_with = match &calendar.maybe_sharing {
-    Some(CalendarSharingView::Mine { people, .. }) => people.len(),
-    _ => 0,
+  let (shared_with, is_offered) = match &calendar.maybe_sharing {
+    Some(CalendarSharingView::Mine {
+      people, maybe_team, ..
+    }) => (people.len(), maybe_team.is_some()),
+    _ => (0, false),
   };
   // Whose it is, unless its name says so.
   let maybe_owner = {
@@ -390,8 +402,12 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
             <span class="visually-hidden">{move || i18n.t("calendar-protection-readable")}</span>
           </span>
         })}
-        {(shared_with > 0).then(|| {
-          let label = move || i18n.t_count("calendar-shared-with", shared_with);
+        {(shared_with > 0 || is_offered).then(|| {
+          let label = move || if is_offered {
+            i18n.t("calendar-shared-with-team")
+          } else {
+            i18n.t_count("calendar-shared-with", shared_with)
+          };
           view! {
             <span class="cal-badge" title=label>
               <Icon name=IconName::Users />

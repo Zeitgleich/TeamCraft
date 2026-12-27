@@ -547,6 +547,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       CalendarCommand::WithdrawShare { calendar, user } => {
         self.withdraw_calendar_share(calendar, user).await.map(drop)
       },
+      CalendarCommand::OfferToTeam { calendar, level } => {
+        self.offer_calendar_to_team(calendar, level).await.map(drop)
+      },
+      CalendarCommand::EndTeamOffer { calendar } => self.end_calendar_team_offer(calendar).await.map(drop),
       CalendarCommand::LeaveCalendar { calendar } => self.leave_shared_calendar(calendar).await,
       CalendarCommand::SetSettings { settings } => self.set_calendar_settings(&settings),
       CalendarCommand::SetEntryReminders { entry, reminders } => self.set_entry_reminders(&entry, reminders),

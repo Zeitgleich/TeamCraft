@@ -450,6 +450,8 @@ calendar-shared-with = { $count ->
     [one] Für 1 Person freigegeben
    *[other] Für { $count } Personen freigegeben
 }
+calendar-shared-with-team = Für alle im Team freigegeben
+calendar-shared-empty = Noch keine freigegebenen Kalender.
 calendar-people-open = Freigeben …
 calendar-people-title = „{ $name }“ freigeben
 calendar-people-chosen = Freigeben für
@@ -460,6 +462,16 @@ calendar-people-level-read = Alle Details
 calendar-people-level-edit = Bearbeiten
 calendar-people-share = Freigeben
 calendar-people-hint = Alle mit Zugriff sehen sämtliche Einträge, auch vergangene. Einmal freigegeben, lässt sich der Kalender nicht mehr in anderen Apps nutzen.
+calendar-people-team = Alle im Team
+calendar-people-level-none = Kein Zugriff
+calendar-people-team-hint = Teammitglieder können diesen Kalender selbst hinzufügen. Gäste nicht.
+calendar-people-team-waiting = Noch nicht verfügbar. TeamCraft versucht es weiter.
+calendar-people-team-end-question = { $count ->
+    [one] 1 Person, die diesen Kalender hinzugefügt hat, verliert den Zugriff.
+   *[other] { $count } Personen, die diesen Kalender hinzugefügt haben, verlieren den Zugriff.
+}
+calendar-people-team-end = Zugriff entfernen
+calendar-people-through-team = Über „Alle im Team“ hinzugefügt
 calendar-people-access = Personen mit Zugriff
 calendar-people-remove = Zugriff von { $name } entfernen
 calendar-people-no-device = Erhält Zugriff nach der nächsten Anmeldung.
@@ -470,6 +482,17 @@ calendar-people-entries-wait = Einige bestehende Einträge sind noch nicht freig
 calendar-people-in-apps = Dieser Kalender ist für andere Apps freigegeben. Beende das zuerst, um ihn für Personen freizugeben.
 calendar-people-gone = Dieser Kalender existiert nicht mehr.
 calendar-connect-shared-with-people = Kalender, die für Personen freigegeben sind oder waren, lassen sich nicht in anderen Apps nutzen.
+calendar-offers-title = Freigegebenen Kalender hinzufügen
+calendar-offers-hint = Kalender, die andere für alle im Team freigeben.
+calendar-offers-loading = Wird geladen …
+calendar-offers-failed = Die Kalender konnten nicht geladen werden.
+calendar-offers-empty = Keine Kalender zum Hinzufügen.
+calendar-offers-more = Mehr anzeigen
+calendar-offers-add = Hinzufügen
+calendar-offers-add-of = Kalender von { $name } hinzufügen
+calendar-offers-cancel-of = Anfrage an { $name } abbrechen
+calendar-offers-requested = Angefragt. Erscheint, sobald die Person online ist.
+calendar-offers-added = Hinzugefügt
 calendar-leave = Kalender entfernen
 calendar-leave-question = Diesen Kalender entfernen?
 calendar-leave-consequences = Du verlierst den Zugriff, bis er wieder für dich freigegeben wird.

@@ -61,6 +61,7 @@ pub mod calendar_grid;
 pub mod calendar_invitation;
 pub mod calendar_mini_month;
 pub mod calendar_month;
+pub mod calendar_offers;
 pub mod calendar_peek;
 pub mod calendar_reminder_rows;
 pub mod calendar_share;

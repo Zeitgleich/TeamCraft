@@ -443,6 +443,7 @@ mod tests {
       mine.maybe_sharing = Some(CalendarSharingView::Mine {
         people: Vec::new(),
         entries: SharedEntries::All,
+        maybe_team: None,
       });
       let mut with_me = calendar(2, ProtectionView::Encrypted, CalendarScope::Personal, false);
       with_me.maybe_sharing = Some(CalendarSharingView::WithMe { owner: uid(9) });

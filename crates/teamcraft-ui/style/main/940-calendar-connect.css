@@ -243,6 +243,19 @@
   white-space: nowrap;
 }
 
+.cal-share-line select.input {
+  flex: none;
+}
+
+.cal-share-team {
+  margin-top: var(--space-4);
+}
+
+.cal-share-team .cal-share-name {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .cal-share-heading {
   margin: var(--space-4) 0 var(--space-1);
   font-size: var(--text-md);

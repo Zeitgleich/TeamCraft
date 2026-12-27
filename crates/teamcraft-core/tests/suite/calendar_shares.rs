@@ -70,6 +70,33 @@ async fn a_reader_sees_the_whole_calendar_and_changes_nothing() {
   assert!(maybe_stored(&carol.store, calendar).is_none());
 }
 
+/// The server lists a shared calendar before the owner's device has added Bob's to the group: a list
+/// read in between waits for access, and joining the group ends that by itself.
+#[tokio::test]
+async fn a_list_read_before_the_group_is_read_again_after_joining() {
+  let (_server, mut alice, mut bob, _carol) = team().await;
+  let calendar = default_calendar(&mut alice).await;
+  let entry = write(&mut alice, calendar, "Dentist").await;
+  let bob_id = bob.client.user_id();
+  alice
+    .client
+    .share_calendar(calendar, bob_id, CalendarShareLevel::Read)
+    .await
+    .unwrap();
+  bob.client.sync_calendars(true).await.unwrap();
+  assert!(stored(&bob.store, calendar).is_waiting_for_access);
+  assert!(!bob.client.are_calendars_stale().unwrap());
+
+  bob.client.sync_welcomes().await.unwrap();
+  assert!(bob.client.are_calendars_stale().unwrap());
+  bob.client.sync_calendars(false).await.unwrap();
+  assert!(!stored(&bob.store, calendar).is_waiting_for_access);
+
+  // The owner's device seals what was there before for the group after that.
+  finish(&mut [&mut alice, &mut bob]).await;
+  assert_eq!(title(&bob.store, calendar, entry), Some("Dentist".into()));
+}
+
 /// With "Edit" Bob writes and deletes like the owner; both see each other's changes.
 #[tokio::test]
 async fn an_editor_writes_and_deletes() {
@@ -763,7 +790,7 @@ async fn an_entry_that_stays_unreadable_shows_as_waiting() {
 }
 
 /// Alice owns the workspace; Bob and Carol are on its signed roster.
-async fn team() -> (FakeServer, Peer, Peer, Peer) {
+pub(crate) async fn team() -> (FakeServer, Peer, Peer, Peer) {
   let server = FakeServer::new();
   let mut alice = Peer::enroll(&server, "Alice").await;
   let mut bob = Peer::enroll(&server, "Bob").await;
@@ -788,7 +815,7 @@ async fn team() -> (FakeServer, Peer, Peer, Peer) {
 }
 
 /// What the apps do in the background, until nothing is left of it.
-async fn finish(peers: &mut [&mut Peer]) {
+pub(crate) async fn finish(peers: &mut [&mut Peer]) {
   for _ in 0..5 {
     for peer in peers.iter_mut() {
       peer.client.full_sync().await.unwrap();
@@ -802,13 +829,13 @@ async fn finish(peers: &mut [&mut Peer]) {
   }
 }
 
-async fn linked(owner: &mut Peer) -> (TestClient, Arc<MemoryStore>) {
+pub(crate) async fn linked(owner: &mut Peer) -> (TestClient, Arc<MemoryStore>) {
   let (mut phone, store) = common::link_device_with_store(owner, common::settings(), common::clock()).await;
   phone.sync_account_data().await.unwrap();
   (phone, store)
 }
 
-async fn default_calendar(peer: &mut Peer) -> CalendarId {
+pub(crate) async fn default_calendar(peer: &mut Peer) -> CalendarId {
   peer.client.sync_calendars(true).await.unwrap();
   peer.client.ensure_default_calendar().await.unwrap();
   calendar_store::calendars(&peer.store)
@@ -821,14 +848,14 @@ async fn default_calendar(peer: &mut Peer) -> CalendarId {
 }
 
 #[cfg(feature = "ui")]
-async fn command(peer: &mut Peer, command: CalendarCommand) {
+pub(crate) async fn command(peer: &mut Peer, command: CalendarCommand) {
   let ui = common::backend_of(peer);
   ui.calendar_command(command);
   common::run_commands(peer, &ui).await;
 }
 
 #[cfg(feature = "ui")]
-fn view(peer: &Peer, calendar: CalendarId) -> CalendarView {
+pub(crate) fn view(peer: &Peer, calendar: CalendarId) -> CalendarView {
   view_in(&peer.store, peer.client.user_id(), calendar)
 }
 
@@ -850,7 +877,7 @@ fn shown_people(
   SharedEntries,
 ) {
   match view(peer, calendar).maybe_sharing {
-    Some(CalendarSharingView::Mine { people, entries }) => (
+    Some(CalendarSharingView::Mine { people, entries, .. }) => (
       people
         .into_iter()
         .map(|person| (person.user_id, person.level, person.state))
@@ -861,7 +888,7 @@ fn shown_people(
   }
 }
 
-async fn share(owner: &mut Peer, calendar: CalendarId, with: &Peer, level: CalendarShareLevel) {
+pub(crate) async fn share(owner: &mut Peer, calendar: CalendarId, with: &Peer, level: CalendarShareLevel) {
   let change = owner
     .client
     .share_calendar(calendar, with.client.user_id(), level)
@@ -870,7 +897,7 @@ async fn share(owner: &mut Peer, calendar: CalendarId, with: &Peer, level: Calen
   assert_eq!(change, ShareChange::Done);
 }
 
-async fn write(peer: &mut Peer, calendar: CalendarId, title: &str) -> CalendarEventId {
+pub(crate) async fn write(peer: &mut Peer, calendar: CalendarId, title: &str) -> CalendarEventId {
   let event = CalendarEventId::random();
   save(peer, calendar, event, title).unwrap();
   assert_eq!(peer.client.flush_calendar_outbox().await.unwrap(), 1);
@@ -898,7 +925,12 @@ fn change_occurrence(peer: &mut Peer, day: &str, title: &str) {
     .unwrap();
 }
 
-fn save(peer: &mut Peer, calendar: CalendarId, event: CalendarEventId, title: &str) -> Result<(), String> {
+pub(crate) fn save(
+  peer: &mut Peer,
+  calendar: CalendarId,
+  event: CalendarEventId,
+  title: &str,
+) -> Result<(), String> {
   peer
     .client
     .save_calendar_entry(&entry_ref(calendar, event), EditScope::Series, &draft(title))
@@ -919,19 +951,19 @@ fn claim_right(store: &Arc<MemoryStore>, calendar: CalendarId, right: SharingRig
   calendar_store::put_calendar(store, &tampered).unwrap();
 }
 
-fn stored(store: &Arc<MemoryStore>, calendar: CalendarId) -> StoredCalendar {
+pub(crate) fn stored(store: &Arc<MemoryStore>, calendar: CalendarId) -> StoredCalendar {
   maybe_stored(store, calendar).unwrap()
 }
 
-fn maybe_stored(store: &Arc<MemoryStore>, calendar: CalendarId) -> Option<StoredCalendar> {
+pub(crate) fn maybe_stored(store: &Arc<MemoryStore>, calendar: CalendarId) -> Option<StoredCalendar> {
   calendar_store::calendar(store, calendar).unwrap()
 }
 
-fn sharing(store: &Arc<MemoryStore>, calendar: CalendarId) -> SharingState {
+pub(crate) fn sharing(store: &Arc<MemoryStore>, calendar: CalendarId) -> SharingState {
   stored(store, calendar).sharing_state().unwrap().clone()
 }
 
-fn group_of(store: &Arc<MemoryStore>, calendar: CalendarId) -> ConversationId {
+pub(crate) fn group_of(store: &Arc<MemoryStore>, calendar: CalendarId) -> ConversationId {
   stored(store, calendar).maybe_sharing.unwrap().group
 }
 
@@ -943,7 +975,11 @@ fn details(
   calendar_store::entry_details(store, &entry_ref(calendar, event)).unwrap()
 }
 
-fn title(store: &Arc<MemoryStore>, calendar: CalendarId, event: CalendarEventId) -> Option<String> {
+pub(crate) fn title(
+  store: &Arc<MemoryStore>,
+  calendar: CalendarId,
+  event: CalendarEventId,
+) -> Option<String> {
   details(store, calendar, event).map(|details| details.draft.title)
 }
 

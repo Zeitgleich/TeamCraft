@@ -1,6 +1,7 @@
 //! Sharing a personal calendar with somebody (docs/calendar.md §5.4) in the web client: two people
 //! in two browsers. The owner gives access to read, then to edit, and takes it away while the server
-//! is unreachable, which goes through once it is back.
+//! is unreachable, which goes through once it is back. Then she offers the calendar to everyone in the
+//! team, he adds it himself, and the end of the offer takes it from him.
 
 use std::time::Duration;
 
@@ -19,8 +20,10 @@ use crate::web::{
 const PORT: u16 = 8090;
 const WEB_ORIGIN: &str = "http://127.0.0.1:8090";
 const WAIT: Duration = Duration::from_secs(30);
+const TEAM_LEVEL: &str = "#cal-share-team";
+const OFFER: &str = ".modal .settings-member";
 const LEVEL_OF_PERSON: &str = ".settings-member select";
-const SHARED_SECTION: &str = "[aria-labelledby=cal-list-shared]";
+const SHARED_CALENDAR: &str = "[aria-labelledby=cal-list-shared] .cal-list-row";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_calendar_is_shared_changed_and_withdrawn_while_offline() {
@@ -97,7 +100,7 @@ async fn run(stack: &mut Stack, alice: &Page, bob: &Page) {
   assert!(!body_text(alice).await.contains("Someone"));
   wait_for_text_gone(alice, "Sharing existing entries").await;
   shot(alice, "calendar-share-read").await;
-  wait_for_element(bob, SHARED_SECTION).await;
+  wait_for_element(bob, SHARED_CALENDAR).await;
   wait_for_text(bob, "Dentist").await;
   shot(bob, "calendar-shared-with-me").await;
   click_text_in(bob, ".cal-agenda-open", "Dentist").await;
@@ -137,8 +140,41 @@ async fn run(stack: &mut Stack, alice: &Page, bob: &Page) {
   stack.spawn_server().unwrap();
   stack.wait_for_server(WAIT).await.unwrap();
   wait_until_gone(alice, LEVEL_OF_PERSON).await;
-  wait_until_gone(bob, SHARED_SECTION).await;
+  wait_until_gone(bob, SHARED_CALENDAR).await;
   shot(bob, "calendar-share-withdrawn").await;
+  offer_to_team(alice, bob).await;
+}
+
+/// Alice's share dialog is open, and nobody has access.
+async fn offer_to_team(alice: &Page, bob: &Page) {
+  set_value(alice, TEAM_LEVEL, "read").await;
+  wait_for_script(
+    alice,
+    &format!("(() => {{ const s = document.querySelector({TEAM_LEVEL:?}); return !s.disabled && s.value === 'read'; }})()"),
+  )
+  .await;
+  assert!(is_true(bob, &format!("!document.querySelector({SHARED_CALENDAR:?})")).await);
+
+  click_selector(bob, "[aria-labelledby=cal-list-shared] .sb-section-action").await;
+  wait_for_element(bob, OFFER).await;
+  wait_for_text(bob, "Alice").await;
+  sleep(Duration::from_millis(500)).await;
+  shot(bob, "calendar-offers").await;
+  click_text_in(bob, &format!("{OFFER} button"), "Add").await;
+  wait_for_element(bob, SHARED_CALENDAR).await;
+  wait_for_text(bob, "Added").await;
+  shot(bob, "calendar-offers-added").await;
+  click_selector(bob, ".modal-foot button").await;
+  wait_for_text(bob, "Dentist").await;
+
+  wait_for_text(alice, "Added through").await;
+  shot(alice, "calendar-share-team").await;
+  set_value(alice, TEAM_LEVEL, "none").await;
+  wait_for_text(alice, "1 person who added this calendar loses access.").await;
+  shot(alice, "calendar-share-team-end").await;
+  click_selector(alice, ".set-confirm .btn-danger").await;
+  wait_until_gone(alice, ".settings-member").await;
+  wait_until_gone(bob, SHARED_CALENDAR).await;
 }
 
 async fn open_share_dialog(page: &Page) {

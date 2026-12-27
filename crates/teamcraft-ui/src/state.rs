@@ -356,6 +356,8 @@ pub enum Overlay {
   CalendarConnect(Option<teamcraft_proto::CalendarId>),
   /// "Share calendar" with people (docs/calendar.md §5.4).
   CalendarShare(teamcraft_proto::CalendarId),
+  /// "Add shared calendar": what colleagues offer to everyone in the team (docs/calendar.md §5.4).
+  CalendarOffers,
   /// "Open a colleague's calendar" (docs/calendar.md §6.3).
   CalendarColleagues,
 }

@@ -94,8 +94,8 @@ users, so no compatibility period is needed for the old mirror.
 - Created by the user's first device on first start after the feature ships, no question asked; one
   per user, named "Calendar" (i18n), cannot be deleted. Further personal calendars ("Private",
   "Sport") are allowed, limited per user (`max_personal_calendars`, default 10).
-- Visible only to the user's own devices, unless the user shares it with single people of the team
-  (§5.4), to read or to edit. Inviting or answering in the owner's name is later.
+- Visible only to the user's own devices, unless the user shares it with people of the team or offers
+  it to everyone in the team (§5.4), to read or to edit. Inviting or answering in the owner's name is later.
 - The organizer's meetings and the meetings a user accepted appear in it (§6).
 
 ### 4.2 Team calendars
@@ -349,8 +349,8 @@ of a readable calendar. App reminders of encrypted calendars are device-local on
 
 ### 5.4 Shared personal calendars (issue #2565)
 
-The owner shares a personal calendar with single people of the team, each as **All details** (read) or
-**Edit**. Every entry is visible to everybody it is shared with; the share dialog says so. Guests
+The owner shares a personal calendar with people of the team, each as **All details** (read) or
+**Edit**, and can offer it to **everyone in the team** at one of these levels. Every entry is visible to everybody it is shared with; the share dialog says so. Guests
 never. An entry somebody else may edit is still the owner's calendar: nobody invites or answers in the
 owner's name.
 
@@ -454,8 +454,33 @@ then the commits. The owner's device keeps what it is about to do in its own sto
 so, and never fills in the list from the server's copy: a server that adds a name there gives nobody a
 key.
 
+**Everyone in the team.** The offer itself gives nobody a key: a calendar whose group every colleague's
+devices joined would cost everybody work for calendars they never look at. Whoever wants it adds it from
+"Add shared calendar", which leaves a request on the server; one of the owner's devices answers with a
+grant in the signed list, exactly as for somebody the owner named, and lets them in. There is no new kind
+of right and no new commit rule: everything above holds for them, too.
+
+| Question                           | Who decides                                                                                                 |
+|------------------------------------|-------------------------------------------------------------------------------------------------------------|
+| Whether it is offered, which level | The owner's record in their synced account data (`calendar_team_offers`); the server's copy only follows it |
+| Who came in through the offer      | The owner's record (`calendar_team_joiners`), written before they get access                                |
+| Who may add it                     | A member the signed roster vouches for, so somebody who joins the team later, too; never a guest            |
+
+- *The level is the offer's.* A new one changes everybody who added the calendar with one new list.
+- *Ending the offer* takes the access from everybody who added the calendar and from nobody the owner
+  named. The server stops handing out at once, then the removals follow in batches. It works offline like
+  every withdrawal; offering needs the server.
+- *Naming somebody* who added the calendar makes the access their own: it stays when the offer ends.
+- *Several devices of the owner:* a device whose record differs from the server's copy first reads the
+  account data again, so one that was away doesn't bring an ended offer back. An ended offer is
+  remembered for good for the same reason.
+- *A hostile server* can make up a request. That lets in a member of the team, at the offered level, to a
+  calendar the owner offered to exactly these people. It can't offer a calendar, raise the level or let a
+  guest in. It can hold a request, or the account data between the owner's devices, back.
+
 **In the app** (desktop and web; phones follow). "Share…" in the menu of an own calendar opens the
-dialog: people of the team, "All details" or "Edit", and below it who has access. It shows what the owner
+dialog: people of the team, "All details" or "Edit", below it "Everyone in the team" with the same levels or "No access", and who has
+access, marked if they came through the offer. It shows what the owner
 signed, with this device's open decisions over it:
 
 | Shown                                   | Meaning                                                                                  |
@@ -473,10 +498,12 @@ entry every check refused), so nothing is missing for the others that the owner 
 
 Giving access and changing it need the server and fail in the dialog without it; only taking access away
 is kept for later. Calendars of others are listed under "Shared with me" with the owner's name, stay out
-of the user's own busy times and apps, and are given up there.
+of the user's own busy times and apps, and are given up there. The + of that section opens what colleagues
+offer to everyone; a request shows as waiting and can be taken back.
 
 **What the server learns** beyond §5.3: that the calendar is shared, with whom, at which level and since
-when, and which person's device wrote each object. Not the name, colour, titles, places, times or what an
+when, and which person's device wrote each object; for an offer to everyone in the team its level, since when, and
+who asked for it. Not the name, colour, titles, places, times or what an
 entry says. Whoever holds `manage_users` can ask it who is in the group, as for a members group (§9.3): that
 is what taking a leaver out needs. They see neither the calendar nor the group's messages.
 
@@ -496,7 +523,10 @@ is what taking a leaver out needs. They see neither the calendar nor the group's
 - *A lost group:* resetting the owner's encryption deletes their encrypted personal calendars, the shared
   ones included, so the people they were shared with lose them, too. The owner's copy is the original;
   there is no other.
-- *A device of the owner has to be online* to add people, to add their next device after they signed out
+- *An offer shows only its owner*, not the calendar's name, which is sealed for the people who have it. Two
+  offered calendars of one owner look alike until they are added.
+- *`max_calendar_shares`* (default 50) counts everybody who added an offered calendar, and who asked.
+- *A device of the owner has to be online* to let in who added an offered calendar, to add people, to add their next device after they signed out
   everywhere, and to seal a former editor's entries again.
 
 **The compliance vault** (§9.4) isn't built, so sharing brings a calendar into no archive: no app adds one,

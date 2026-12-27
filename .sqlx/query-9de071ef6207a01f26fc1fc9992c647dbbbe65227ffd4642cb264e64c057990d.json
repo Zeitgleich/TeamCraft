@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE calendar_shares SET level = $2 WHERE calendar_id = $1 AND is_through_team",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9de071ef6207a01f26fc1fc9992c647dbbbe65227ffd4642cb264e64c057990d"
+}

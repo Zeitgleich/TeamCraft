@@ -1,4 +1,5 @@
-//! Sharing a personal calendar with single people (docs/calendar.md §5.4, e2ee.md §4.15).
+//! Sharing a personal calendar with people (docs/calendar.md §5.4, e2ee.md §4.15); offering it to
+//! everyone in the team is `calendar_team_shares`.
 //!
 //! - **Who has access** is the owner's signed list in the context of the calendar's group. This
 //!   module reads it ([`Client::read_sharing`]) and, on the owner's devices, writes it. The
@@ -28,11 +29,13 @@ use teamcraft_proto::{
 };
 
 use super::Client;
+use super::calendar_team_shares::team_share_view;
 use super::calendar_writes::{Reseal, retry_delay_ms};
 use super::groups::ChangeSource;
 use super::member_device::GroupInfoOutcome;
 use super::pending_add::is_worth_retrying;
 use super::workspace::PendingChange;
+use crate::account_data::AccountData;
 use crate::api::ServerApi;
 use crate::calendar_store::{
   self, CalendarSharing, FormerCalendarEditor, SharingRight, SharingState, StoredCalendar, StoredObject,
@@ -62,16 +65,16 @@ pub enum ShareChange {
 /// The owner's decision about one person.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum ShareIntent {
+pub(super) enum ShareIntent {
   Grant { level: CalendarShareLevel },
   Withdraw,
 }
 
 /// One calendar's open decisions, and when the next try is due.
 #[derive(Debug, Default, Serialize, Deserialize)]
-struct ShareWork {
+pub(super) struct ShareWork {
   #[serde(default)]
-  people: BTreeMap<UserId, ShareIntent>,
+  pub(super) people: BTreeMap<UserId, ShareIntent>,
   #[serde(default)]
   attempts: u32,
   #[serde(default)]
@@ -80,12 +83,21 @@ struct ShareWork {
 
 /// What a round left of the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Round {
+pub(super) enum Round {
   Done,
   /// More of the same: goes on with the next round.
   More,
   /// Something else has to happen first (a device, a key): tried again after a pause.
   Waiting,
+}
+
+/// How somebody comes to have access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AccessThrough {
+  /// The owner named them.
+  Owner,
+  /// They added a calendar offered to everyone in the team.
+  Team,
 }
 
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
@@ -98,16 +110,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     user: UserId,
     level: CalendarShareLevel,
   ) -> Result<ShareChange, CoreError> {
-    let stored = self.shareable_calendar(calendar, user)?;
-    if share_level(&level).is_none() {
-      return Err(CoreError::InvalidRequest("an unknown share level".into()));
-    }
-    // Shared or readable for calendar apps, not both; by the user's own record, not the server's.
-    if self.verified_protection(&stored)?.0 {
-      return Err(CoreError::InvalidRequest(
-        "a calendar the server can read isn't shared".into(),
-      ));
-    }
+    self.check_not_own(user)?;
+    self.check_shareable(calendar, &level)?;
     Box::pin(self.sync_workspace()).await?;
     // Before a group is founded for nobody: a calendar once shared never goes back.
     self.share_identity(user).await?;
@@ -116,12 +120,39 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         "calendars are shared with members of the team only".into(),
       ));
     }
+    // Named by the owner from here on, whatever becomes of an offer to the team they came through.
+    let was_joiner = self.note_team_joiner(calendar, user, false)?;
     self.note_share_intent(calendar, user, Some(ShareIntent::Grant { level }))?;
     match Box::pin(self.settle_people(calendar)).await {
       Ok(Round::Waiting) => Ok(ShareChange::Pending),
       Ok(Round::Done | Round::More) => Ok(ShareChange::Done),
-      Err(error) => self.undo_grant(calendar, user, error).await,
+      Err(error) => {
+        let outcome = self.undo_grant(calendar, user, error).await;
+        if was_joiner && outcome.is_err() {
+          self.note_team_joiner(calendar, user, true)?;
+        }
+        outcome
+      },
     }
+  }
+
+  /// Whether one of the user's own calendars can be shared at `level`.
+  pub(super) fn check_shareable(
+    &mut self,
+    calendar: CalendarId,
+    level: &CalendarShareLevel,
+  ) -> Result<(), CoreError> {
+    let stored = self.own_personal_calendar(calendar)?;
+    if share_level(level).is_none() {
+      return Err(CoreError::InvalidRequest("an unknown share level".into()));
+    }
+    // Shared or readable for calendar apps, not both; by the user's own record, not the server's.
+    if self.verified_protection(&stored)?.0 {
+      return Err(CoreError::InvalidRequest(
+        "a calendar the server can read isn't shared".into(),
+      ));
+    }
+    Ok(())
   }
 
   /// A grant that failed on the way. If the owner's list has it already, only letting the person in
@@ -156,8 +187,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     calendar: CalendarId,
     user: UserId,
   ) -> Result<ShareChange, CoreError> {
-    let stored = self.shareable_calendar(calendar, user)?;
-    if !stored.is_shared_personal() {
+    self.check_not_own(user)?;
+    if !self.own_personal_calendar(calendar)?.is_shared_personal() {
       return Err(CoreError::InvalidRequest("the calendar isn't shared".into()));
     }
     self.note_share_intent(calendar, user, Some(ShareIntent::Withdraw))?;
@@ -381,18 +412,24 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(self.has_group(conversation)? && self.group_or_error(conversation)?.calendar_share()?.is_some())
   }
 
-  /// One of the user's own calendars, to change `user`'s access to it.
-  fn shareable_calendar(&self, calendar: CalendarId, user: UserId) -> Result<StoredCalendar, CoreError> {
+  /// One of the user's own calendars, to change who has access to it.
+  pub(super) fn own_personal_calendar(&self, calendar: CalendarId) -> Result<StoredCalendar, CoreError> {
     let stored = self.known_calendar(calendar)?;
-    if !stored.is_own_personal() {
-      return Err(CoreError::InvalidRequest(
+    if stored.is_own_personal() {
+      Ok(stored)
+    } else {
+      Err(CoreError::InvalidRequest(
         "only an own personal calendar is shared".into(),
-      ));
+      ))
     }
+  }
+
+  fn check_not_own(&self, user: UserId) -> Result<(), CoreError> {
     if user == self.account.user_id {
-      return Err(CoreError::InvalidRequest("the calendar is the user's own".into()));
+      Err(CoreError::InvalidRequest("the calendar is the user's own".into()))
+    } else {
+      Ok(())
     }
-    Ok(stored)
   }
 
   /// Whether the sharing of the calendar needs anything of this device, by the local store.
@@ -400,7 +437,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if !calendar.is_own_personal() {
       return Ok(false);
     }
-    if !self.share_work(calendar.server.id)?.people.is_empty() || calendar.is_complete_copy {
+    let is_people_work = !self.share_work(calendar.server.id)?.people.is_empty();
+    if is_people_work || calendar.is_complete_copy || self.has_team_share_work(calendar)? {
       return Ok(true);
     }
     let Some((sharing, state)) = calendar.maybe_sharing.as_ref().zip(calendar.sharing_state()) else {
@@ -455,11 +493,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if self.settle_people(calendar).await? == Round::Waiting {
       return Ok(Round::Waiting);
     }
-    self.seal_calendar_again(calendar).await
+    // Somebody who can't be let in yet doesn't keep the others from their entries.
+    let team = self.settle_team_share(calendar).await?;
+    let entries = self.seal_calendar_again(calendar).await?;
+    Ok(if entries == Round::Done { team } else { entries })
   }
 
   /// Brings what the owner decided about people into the group, withdrawals first.
-  async fn settle_people(&mut self, calendar: CalendarId) -> Result<Round, CoreError> {
+  pub(super) async fn settle_people(&mut self, calendar: CalendarId) -> Result<Round, CoreError> {
     let people = self.share_work(calendar)?.people;
     let stored = self.known_calendar(calendar)?;
     if people.is_empty() && !stored.is_shared_personal() {
@@ -481,7 +522,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       match intent {
         ShareIntent::Withdraw => self.end_access(calendar, group, user).await?,
         ShareIntent::Grant { level } => {
-          let given = self.give_access(calendar, group, user, level).await;
+          let given = self
+            .give_access(calendar, group, user, level, AccessThrough::Owner)
+            .await;
           if given.as_ref().is_err_and(|error| !is_worth_retrying(error)) {
             // Won't work later either: a grant isn't tried again on its own.
             self.note_share_intent(calendar, user, None)?;
@@ -509,20 +552,22 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Gives `user` access at `level`: the server's copy, the owner's list, then their devices.
-  async fn give_access(
+  pub(super) async fn give_access(
     &mut self,
     calendar: CalendarId,
     group: ConversationId,
     user: UserId,
     level: CalendarShareLevel,
+    through: AccessThrough,
   ) -> Result<(), CoreError> {
     let Some(crypto_level) = share_level(&level) else {
       return Err(CoreError::InvalidRequest("an unknown share level".into()));
     };
-    self
-      .api
-      .set_calendar_share(calendar, user, &SetCalendarShareRequest { level })
-      .await?;
+    let request = SetCalendarShareRequest {
+      level,
+      is_through_team: through == AccessThrough::Team,
+    };
+    self.api.set_calendar_share(calendar, user, &request).await?;
     if crypto_level == ShareLevel::Read {
       // Somebody may lose the right to edit now ([`Self::end_access`]).
       self.sync_calendar(calendar).await?;
@@ -602,7 +647,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// The calendar's group with this device in it, made and founded if the calendar was never shared.
   /// `None` while another device of the user has to let this one in.
-  async fn ensure_share_group(&mut self, calendar: CalendarId) -> Result<Option<ConversationId>, CoreError> {
+  pub(super) async fn ensure_share_group(
+    &mut self,
+    calendar: CalendarId,
+  ) -> Result<Option<ConversationId>, CoreError> {
     let stored = self.known_calendar(calendar)?;
     if let Some(sharing) = &stored.maybe_sharing
       && sharing.maybe_state.is_some()
@@ -686,7 +734,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Signs and commits the owner's next access list: `change` makes the people it names from the
   /// access as it is. Nothing is committed if it says the same. On an epoch conflict it catches up
   /// and decides again on the new state.
-  async fn commit_share_list(
+  pub(super) async fn commit_share_list(
     &mut self,
     calendar: CalendarId,
     group: ConversationId,
@@ -881,7 +929,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Reads the calendar's sharing from its group again.
-  async fn refresh_sharing(&mut self, calendar: CalendarId) -> Result<Option<SharingState>, CoreError> {
+  pub(super) async fn refresh_sharing(
+    &mut self,
+    calendar: CalendarId,
+  ) -> Result<Option<SharingState>, CoreError> {
     let stored = self.known_calendar(calendar)?;
     let maybe_sharing = self.read_sharing(&stored).await?;
     let mut stored = self.known_calendar(calendar)?;
@@ -897,7 +948,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(maybe_state)
   }
 
-  fn share_work(&self, calendar: CalendarId) -> Result<ShareWork, CoreError> {
+  pub(super) fn share_work(&self, calendar: CalendarId) -> Result<ShareWork, CoreError> {
     share_work(&self.store, calendar)
   }
 
@@ -909,7 +960,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Notes the owner's decision about somebody, due at once, or that it is carried out (`None`).
-  fn note_share_intent(
+  pub(super) fn note_share_intent(
     &self,
     calendar: CalendarId,
     user: UserId,
@@ -935,6 +986,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 pub(crate) fn calendar_sharing_view(
   store: &impl LocalStore,
   calendar: &StoredCalendar,
+  data: &AccountData,
 ) -> Result<Option<CalendarSharingView>, CoreError> {
   if calendar.server.kind.is_group() {
     return Ok(None);
@@ -947,26 +999,33 @@ pub(crate) fn calendar_sharing_view(
     return Ok(Some(CalendarSharingView::WithMe { owner }));
   }
   let work = share_work(store, calendar.server.id)?;
-  if !calendar.is_shared_personal() && work.people.is_empty() {
+  let maybe_team = team_share_view(calendar, data);
+  if !calendar.is_shared_personal() && work.people.is_empty() && maybe_team.is_none() {
     return Ok(None);
   }
+  let joiners = data.calendar_team_joiners(calendar.server.id);
   let maybe_state = calendar.sharing_state();
   let mut people: BTreeMap<UserId, SharedPersonView> = BTreeMap::new();
   for share in maybe_state
     .map(|state| state.shares.as_slice())
     .unwrap_or_default()
   {
+    let is_through_team = joiners.contains(&share.user_id);
     let has_device = maybe_state.is_some_and(|state| !state.absent.contains(&share.user_id));
     people.insert(
       share.user_id,
       SharedPersonView {
         user_id: share.user_id,
         level: share.level.clone(),
-        state: if has_device {
+        state: if is_through_team && maybe_team.is_none() {
+          // The offer they came through ended.
+          SharedPersonState::Withdrawing
+        } else if has_device {
           SharedPersonState::Active
         } else {
           SharedPersonState::NoDevice
         },
+        is_through_team,
       },
     );
   }
@@ -979,6 +1038,7 @@ pub(crate) fn calendar_sharing_view(
             user_id,
             level,
             state: SharedPersonState::Granting,
+            is_through_team: false,
           },
         );
       },
@@ -997,6 +1057,7 @@ pub(crate) fn calendar_sharing_view(
   Ok(Some(CalendarSharingView::Mine {
     people: people.into_values().collect(),
     entries,
+    maybe_team,
   }))
 }
 
@@ -1015,7 +1076,7 @@ fn needs_sealing(state: &SharingState, object: &StoredObject) -> bool {
   }
 }
 
-fn targets_of(access: &ShareAccess) -> Vec<ShareTarget> {
+pub(super) fn targets_of(access: &ShareAccess) -> Vec<ShareTarget> {
   access
     .grants()
     .map(|grant| ShareTarget {
@@ -1026,7 +1087,7 @@ fn targets_of(access: &ShareAccess) -> Vec<ShareTarget> {
     .collect()
 }
 
-fn share_level(level: &CalendarShareLevel) -> Option<ShareLevel> {
+pub(super) fn share_level(level: &CalendarShareLevel) -> Option<ShareLevel> {
   match level {
     CalendarShareLevel::Read => Some(ShareLevel::Read),
     CalendarShareLevel::Edit => Some(ShareLevel::Edit),

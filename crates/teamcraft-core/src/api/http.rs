@@ -1060,6 +1060,22 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
+  async fn set_calendar_team_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::SetCalendarTeamShareRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self
+      .send_json(Method::PUT, &format!("/calendars/{calendar}/team-share"), request)
+      .await
+  }
+
+  async fn end_calendar_team_share(&self, calendar: teamcraft_proto::CalendarId) -> Result<(), ApiError> {
+    self
+      .send_without_response::<()>(Method::DELETE, &format!("/calendars/{calendar}/team-share"), None)
+      .await
+  }
+
   async fn put_calendar_object(
     &self,
     calendar: teamcraft_proto::CalendarId,

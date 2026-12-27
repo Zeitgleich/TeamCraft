@@ -10,7 +10,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use utoipa::ToSchema;
 
 use crate::wire_enum::wire_enum;
-use crate::{Base64Bytes, CalendarId, ConversationId, DeviceId, IdempotencyKey, SpaceId, UnixMillis, UserId};
+use crate::{
+  Base64Bytes, CalendarId, ConversationId, DeviceId, IdempotencyKey, SpaceId, UnixMillis, UserId, UserSummary,
+};
 
 /// Default of `[limits] max_personal_calendars` (docs/calendar.md §4.1).
 pub const DEFAULT_MAX_PERSONAL_CALENDARS: u32 = 10;
@@ -186,6 +188,9 @@ pub struct CalendarResponse {
   /// Who the caller's own personal calendar is shared with, as the server has it.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub shares: Vec<CalendarShare>,
+  /// How the caller's own personal calendar is offered to everyone in the team, as the server has it.
+  #[serde(rename = "team_share", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_team_share: Option<CalendarTeamShare>,
 }
 
 /// Somebody a personal calendar is shared with (docs/calendar.md §5.4).
@@ -193,6 +198,15 @@ pub struct CalendarResponse {
 pub struct CalendarShare {
   pub user_id: UserId,
   pub level: CalendarShareLevel,
+}
+
+/// A personal calendar everyone in the team may add (docs/calendar.md §5.4), as its owner sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarTeamShare {
+  pub level: CalendarShareLevel,
+  /// Who asked for it and waits for one of the owner's devices to let them in.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub requests: Vec<UserId>,
 }
 
 /// Name and colour of a calendar. A team calendar's are readable by the server, like a channel's
@@ -328,6 +342,53 @@ pub struct CalendarShareGroupResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SetCalendarShareRequest {
   pub level: CalendarShareLevel,
+  /// They added a calendar that is offered to everyone in the team: their access goes when the
+  /// offer does.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_through_team: bool,
+}
+
+/// `PUT /api/v1/calendars/{id}/team-share`: offers the caller's personal calendar to everyone in the
+/// team, or changes the level of everybody who added it (docs/calendar.md §5.4). The calendar needs
+/// its share group first. `DELETE` ends the offer and the access of everybody who added it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct SetCalendarTeamShareRequest {
+  pub level: CalendarShareLevel,
+}
+
+/// Query of `GET /api/v1/calendar-offers`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListCalendarOffersQuery {
+  /// `next_after` of the previous page.
+  #[serde(rename = "after", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_after: Option<CalendarId>,
+  #[serde(rename = "limit", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_limit: Option<u32>,
+}
+
+/// One page of the calendars colleagues offer to everyone in the team and the caller hasn't added,
+/// by their owners' names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ListCalendarOffersResponse {
+  pub offers: Vec<CalendarOffer>,
+  /// Absent on the last page.
+  #[serde(rename = "next_after", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_next_after: Option<CalendarId>,
+}
+
+/// A calendar offered to everyone in the team. Its name is sealed for the people who added it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CalendarOffer {
+  pub calendar_id: CalendarId,
+  pub owner: UserSummary,
+  pub level: CalendarShareLevel,
+  /// Offered since.
+  pub offered_at: UnixMillis,
+  /// The caller asked for it (`PUT /api/v1/calendars/{id}/share-request`) and waits for one of the
+  /// owner's devices.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_requested: bool,
 }
 
 /// `PATCH /api/v1/calendars/{id}`: only the fields that are present change.
@@ -803,6 +864,31 @@ mod tests {
         assert!(CalendarOccurrenceKey::parse(refused).is_err(), "{refused:?}");
       }
       assert!(serde_json::from_str::<CalendarOccurrenceKey>(r#""a b""#).is_err());
+    }
+
+    #[test]
+    fn offers_to_the_team_keep_their_shape() {
+      let id = |raw| Snowflake::new(raw).unwrap();
+      let offer = CalendarTeamShare {
+        level: CalendarShareLevel::Read,
+        requests: vec![Id::from_snowflake(id(9))],
+      };
+      assert_eq!(
+        serde_json::to_string(&offer).unwrap(),
+        r#"{"level":"read","requests":["9"]}"#
+      );
+      let quiet: CalendarTeamShare = serde_json::from_str(r#"{"level":"all"}"#).unwrap();
+      assert_eq!(quiet.level, CalendarShareLevel::Unknown("all".into()));
+      assert!(quiet.requests.is_empty());
+
+      let named: SetCalendarShareRequest = serde_json::from_str(r#"{"level":"edit"}"#).unwrap();
+      assert!(!named.is_through_team);
+      assert_eq!(serde_json::to_string(&named).unwrap(), r#"{"level":"edit"}"#);
+      let query = ListCalendarOffersQuery {
+        maybe_after: Some(Id::from_snowflake(id(7))),
+        maybe_limit: None,
+      };
+      assert_eq!(serde_json::to_string(&query).unwrap(), r#"{"after":"7"}"#);
     }
 
     #[test]
