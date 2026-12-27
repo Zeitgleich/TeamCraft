@@ -52,7 +52,7 @@ final class CalendarStore {
   func refresh(_ model: AppModel) async {
     guard let marks = await model.calendarMarks() else { return }
     guard !hasRead || marks.calendars != mark else { return }
-    if let read = await model.calendars() { calendars = read }
+    if let read = await model.calendars() { calendars = await model.withOwnerNames(read) }
     if let read = await model.calendarSettings() { maybeSettings = read }
     conflicts = await model.calendarConflicts()
     if let read = await model.calendarReminderRules() { reminderRules = read }

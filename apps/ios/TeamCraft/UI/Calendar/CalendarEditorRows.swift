@@ -87,7 +87,7 @@ struct EditorFields: View {
       if !form.isTask && (canChangeKind || isMeeting) {
         Section {
           Toggle("calendar_editor_online", isOn: Binding(get: { isMeeting }, set: onMakeMeeting))
-            .disabled(!canChangeKind)
+            .disabled(!canChangeKind || isSomebodyElses)
         }
       }
       DetailsSection(form: $form, isMeeting: isMeeting)
@@ -106,13 +106,16 @@ struct EditorFields: View {
     .disabled(isSaving || details?.canEdit == false)
   }
 
+  /// Nobody invites people in the name of the owner of a calendar shared with them (§5.4).
+  private var isSomebodyElses: Bool { calendars.first { $0.id == form.maybeCalendarId }?.isSharedWithMe == true }
+
   @ViewBuilder
   private var people: some View {
     if isMeeting, let binding = Binding($meeting) {
       MeetingRows(
         account: account, form: binding, problems: meetingProblems, isSaving: isSaving, maybeNotetaker: maybeNotetaker,
         names: names, focused: meetingFocus)
-    } else if canChangeKind && !form.isTask {
+    } else if canChangeKind && !form.isTask && !isSomebodyElses {
       Section {
         Button("calendar_editor_invite", systemImage: "person.badge.plus") { onMakeMeeting(true) }
       }
@@ -246,7 +249,7 @@ private struct TitleSection: View {
   }
 
   private func label(_ calendar: CalendarInfo) -> String {
-    let name = calendarName(calendar)
+    let name = calendarLabel(calendar)
     guard let spaceId = calendar.scope.spaceId, let space = spaceNames[spaceId] else { return name }
     return "\(name) · \(space)"
   }

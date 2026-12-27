@@ -93,6 +93,51 @@ extension AppModel {
       return false
     }
   }
+
+  /// Runs commands of a dialog that waits for them; the first failure, or nil when all went through.
+  /// Closing the dialog doesn't stop them.
+  func runCalendarCommands(_ commands: [CalendarCommand]) async -> AppFailure? {
+    do {
+      let json = JSONValue.array(commands.map(\.json)).text
+      return try await core().runCalendarCommands(commandsJson: json).map { AppFailure($0) }
+    } catch {
+      return AppFailure(CoreFailure(error))
+    }
+  }
+
+  /// Gives up access to somebody else's calendar; a failure shows as a queued action's.
+  func leaveCalendar(_ calendarId: String) async {
+    if let failure = await runCalendarCommands([.leave(calendarId: calendarId)]) { maybeQueuedFailure = failure }
+  }
+
+  /// `calendars` with the names of the people who share theirs with the user.
+  func withOwnerNames(_ calendars: [CalendarInfo]) async -> [CalendarInfo] {
+    guard calendars.contains(where: \.isSharedWithMe) else { return calendars }
+    let names = await displayNames()
+    return calendars.map { calendar in
+      var named = calendar
+      named.maybeOwnerName = calendar.maybeOwnerId.flatMap { names[$0] }
+      return named
+    }
+  }
+
+  /// A page of the calendars colleagues offer to everyone in the team (§5.4); nil when it couldn't be read.
+  func calendarOffers(after maybeAfter: String?) async -> CalendarOffers? {
+    let path = "/calendar-offers" + (maybeAfter.map { "?after=\($0)" } ?? "")
+    guard let json = try? await core().apiRequest(method: "GET", path: path, maybeBody: nil) else { return nil }
+    return CalendarJSON.decode(CalendarOffers.self, from: json)
+  }
+
+  /// Asks the owner's devices for an offered calendar, or takes the request back; the failure, if any.
+  func requestOfferedCalendar(_ calendarId: String, wantsIt: Bool) async -> AppFailure? {
+    do {
+      _ = try await core().apiRequest(
+        method: wantsIt ? "PUT" : "DELETE", path: "/calendars/\(calendarId)/share-request", maybeBody: nil)
+      return nil
+    } catch {
+      return AppFailure(CoreFailure(error))
+    }
+  }
 }
 
 /// An entry read for the editor.

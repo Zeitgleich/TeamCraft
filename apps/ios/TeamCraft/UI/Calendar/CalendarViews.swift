@@ -216,7 +216,7 @@ struct OccurrenceRow: View {
     var parts: [String] = []
     if let time = occurrenceTimeText(occurrence) { parts.append(time) }
     if let location = occurrence.maybeLocation, !location.isEmpty { parts.append(location) }
-    parts.append(calendarName(calendars[occurrence.entry.calendarId]))
+    parts.append(calendarLabel(calendars[occurrence.entry.calendarId]))
     return parts.joined(separator: " · ")
   }
 }
@@ -256,7 +256,7 @@ func occurrenceTimeText(_ occurrence: Occurrence) -> String? {
 func spokenOccurrence(_ occurrence: Occurrence, _ calendars: [String: CalendarInfo]) -> String {
   var parts = [displayTitle(occurrence)]
   if let time = occurrenceTimeText(occurrence) { parts.append(time) }
-  parts.append(calendarName(calendars[occurrence.entry.calendarId]))
+  parts.append(calendarLabel(calendars[occurrence.entry.calendarId]))
   parts += occurrence.marks.map { String(localized: String.LocalizationValue($0.text)) }
   return parts.joined(separator: ", ")
 }
