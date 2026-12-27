@@ -81,6 +81,22 @@ impl CallRoster {
     }
   }
 
+  /// The other devices in the call and whose each is.
+  pub fn devices(&self) -> &HashMap<DeviceId, UserId> {
+    &self.users_by_device
+  }
+
+  /// How many other devices lost their connection and are rejoining.
+  pub fn reconnecting_device_count(&self) -> usize {
+    self.reconnecting.len()
+  }
+
+  /// Others' devices that record the call or ask to, as the engine reports them:
+  /// [`ActiveCall::recorders`] has them by person.
+  pub fn recording_devices(&self) -> &[Recorder] {
+    &self.recording
+  }
+
   /// What another device's video track shows, while it is published.
   pub fn video_kind(&self, stream: MediaStreamId) -> Option<&VideoTrackKind> {
     self.video_devices.get(&stream).map(|(_, kind)| kind)
@@ -491,7 +507,7 @@ impl CallRoster {
 
   /// People with a device refused: a person whose phone is fine but whose laptop's key is forged
   /// is shown as not verified all the same.
-  fn refused_users(&self) -> Vec<UserId> {
+  pub fn refused_users(&self) -> Vec<UserId> {
     let users: BTreeSet<UserId> = self
       .refused
       .iter()
@@ -511,7 +527,7 @@ impl CallRoster {
   }
 
   /// People all of whose devices in the call are reconnecting.
-  fn reconnecting_users(&self) -> Vec<UserId> {
+  pub fn reconnecting_users(&self) -> Vec<UserId> {
     let mut users: BTreeSet<UserId> = self
       .reconnecting
       .iter()
@@ -595,7 +611,8 @@ impl CallRoster {
     })
   }
 
-  fn participants(&self) -> Vec<Participant> {
+  /// The other people in the call, each once, by user id.
+  pub fn participants(&self) -> Vec<Participant> {
     let mut by_user: BTreeMap<UserId, Participant> = BTreeMap::new();
     for (device, user) in &self.users_by_device {
       let participant = by_user.entry(*user).or_insert(Participant {

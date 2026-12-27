@@ -6,7 +6,7 @@
 //! state for the call screen and nowhere else: nothing is sent to the server, a cloud service or
 //! the others, and nothing here logs it.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -106,7 +106,7 @@ impl CaptionRun {
 
   /// Puts a text update into the lines: `true` when they changed. A speaker the roster doesn't
   /// know (left already) is dropped.
-  pub(crate) fn apply(&mut self, roster: &BTreeMap<DeviceId, UserId>, update: CaptionUpdate) -> bool {
+  pub(crate) fn apply(&mut self, roster: &HashMap<DeviceId, UserId>, update: CaptionUpdate) -> bool {
     let CaptionUpdate::Text {
       speaker,
       sentence,
@@ -249,8 +249,8 @@ mod tests {
     #[test]
     fn a_speaker_who_left_is_dropped_and_stops_are_no_lines() {
       let (mut run, _, _) = run_with_speaker();
-      assert!(!run.apply(&BTreeMap::new(), text(1, "gone", true)));
-      assert!(!run.apply(&BTreeMap::new(), CaptionUpdate::Overloaded));
+      assert!(!run.apply(&HashMap::new(), text(1, "gone", true)));
+      assert!(!run.apply(&HashMap::new(), CaptionUpdate::Overloaded));
       assert!(run.lines().is_empty());
     }
 
@@ -264,7 +264,7 @@ mod tests {
       assert_eq!(stop_reason(None), CaptionsStop::Failed);
     }
 
-    fn run_with_speaker() -> (CaptionRun, BTreeMap<DeviceId, UserId>, UserId) {
+    fn run_with_speaker() -> (CaptionRun, HashMap<DeviceId, UserId>, UserId) {
       let recognizer = FakeRecognizer {
         heard: Arc::default(),
         maybe_text: Some(String::new()),
@@ -273,7 +273,7 @@ mod tests {
       let user = UserId::from_snowflake(Snowflake::new(7).unwrap());
       (
         run,
-        BTreeMap::from([(DeviceId::from_snowflake(Snowflake::new(3).unwrap()), user)]),
+        HashMap::from([(DeviceId::from_snowflake(Snowflake::new(3).unwrap()), user)]),
         user,
       )
     }

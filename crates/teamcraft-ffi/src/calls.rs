@@ -8,17 +8,20 @@
 //! new network, or the call rejoins with a fresh token from the engine thread; meanwhile the state
 //! is [`CallPhase::Reconnecting`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::StreamExt;
-use teamcraft_client_api::calls::{MAX_KEPT_REACTIONS, RingbackTone};
+use teamcraft_client_api::call_view::CallView;
+use teamcraft_client_api::calls::{
+  BackgroundEffect, CallAudioDevice, CallKind, CallRequest, Participant, RingbackTone, ShownReaction,
+};
 use teamcraft_core::client::{CallKeySigner, DirectMediaInputs, RefreshedCallDevices};
 use teamcraft_core::connection::{ConnectionState as CoreConnectionState, ConnectionStatus, NetworkChanges};
 use teamcraft_crypto::call_binding::{CallBindingError, CallId as CryptoCallId, SignedCallKeyBinding};
 use teamcraft_crypto::call_recording::ConsentAnswer;
 use teamcraft_crypto::identity::VerifiedDevice;
-use teamcraft_media::audio_io::{AudioDeviceChoice, AudioDirection, AudioSink, AudioSource};
+use teamcraft_media::audio_io::{AudioDeviceChoice, AudioSink, AudioSource};
 use teamcraft_media::audio_processing::AudioProcessingConfig;
 use teamcraft_media::bwe::BweConfig;
 use teamcraft_media::call_auth::{CallBindingSigner, DeviceCallKeyAuthenticator};
@@ -30,7 +33,8 @@ use teamcraft_media::call_native::{
 };
 use teamcraft_media::call_presence::{PresenceCues, PresenceSetup};
 use teamcraft_media::call_recording_notice::Recorder;
-use teamcraft_media::call_resilience::{CallTransport, JoinTicket, JoinTicketError, ResilienceConfig};
+use teamcraft_media::call_resilience::{JoinTicket, JoinTicketError, ResilienceConfig};
+use teamcraft_media::call_view::CallRoster;
 use teamcraft_media::captions::CaptionUpdate;
 use teamcraft_media::datagram::SimulcastLayer;
 use teamcraft_media::fallback_link::{FallbackSocket, fallback_opener};
@@ -1080,43 +1084,7 @@ pub(crate) async fn join(
   let (controls, control_rx) = mpsc::unbounded_channel();
   let (joined, joined_rx) = oneshot::channel();
   hub.activate(conversation, own_user, controls.clone());
-  let mut state = CallStateInfo {
-    conversation_id: conversation.to_string(),
-    phase: CallPhase::Connecting,
-    is_muted,
-    is_deafened: false,
-    is_camera_on: false,
-    is_sharing_screen: false,
-    is_sharing_screen_sound: false,
-    maybe_screen_share_taken_over_by: None,
-    is_secured: false,
-    participant_count: 0,
-    participant_user_ids: Vec::new(),
-    peers: Vec::new(),
-    speaking_user_ids: Vec::new(),
-    muted_user_ids: Vec::new(),
-    reconnecting_count: 0,
-    reconnecting_user_ids: Vec::new(),
-    unverified_user_ids: Vec::new(),
-    recording_user_ids: Vec::new(),
-    recording_consents: Vec::new(),
-    left_out_of_recording_user_ids: Vec::new(),
-    is_on_limited_network: false,
-    is_video_held_for_voice: false,
-    is_video_yielded_for_voice: false,
-    is_microphone_failed: false,
-    is_speakers_failed: false,
-    paused_video_stream_ids: Vec::new(),
-    raised_hand_user_ids: Vec::new(),
-    is_hand_raised: false,
-    reactions: Vec::new(),
-    is_captions_on: false,
-    captions: Vec::new(),
-    maybe_captions_stop: None,
-    maybe_privacy_code: None,
-    maybe_end_reason: None,
-    maybe_encryption_retry_after_secs: None,
-  };
+  let mut state = connecting(conversation, is_muted);
   hub.report(state.clone());
   let thread_hub = hub.clone();
   let spawned = std::thread::Builder::new()
@@ -1145,6 +1113,7 @@ pub(crate) async fn join(
         let _ = joined.send(Ok(()));
         let context = CallContext {
           own_device,
+          conversation,
           slots,
           hub: thread_hub,
           connection,
@@ -1184,6 +1153,7 @@ pub(crate) async fn join(
 /// What the call thread needs besides the call.
 struct CallContext {
   own_device: DeviceId,
+  conversation: ConversationId,
   slots: AppSlots,
   hub: CallHub,
   /// The chat server's (gateway's) connection: tells a call server that went away from this
@@ -1215,12 +1185,7 @@ async fn run_call(
   state: &mut CallStateInfo,
 ) {
   let mut reason = CallEndReason::Left;
-  let mut reconnecting = BTreeSet::new();
-  let mut roster = BTreeMap::new();
-  let mut muted = BTreeSet::new();
-  let mut refused = BTreeSet::new();
-  let mut signals = SignalState::default();
-  let mut recordings = RecordingState::default();
+  let mut others = OthersInCall::new(context.own_device, context.conversation);
   let mut video = RemoteVideo::default();
   let mut encoded = EncodedVideoBridge::default();
   let mut audio = AudioControls::default();
@@ -1267,7 +1232,7 @@ async fn run_call(
         },
       },
       maybe_update = call_captions::next_update(&mut maybe_captions) => {
-        if on_caption(&call, &roster, maybe_update, &mut maybe_captions, state) {
+        if on_caption(&call, others.roster.devices(), maybe_update, &mut maybe_captions, state) {
           context.hub.report(state.clone());
         }
       },
@@ -1289,17 +1254,9 @@ async fn run_call(
           if !encoded.is_active() {
             watch_video(&call, &event, context.own_device, &mut video);
           }
-          let has_signal = signals.apply(&roster, &event);
-          let has_recording_news = recordings.apply(&event);
-          if let Some(end) = apply_event(state, &mut reconnecting, &mut roster, &mut muted, &mut refused, event) {
+          if let Some(end) = others.apply(state, event) {
             reason = end;
             break;
-          }
-          if has_signal {
-            signals.report(state, &roster);
-          }
-          if has_recording_news {
-            recordings.report(state, &roster);
           }
           context.hub.report(state.clone());
         },
@@ -1376,7 +1333,7 @@ fn stop_captions(
 /// says why. `true` when the state changed.
 fn on_caption(
   call: &NativeCall,
-  roster: &BTreeMap<DeviceId, UserId>,
+  roster: &HashMap<DeviceId, UserId>,
   maybe_update: Option<CaptionUpdate>,
   maybe_captions: &mut Option<CaptionRun>,
   state: &mut CallStateInfo,
@@ -1845,255 +1802,120 @@ fn upright(width: u16, height: u16) -> VideoResolution {
   }
 }
 
-/// The others' raised hands and latest reactions (#2324).
-#[derive(Default)]
-struct SignalState {
-  raised: BTreeSet<DeviceId>,
-  reactions: Vec<CallReactionInfo>,
-  next_reaction_id: u64,
+/// The others in the call, kept by the roster desktop and web use too: this only translates it into
+/// the phones' [`CallStateInfo`]. What this device does itself (its phase, mute, camera and share)
+/// isn't read from there: the controls and [`apply_own_event`] keep it in the state.
+struct OthersInCall {
+  roster: CallRoster,
+  view: CallView,
 }
 
-impl SignalState {
-  /// Follows an engine event; `true` when what the app shows of hands or reactions may change.
-  fn apply(&mut self, roster: &BTreeMap<DeviceId, UserId>, event: &CallEngineEvent) -> bool {
-    match event {
-      CallEngineEvent::HandRaised { device_id, is_raised } => {
-        if *is_raised {
-          self.raised.insert(*device_id)
-        } else {
-          self.raised.remove(device_id)
-        }
-      },
-      CallEngineEvent::Reaction { device_id, reaction } => {
-        let (Some(user), Some(emoji)) = (roster.get(device_id), reaction.emoji()) else {
-          return false;
-        };
-        self.next_reaction_id += 1;
-        if self.reactions.len() >= MAX_KEPT_REACTIONS {
-          self.reactions.remove(0);
-        }
-        self.reactions.push(CallReactionInfo {
-          id: self.next_reaction_id,
-          user_id: user.to_string(),
-          reaction: reaction.as_str().to_owned(),
-          emoji: emoji.to_owned(),
-        });
-        true
-      },
-      CallEngineEvent::ParticipantLeft(device_id) => self.raised.remove(device_id),
-      // The others tell their raised hands again once they see this device back.
-      CallEngineEvent::Reconnecting => {
-        let had_any = !self.raised.is_empty();
-        self.raised.clear();
-        had_any
-      },
-      _ => false,
-    }
-  }
-
-  fn report(&self, state: &mut CallStateInfo, roster: &BTreeMap<DeviceId, UserId>) {
-    let users: BTreeSet<UserId> = roster.values().copied().collect();
-    state.raised_hand_user_ids = users_with_any_device(&users, roster, &self.raised);
-    state.reactions = self.reactions.clone();
-  }
-}
-
-/// The others' recordings as the engine reports them, for the asks and the "Not recorded" marks
-/// (#2115).
-#[derive(Default)]
-struct RecordingState {
-  recorders: Vec<Recorder>,
-}
-
-impl RecordingState {
-  /// Follows an engine event; `true` when the asks or the marks may change (a recorder, or who is
-  /// in the call).
-  fn apply(&mut self, event: &CallEngineEvent) -> bool {
-    match event {
-      CallEngineEvent::RecordersChanged(recorders) => {
-        self.recorders = recorders.clone();
-        true
-      },
-      CallEngineEvent::Joined { .. }
-      | CallEngineEvent::ParticipantJoined(_)
-      | CallEngineEvent::ParticipantLeft(_) => true,
-      _ => false,
-    }
-  }
-
-  fn report(&self, state: &mut CallStateInfo, roster: &BTreeMap<DeviceId, UserId>) {
-    let user_of = |recorder: &Recorder| {
-      recorder
-        .maybe_user_id
-        .or_else(|| roster.get(&recorder.device_id).copied())
+impl OthersInCall {
+  fn new(own_device: DeviceId, conversation: ConversationId) -> Self {
+    let mut view = CallView::default();
+    // The roster applies events only while a call is active. The phones read nothing the kind, the
+    // background or the start time decide.
+    let request = CallRequest {
+      conversation,
+      kind: CallKind::Group,
     };
-    let mut consents: Vec<RecordingConsentInfo> = Vec::new();
-    for recorder in self
-      .recorders
-      .iter()
-      .filter(|recorder| recorder.asks_consent && recorder.is_verified)
-    {
-      let Some(user) = user_of(recorder) else {
-        continue;
-      };
-      let answer = match recorder.maybe_own_answer {
-        None => RecordingConsentAnswer::Unanswered,
-        Some(ConsentAnswer::Allow) => RecordingConsentAnswer::Allowed,
-        Some(ConsentAnswer::Decline) => RecordingConsentAnswer::Declined,
-      };
-      let user_id = user.to_string();
-      match consents
-        .iter_mut()
-        .find(|known| known.recorder_user_id == user_id)
-      {
-        // Of a person's several recording devices, the one that still needs an answer shows.
-        Some(known) => {
-          known.is_asking |= recorder.is_requesting;
-          if answer == RecordingConsentAnswer::Unanswered {
-            known.answer = answer;
-          }
-        },
-        None => consents.push(RecordingConsentInfo {
-          recorder_user_id: user_id,
-          is_asking: recorder.is_requesting,
-          answer,
-        }),
-      }
+    view.start_active(request, BackgroundEffect::default(), 0);
+    Self {
+      roster: CallRoster::new(own_device),
+      view,
     }
-    state.recording_consents = consents;
-    let left_out: BTreeSet<UserId> = roster
-      .iter()
-      .filter(|(device, _)| {
-        self.recorders.iter().any(|recorder| {
-          recorder.asks_consent
-            && !recorder.is_requesting
-            && recorder.device_id != **device
-            && !recorder.allowed.contains(device)
-        })
+  }
+
+  /// Takes an engine event into the app's state; returns why the call ends if the event ends it.
+  fn apply(&mut self, state: &mut CallStateInfo, event: CallEngineEvent) -> Option<CallEndReason> {
+    let maybe_end = apply_own_event(state, &event);
+    self.roster.apply(&mut self.view, event);
+    self.forget_gone_speakers();
+    if maybe_end.is_none() {
+      self.show(state);
+    }
+    maybe_end
+  }
+
+  /// Someone who left is not speaking any more, also when they come back before the SFU names the
+  /// speakers again.
+  fn forget_gone_speakers(&mut self) {
+    let devices = self.roster.devices();
+    if let Some(active) = &mut self.view.maybe_active {
+      active
+        .active_speakers
+        .retain(|speaker| devices.values().any(|user| user == speaker));
+    }
+  }
+
+  /// Shows the others in the app's state as the roster has them now. People's lists come from the
+  /// roster, not from [`Self::view`], which only follows some of the events that change them.
+  fn show(&self, state: &mut CallStateInfo) {
+    let devices = self.roster.devices();
+    let participants = self.roster.participants();
+    state.participant_count = count(devices.len());
+    state.participant_user_ids = user_ids(participants.iter().map(|person| person.user));
+    let by_device: BTreeMap<DeviceId, UserId> =
+      devices.iter().map(|(device, user)| (*device, *user)).collect();
+    state.peers = by_device
+      .into_iter()
+      .map(|(device, user)| CallPeer {
+        device_id: device.to_string(),
+        user_id: user.to_string(),
       })
-      .map(|(_, user)| *user)
       .collect();
-    state.left_out_of_recording_user_ids = left_out.iter().map(ToString::to_string).collect();
+    let people_who = |is: fn(&Participant) -> bool| {
+      user_ids(
+        participants
+          .iter()
+          .filter(|person| is(person))
+          .map(|person| person.user),
+      )
+    };
+    state.muted_user_ids = people_who(|person| person.is_muted);
+    state.raised_hand_user_ids = people_who(|person| person.has_hand_raised);
+    state.left_out_of_recording_user_ids = people_who(|person| person.is_left_out_of_recording);
+    state.reconnecting_count = count(self.roster.reconnecting_device_count());
+    state.reconnecting_user_ids = user_ids(self.roster.reconnecting_users());
+    state.unverified_user_ids = user_ids(self.roster.refused_users());
+    state.recording_user_ids = recording_user_ids(self.roster.recording_devices(), devices);
+    state.recording_consents = recording_consents(self.roster.recording_devices(), devices);
+    state.paused_video_stream_ids = self
+      .view
+      .video_tracks
+      .values()
+      .filter(|track| track.is_paused_by_publisher)
+      .map(|track| track.stream_id.0.to_string())
+      .collect();
+    // Always there: `new` starts it and nothing ends it.
+    let Some(active) = &self.view.maybe_active else {
+      return;
+    };
+    state.speaking_user_ids = user_ids(active.active_speakers.iter().copied());
+    state.reactions = active.reactions.iter().filter_map(reaction_info).collect();
+    state.is_secured = active.is_secured;
+    state.maybe_privacy_code = active.maybe_privacy_code.clone();
+    state.maybe_encryption_retry_after_secs = active
+      .maybe_encryption_failure
+      .as_ref()
+      .map(|failure| failure.retry_after_secs);
+    state.is_on_limited_network = active.is_on_limited_network;
+    state.is_video_held_for_voice = active.is_video_held_for_voice;
+    state.is_video_yielded_for_voice = active.is_video_yielded_for_voice;
+    state.is_microphone_failed = active.failed_audio_devices.contains(&CallAudioDevice::Microphone);
+    state.is_speakers_failed = active.failed_audio_devices.contains(&CallAudioDevice::Speakers);
   }
 }
 
-/// Marks the microphone or the speakers as failed or working again (#2692).
-fn set_audio_device_failed(state: &mut CallStateInfo, direction: AudioDirection, is_failed: bool) {
-  match direction {
-    AudioDirection::Microphone => state.is_microphone_failed = is_failed,
-    AudioDirection::Speakers => state.is_speakers_failed = is_failed,
-  }
-}
-
-/// Updates the call's state; returns why the call ends if the event ends it. `reconnecting`:
-/// other devices that are rejoining; `roster`: other devices in the call and their users;
-/// `refused`: devices whose call key binding did not verify (kept out of the media group).
-fn apply_event(
-  state: &mut CallStateInfo,
-  reconnecting: &mut BTreeSet<DeviceId>,
-  roster: &mut BTreeMap<DeviceId, UserId>,
-  muted: &mut BTreeSet<DeviceId>,
-  refused: &mut BTreeSet<DeviceId>,
-  event: CallEngineEvent,
-) -> Option<CallEndReason> {
+/// What an event says about this device itself. The own camera and share stay with the controls that
+/// run them: a share restarts when the phone turns, and the SFU's word that the old track ended
+/// comes after the new one started, so the roster would show a running share as over.
+fn apply_own_event(state: &mut CallStateInfo, event: &CallEngineEvent) -> Option<CallEndReason> {
   match event {
-    CallEngineEvent::Joined { participants, .. } => {
-      state.phase = CallPhase::Connected;
-      roster.clear();
-      roster.extend(participants.iter().map(|entry| (entry.device_id, entry.user_id)));
-    },
-    CallEngineEvent::ParticipantJoined(participant) => {
-      roster.insert(participant.device_id, participant.user_id);
-    },
-    CallEngineEvent::ParticipantMuted { device_id, is_muted } => {
-      if is_muted {
-        muted.insert(device_id);
-      } else {
-        muted.remove(&device_id);
-      }
-    },
-    CallEngineEvent::ParticipantLeft(device_id) => {
-      muted.remove(&device_id);
-      roster.remove(&device_id);
-      reconnecting.remove(&device_id);
-      refused.remove(&device_id);
-    },
-    CallEngineEvent::MemberRefused(device_id) => {
-      refused.insert(device_id);
-    },
-    // The engine says it again whenever a recorder starts, stops or leaves.
-    CallEngineEvent::RecordersChanged(recorders) => {
-      // One that only asks for consent records nothing yet (#2115): `recording_consents` has it.
-      let users: BTreeSet<UserId> = recorders
-        .iter()
-        .filter(|recorder| !recorder.is_requesting)
-        .filter_map(|recorder| {
-          recorder
-            .maybe_user_id
-            .or_else(|| roster.get(&recorder.device_id).copied())
-        })
-        .collect();
-      state.recording_user_ids = users.iter().map(ToString::to_string).collect();
-    },
-    CallEngineEvent::Reconnecting => {
-      state.phase = CallPhase::Reconnecting;
-      // Who else is away, and who is muted, comes again with the SFU's answer to the rejoin.
-      reconnecting.clear();
-      muted.clear();
-      // As do the pauses (#1891).
-      state.is_video_yielded_for_voice = false;
-      state.paused_video_stream_ids.clear();
-    },
-    CallEngineEvent::Reconnected => state.phase = CallPhase::Connected,
-    CallEngineEvent::TransportChanged(transport) => {
-      state.is_on_limited_network = transport == CallTransport::Fallback;
-    },
-    CallEngineEvent::AudioDeviceFailed(direction) => set_audio_device_failed(state, direction, true),
-    CallEngineEvent::AudioDeviceRestored(direction) => set_audio_device_failed(state, direction, false),
-    CallEngineEvent::AudioDevicesSwitched => {
-      state.is_microphone_failed = false;
-      state.is_speakers_failed = false;
-    },
-    CallEngineEvent::VideoHeldForVoice(is_held) => state.is_video_held_for_voice = is_held,
-    CallEngineEvent::VideoYieldedForVoice(is_yielded) => state.is_video_yielded_for_voice = is_yielded,
-    CallEngineEvent::VideoUnpublished(stream_id) => {
-      let id = stream_id.0.to_string();
-      state.paused_video_stream_ids.retain(|paused| *paused != id);
-    },
-    CallEngineEvent::RemoteVideoPaused { stream_id, is_paused } => {
-      let id = stream_id.0.to_string();
-      state.paused_video_stream_ids.retain(|paused| *paused != id);
-      if is_paused {
-        state.paused_video_stream_ids.push(id);
-      }
-    },
-    CallEngineEvent::ParticipantReconnecting(device_id) => {
-      reconnecting.insert(device_id);
-    },
-    CallEngineEvent::ParticipantReconnected(device_id) => {
-      reconnecting.remove(&device_id);
-    },
-    CallEngineEvent::Secured { privacy_code, .. } => {
-      state.is_secured = true;
-      state.maybe_privacy_code = Some(privacy_code);
-      state.maybe_encryption_retry_after_secs = None;
-    },
-    CallEngineEvent::EncryptionFailed { retry_after } => {
-      state.is_secured = false;
-      state.maybe_encryption_retry_after_secs =
-        Some(u32::try_from(retry_after.as_secs()).unwrap_or(u32::MAX));
-    },
-    CallEngineEvent::ActiveSpeakers(devices) => {
-      let mut speaking: Vec<String> = Vec::new();
-      for user in devices.iter().filter_map(|device| roster.get(device)) {
-        let user = user.to_string();
-        if !speaking.contains(&user) {
-          speaking.push(user);
-        }
-      }
-      state.speaking_user_ids = speaking;
-    },
-    CallEngineEvent::MuteChanged(is_muted) => state.is_muted = is_muted,
+    CallEngineEvent::Joined { .. } | CallEngineEvent::Reconnected => state.phase = CallPhase::Connected,
+    CallEngineEvent::Reconnecting => state.phase = CallPhase::Reconnecting,
+    CallEngineEvent::MuteChanged(is_muted) => state.is_muted = *is_muted,
+    CallEngineEvent::DeafenChanged(is_deafened) => state.is_deafened = *is_deafened,
     CallEngineEvent::OwnVideoEnded {
       kind: VideoTrackKind::Screen,
       end,
@@ -2104,85 +1926,98 @@ fn apply_event(
         state.maybe_screen_share_taken_over_by = Some(by_user_id.to_string());
       }
     },
-    CallEngineEvent::DeafenChanged(is_deafened) => state.is_deafened = is_deafened,
     CallEngineEvent::RemovedByHost { .. } => return Some(CallEndReason::RemovedByHost),
     CallEngineEvent::EndedByHost { .. } => return Some(CallEndReason::EndedByHost),
     // Joined from somewhere else as this device: this side just leaves.
     CallEngineEvent::ConnectionReplaced => return Some(CallEndReason::Left),
-    CallEngineEvent::Error(error) => {
-      warn!(
-        error_code = ?error.error_code,
-        message = %error.message,
-        "the SFU rejected a call request"
-      );
-      // The engine is over after a refused join: say why instead of "interrupted".
-      if error.error_code == ErrorCode::CallDeviceLimit {
-        return Some(CallEndReason::DeviceLimit);
-      }
+    // The engine is over after a refused join: say why instead of "interrupted".
+    CallEngineEvent::Error(error) if error.error_code == ErrorCode::CallDeviceLimit => {
+      return Some(CallEndReason::DeviceLimit);
     },
     _ => {},
   }
-  state.reconnecting_count = count(reconnecting.len());
-  state.participant_count = count(roster.len());
-  let users: BTreeSet<UserId> = roster.values().copied().collect();
-  state.participant_user_ids = users.iter().map(ToString::to_string).collect();
-  state.peers = roster
-    .iter()
-    .map(|(device, user)| CallPeer {
-      device_id: device.to_string(),
-      user_id: user.to_string(),
-    })
-    .collect();
-  // Someone who left is not speaking any more.
-  state
-    .speaking_user_ids
-    .retain(|speaking| users.iter().any(|user| user.to_string() == *speaking));
-  state.reconnecting_user_ids = users_whose_devices_all(&users, roster, reconnecting);
-  state.muted_user_ids = users_whose_devices_all(&users, roster, muted);
-  state.unverified_user_ids = users_with_any_device(&users, roster, refused);
   None
 }
 
-/// The users with at least one device in `devices`, each once.
-fn users_with_any_device(
-  users: &BTreeSet<UserId>,
-  roster: &BTreeMap<DeviceId, UserId>,
-  devices: &BTreeSet<DeviceId>,
-) -> Vec<String> {
-  users
+/// Who records, each person once. Read by device, not from [`Participant::is_recording`]: one that
+/// only asks for consent records nothing yet (#2115, `recording_consents` has it), and one that left
+/// but may still hear the call has no participant.
+fn recording_user_ids(recorders: &[Recorder], devices: &HashMap<DeviceId, UserId>) -> Vec<String> {
+  let users: BTreeSet<UserId> = recorders
     .iter()
-    .filter(|user| {
-      roster
-        .iter()
-        .any(|(device, owner)| owner == *user && devices.contains(device))
-    })
-    .map(ToString::to_string)
-    .collect()
+    .filter(|recorder| !recorder.is_requesting)
+    .filter_map(|recorder| recorder_user(recorder, devices))
+    .collect();
+  user_ids(users)
 }
 
-/// The users all of whose devices in the call are in `devices`, each once.
-fn users_whose_devices_all(
-  users: &BTreeSet<UserId>,
-  roster: &BTreeMap<DeviceId, UserId>,
-  devices: &BTreeSet<DeviceId>,
-) -> Vec<String> {
-  users
+/// The verified recordings that ask this device for consent (#2115), one per person: nobody is asked
+/// on the server's word.
+fn recording_consents(
+  recorders: &[Recorder],
+  devices: &HashMap<DeviceId, UserId>,
+) -> Vec<RecordingConsentInfo> {
+  let mut consents: Vec<RecordingConsentInfo> = Vec::new();
+  for recorder in recorders
     .iter()
-    .filter(|user| {
-      roster
-        .iter()
-        .filter(|(_, owner)| owner == user)
-        .all(|(device, _)| devices.contains(device))
-    })
-    .map(ToString::to_string)
-    .collect()
+    .filter(|recorder| recorder.asks_consent && recorder.is_verified)
+  {
+    let Some(user) = recorder_user(recorder, devices) else {
+      continue;
+    };
+    let answer = match recorder.maybe_own_answer {
+      None => RecordingConsentAnswer::Unanswered,
+      Some(ConsentAnswer::Allow) => RecordingConsentAnswer::Allowed,
+      Some(ConsentAnswer::Decline) => RecordingConsentAnswer::Declined,
+    };
+    let user_id = user.to_string();
+    match consents
+      .iter_mut()
+      .find(|known| known.recorder_user_id == user_id)
+    {
+      // Of a person's several recording devices, the one that still needs an answer shows.
+      Some(known) => {
+        known.is_asking |= recorder.is_requesting;
+        if answer == RecordingConsentAnswer::Unanswered {
+          known.answer = answer;
+        }
+      },
+      None => consents.push(RecordingConsentInfo {
+        recorder_user_id: user_id,
+        is_asking: recorder.is_requesting,
+        answer,
+      }),
+    }
+  }
+  consents
 }
 
-fn ended(conversation: ConversationId, reason: CallEndReason) -> CallStateInfo {
+fn recorder_user(recorder: &Recorder, devices: &HashMap<DeviceId, UserId>) -> Option<UserId> {
+  recorder
+    .maybe_user_id
+    .or_else(|| devices.get(&recorder.device_id).copied())
+}
+
+/// `None` for a reaction this app has no emoji for (from a newer one).
+fn reaction_info(shown: &ShownReaction) -> Option<CallReactionInfo> {
+  Some(CallReactionInfo {
+    id: shown.id,
+    user_id: shown.user.to_string(),
+    reaction: shown.reaction.as_str().to_owned(),
+    emoji: shown.reaction.emoji()?.to_owned(),
+  })
+}
+
+fn user_ids(users: impl IntoIterator<Item = UserId>) -> Vec<String> {
+  users.into_iter().map(|user| user.to_string()).collect()
+}
+
+/// A call being joined, before the engine says anything.
+fn connecting(conversation: ConversationId, is_muted: bool) -> CallStateInfo {
   CallStateInfo {
     conversation_id: conversation.to_string(),
-    phase: CallPhase::Ended,
-    is_muted: false,
+    phase: CallPhase::Connecting,
+    is_muted,
     is_deafened: false,
     is_camera_on: false,
     is_sharing_screen: false,
@@ -2213,8 +2048,16 @@ fn ended(conversation: ConversationId, reason: CallEndReason) -> CallStateInfo {
     captions: Vec::new(),
     maybe_captions_stop: None,
     maybe_privacy_code: None,
-    maybe_end_reason: Some(reason),
+    maybe_end_reason: None,
     maybe_encryption_retry_after_secs: None,
+  }
+}
+
+fn ended(conversation: ConversationId, reason: CallEndReason) -> CallStateInfo {
+  CallStateInfo {
+    phase: CallPhase::Ended,
+    maybe_end_reason: Some(reason),
+    ..connecting(conversation, false)
   }
 }
 
@@ -2569,6 +2412,9 @@ impl LinkMeasures {
 mod tests {
   use std::time::Duration;
 
+  use teamcraft_client_api::calls::MAX_KEPT_REACTIONS;
+  use teamcraft_media::audio_io::AudioDirection;
+  use teamcraft_media::call_resilience::CallTransport;
   use teamcraft_proto::{CallId, Id, Snowflake, VideoPublicationId, VideoTrack};
 
   use super::*;
@@ -2777,32 +2623,12 @@ mod tests {
   #[test]
   fn engine_events_update_the_state() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let mut reconnecting = BTreeSet::new();
-    let mut roster = BTreeMap::new();
-    let mut muted = BTreeSet::new();
-    let mut refused = BTreeSet::new();
+    let mut others = others();
     state.phase = CallPhase::Connecting;
-    assert_eq!(
-      apply_event(
-        &mut state,
-        &mut reconnecting,
-        &mut roster,
-        &mut muted,
-        &mut refused,
-        CallEngineEvent::MuteChanged(true)
-      ),
-      None
-    );
+    assert_eq!(others.apply(&mut state, CallEngineEvent::MuteChanged(true)), None);
     assert!(state.is_muted);
     assert_eq!(
-      apply_event(
-        &mut state,
-        &mut reconnecting,
-        &mut roster,
-        &mut muted,
-        &mut refused,
-        CallEngineEvent::EndedByHost { by_user_id: user(1) }
-      ),
+      others.apply(&mut state, CallEngineEvent::EndedByHost { by_user_id: user(1) }),
       Some(CallEndReason::EndedByHost)
     );
   }
@@ -2847,28 +2673,16 @@ mod tests {
   }
 
   fn apply_to(state: &mut CallStateInfo, event: CallEngineEvent) {
-    apply_event(
-      state,
-      &mut BTreeSet::new(),
-      &mut BTreeMap::new(),
-      &mut BTreeSet::new(),
-      &mut BTreeSet::new(),
-      event,
-    );
+    others().apply(state, event);
   }
 
   #[test]
   fn the_sfus_device_limit_refusal_ends_the_call_with_its_reason() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let (mut reconnecting, mut roster, mut muted, mut refused) =
-      (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
+    let mut others = others();
     let mut apply = |code| {
-      apply_event(
+      others.apply(
         &mut state,
-        &mut reconnecting,
-        &mut roster,
-        &mut muted,
-        &mut refused,
         CallEngineEvent::Error(teamcraft_proto::ErrorBody::new(code, "refused")),
       )
     };
@@ -2882,41 +2696,24 @@ mod tests {
   #[test]
   fn the_state_names_who_speaks_and_who_is_rejoining() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let (mut reconnecting, mut roster, mut muted, mut refused) =
-      (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
-    let participant = |user_raw: i64, device_raw: i64| teamcraft_proto::CallParticipant {
-      user_id: user(user_raw),
-      device_id: device(device_raw),
-      audio_stream_id: MediaStreamId(1),
-    };
+    let mut others = others();
     for event in [
-      CallEngineEvent::ParticipantJoined(participant(2, 20)),
-      CallEngineEvent::ParticipantJoined(participant(2, 21)),
-      CallEngineEvent::ParticipantJoined(participant(3, 30)),
+      joined(2, 20),
+      joined(2, 21),
+      joined(3, 30),
       CallEngineEvent::ActiveSpeakers(vec![device(21), device(30), device(20)]),
       CallEngineEvent::ParticipantReconnecting(device(30)),
     ] {
-      apply_event(
-        &mut state,
-        &mut reconnecting,
-        &mut roster,
-        &mut muted,
-        &mut refused,
-        event,
-      );
+      others.apply(&mut state, event);
     }
     // Loudest first, a person once however many devices they have in the call.
     assert_eq!(state.speaking_user_ids, vec!["2".to_string(), "3".to_string()]);
     assert_eq!(state.reconnecting_user_ids, vec!["3".to_string()]);
     assert_eq!(state.peers.len(), 3);
-    apply_event(
-      &mut state,
-      &mut reconnecting,
-      &mut roster,
-      &mut muted,
-      &mut refused,
-      CallEngineEvent::ParticipantLeft(device(30)),
-    );
+    others.apply(&mut state, CallEngineEvent::ParticipantLeft(device(30)));
+    assert_eq!(state.speaking_user_ids, vec!["2".to_string()]);
+    // Back in the call: not speaking until the SFU says so.
+    others.apply(&mut state, joined(3, 30));
     assert_eq!(state.speaking_user_ids, vec!["2".to_string()]);
   }
 
@@ -2925,12 +2722,10 @@ mod tests {
   #[test]
   fn consent_asks_and_left_out_marks_follow_the_recorders() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let roster = BTreeMap::from([
-      (device(20), user(2)),
-      (device(30), user(3)),
-      (device(40), user(4)),
-    ]);
-    let mut recordings = RecordingState::default();
+    let mut others = others();
+    for (user_raw, device_raw) in [(2, 20), (3, 30), (4, 40)] {
+      others.apply(&mut state, joined(user_raw, device_raw));
+    }
     let recorder = |is_requesting: bool, maybe_own_answer: Option<ConsentAnswer>| Recorder {
       device_id: device(20),
       maybe_user_id: Some(user(2)),
@@ -2942,8 +2737,8 @@ mod tests {
       maybe_own_answer,
       allowed: vec![device(30)],
     };
-    assert!(recordings.apply(&CallEngineEvent::RecordersChanged(vec![recorder(true, None)])));
-    recordings.report(&mut state, &roster);
+    let asks = CallEngineEvent::RecordersChanged(vec![recorder(true, None)]);
+    others.apply(&mut state, asks);
     assert_eq!(
       state.recording_consents,
       vec![RecordingConsentInfo {
@@ -2957,11 +2752,8 @@ mod tests {
       "nothing recorded yet"
     );
 
-    recordings.apply(&CallEngineEvent::RecordersChanged(vec![recorder(
-      false,
-      Some(ConsentAnswer::Decline),
-    )]));
-    recordings.report(&mut state, &roster);
+    let runs = CallEngineEvent::RecordersChanged(vec![recorder(false, Some(ConsentAnswer::Decline))]);
+    others.apply(&mut state, runs);
     assert_eq!(
       state.recording_consents[0].answer,
       RecordingConsentAnswer::Declined
@@ -2973,8 +2765,8 @@ mod tests {
       is_verified: false,
       ..recorder(true, None)
     };
-    recordings.apply(&CallEngineEvent::RecordersChanged(vec![unverified]));
-    recordings.report(&mut state, &roster);
+    let asks = CallEngineEvent::RecordersChanged(vec![unverified]);
+    others.apply(&mut state, asks);
     assert!(
       state.recording_consents.is_empty(),
       "nobody is asked on the server's word"
@@ -2984,49 +2776,38 @@ mod tests {
   #[test]
   fn raised_hands_and_reactions_follow_the_signals() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let mut roster = BTreeMap::from([(device(20), user(2)), (device(30), user(3))]);
-    let mut signals = SignalState::default();
+    let mut others = others();
+    let mut apply = |state: &mut CallStateInfo, event| {
+      others.apply(state, event);
+    };
+    apply(&mut state, joined(2, 20));
+    apply(&mut state, joined(3, 30));
     let raise = CallEngineEvent::HandRaised {
       device_id: device(20),
       is_raised: true,
     };
-    assert!(signals.apply(&roster, &raise));
-    assert!(signals.apply(
-      &roster,
-      &CallEngineEvent::Reaction {
-        device_id: device(30),
-        reaction: CallReaction::Applause,
-      },
-    ));
-    assert!(!signals.apply(
-      &roster,
-      &CallEngineEvent::Reaction {
-        device_id: device(99),
-        reaction: CallReaction::Heart,
-      },
-    ));
-    signals.report(&mut state, &roster);
+    let react = |device_raw, reaction| CallEngineEvent::Reaction {
+      device_id: device(device_raw),
+      reaction,
+    };
+    apply(&mut state, raise.clone());
+    apply(&mut state, react(30, CallReaction::Applause));
+    apply(&mut state, react(99, CallReaction::Heart));
     assert_eq!(state.raised_hand_user_ids, vec!["2".to_string()]);
     assert_eq!(state.reactions.len(), 1);
     assert_eq!(state.reactions[0].user_id, "3");
     assert_eq!(state.reactions[0].reaction, "applause");
     // Leaving lowers it; so does this device's own reconnect, until the others say it again.
-    assert!(signals.apply(&roster, &CallEngineEvent::ParticipantLeft(device(20))));
-    roster.remove(&device(20));
-    signals.report(&mut state, &roster);
+    apply(&mut state, CallEngineEvent::ParticipantLeft(device(20)));
     assert!(state.raised_hand_user_ids.is_empty());
-    signals.apply(&roster, &raise);
-    assert!(signals.apply(&roster, &CallEngineEvent::Reconnecting));
+    apply(&mut state, joined(2, 20));
+    apply(&mut state, raise);
+    assert_eq!(state.raised_hand_user_ids, vec!["2".to_string()]);
+    apply(&mut state, CallEngineEvent::Reconnecting);
+    assert!(state.raised_hand_user_ids.is_empty());
     for _ in 0..MAX_KEPT_REACTIONS + 2 {
-      signals.apply(
-        &roster,
-        &CallEngineEvent::Reaction {
-          device_id: device(30),
-          reaction: CallReaction::Heart,
-        },
-      );
+      apply(&mut state, react(30, CallReaction::Heart));
     }
-    signals.report(&mut state, &roster);
     assert_eq!(state.reactions.len(), MAX_KEPT_REACTIONS);
     assert_eq!(
       state.reactions.last().map(|shown| shown.id),
@@ -3044,26 +2825,13 @@ mod tests {
   #[test]
   fn a_refused_device_marks_its_user_until_it_leaves() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let (mut reconnecting, mut roster, mut muted, mut refused) =
-      (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
-    let participant = |user_raw: i64, device_raw: i64| teamcraft_proto::CallParticipant {
-      user_id: user(user_raw),
-      device_id: device(device_raw),
-      audio_stream_id: MediaStreamId(1),
-    };
+    let mut others = others();
     let mut apply = |state: &mut CallStateInfo, event| {
-      apply_event(
-        state,
-        &mut reconnecting,
-        &mut roster,
-        &mut muted,
-        &mut refused,
-        event,
-      );
+      others.apply(state, event);
     };
-    apply(&mut state, CallEngineEvent::ParticipantJoined(participant(2, 20)));
-    apply(&mut state, CallEngineEvent::ParticipantJoined(participant(2, 21)));
-    apply(&mut state, CallEngineEvent::ParticipantJoined(participant(3, 30)));
+    apply(&mut state, joined(2, 20));
+    apply(&mut state, joined(2, 21));
+    apply(&mut state, joined(3, 30));
     assert!(state.unverified_user_ids.is_empty());
     apply(&mut state, CallEngineEvent::MemberRefused(device(21)));
     // A person once, however many devices; others are not marked.
@@ -3077,26 +2845,13 @@ mod tests {
   #[test]
   fn a_person_counts_as_muted_when_all_their_devices_are() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let (mut reconnecting, mut roster, mut muted, mut refused) =
-      (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
-    let participant = |user_raw: i64, device_raw: i64| teamcraft_proto::CallParticipant {
-      user_id: user(user_raw),
-      device_id: device(device_raw),
-      audio_stream_id: MediaStreamId(1),
-    };
+    let mut others = others();
     let mut apply = |state: &mut CallStateInfo, event| {
-      apply_event(
-        state,
-        &mut reconnecting,
-        &mut roster,
-        &mut muted,
-        &mut refused,
-        event,
-      );
+      others.apply(state, event);
     };
-    apply(&mut state, CallEngineEvent::ParticipantJoined(participant(2, 20)));
-    apply(&mut state, CallEngineEvent::ParticipantJoined(participant(2, 21)));
-    apply(&mut state, CallEngineEvent::ParticipantJoined(participant(3, 30)));
+    apply(&mut state, joined(2, 20));
+    apply(&mut state, joined(2, 21));
+    apply(&mut state, joined(3, 30));
     for device_raw in [20, 30] {
       apply(
         &mut state,
@@ -3123,28 +2878,15 @@ mod tests {
   #[test]
   fn the_state_names_the_people_in_the_call_once_each() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let (mut reconnecting, mut roster, mut muted, mut refused) =
-      (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeSet::new());
-    let participant = |user_raw: i64, device_raw: i64| teamcraft_proto::CallParticipant {
-      user_id: user(user_raw),
-      device_id: device(device_raw),
-      audio_stream_id: MediaStreamId(1),
-    };
+    let mut others = others();
     let events = [
-      CallEngineEvent::ParticipantJoined(participant(2, 20)),
-      CallEngineEvent::ParticipantJoined(participant(2, 21)),
-      CallEngineEvent::ParticipantJoined(participant(3, 30)),
+      joined(2, 20),
+      joined(2, 21),
+      joined(3, 30),
       CallEngineEvent::ParticipantLeft(device(30)),
     ];
     for event in events {
-      apply_event(
-        &mut state,
-        &mut reconnecting,
-        &mut roster,
-        &mut muted,
-        &mut refused,
-        event,
-      );
+      others.apply(&mut state, event);
     }
     assert_eq!(state.participant_count, 2);
     assert_eq!(state.participant_user_ids, vec!["2".to_owned()]);
@@ -3163,50 +2905,20 @@ mod tests {
   #[test]
   fn reconnecting_is_a_phase_not_an_end() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let mut reconnecting = BTreeSet::new();
-    let mut roster = BTreeMap::new();
-    let mut muted = BTreeSet::new();
-    let mut refused = BTreeSet::new();
+    let mut others = others();
     state.phase = CallPhase::Connected;
     for event in [
       CallEngineEvent::ParticipantReconnecting(device(2)),
       CallEngineEvent::ParticipantReconnecting(device(3)),
       CallEngineEvent::ParticipantReconnected(device(2)),
     ] {
-      assert_eq!(
-        apply_event(
-          &mut state,
-          &mut reconnecting,
-          &mut roster,
-          &mut muted,
-          &mut refused,
-          event
-        ),
-        None
-      );
+      assert_eq!(others.apply(&mut state, event), None);
     }
     assert_eq!(state.reconnecting_count, 1);
-    assert_eq!(
-      apply_event(
-        &mut state,
-        &mut reconnecting,
-        &mut roster,
-        &mut muted,
-        &mut refused,
-        CallEngineEvent::Reconnecting
-      ),
-      None
-    );
+    assert_eq!(others.apply(&mut state, CallEngineEvent::Reconnecting), None);
     assert_eq!(state.phase, CallPhase::Reconnecting);
     assert_eq!(state.reconnecting_count, 0);
-    apply_event(
-      &mut state,
-      &mut reconnecting,
-      &mut roster,
-      &mut muted,
-      &mut refused,
-      CallEngineEvent::Reconnected,
-    );
+    others.apply(&mut state, CallEngineEvent::Reconnected);
     assert_eq!(state.phase, CallPhase::Connected);
   }
 
@@ -3215,10 +2927,7 @@ mod tests {
   #[test]
   fn the_fallback_transport_marks_a_limited_network_until_quic_is_back() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let mut reconnecting = BTreeSet::new();
-    let mut roster = BTreeMap::new();
-    let mut muted = BTreeSet::new();
-    let mut refused = BTreeSet::new();
+    let mut others = others();
     state.phase = CallPhase::Connected;
     assert!(!state.is_on_limited_network);
     for (transport, is_limited) in [
@@ -3227,14 +2936,7 @@ mod tests {
       (CallTransport::Fallback, true),
     ] {
       assert_eq!(
-        apply_event(
-          &mut state,
-          &mut reconnecting,
-          &mut roster,
-          &mut muted,
-          &mut refused,
-          CallEngineEvent::TransportChanged(transport)
-        ),
+        others.apply(&mut state, CallEngineEvent::TransportChanged(transport)),
         None
       );
       assert_eq!(state.is_on_limited_network, is_limited);
@@ -3247,44 +2949,27 @@ mod tests {
   #[test]
   fn the_held_own_video_shows_until_the_hold_ends() {
     let mut state = ended(conversation(5), CallEndReason::Left);
-    let mut reconnecting = BTreeSet::new();
-    let mut roster = BTreeMap::new();
-    let mut muted = BTreeSet::new();
-    let mut refused = BTreeSet::new();
+    let mut others = others();
     state.phase = CallPhase::Connected;
     assert!(!state.is_video_held_for_voice);
     for is_held in [true, false] {
       assert_eq!(
-        apply_event(
-          &mut state,
-          &mut reconnecting,
-          &mut roster,
-          &mut muted,
-          &mut refused,
-          CallEngineEvent::VideoHeldForVoice(is_held)
-        ),
+        others.apply(&mut state, CallEngineEvent::VideoHeldForVoice(is_held)),
         None
       );
       assert_eq!(state.is_video_held_for_voice, is_held);
       assert_eq!(state.phase, CallPhase::Connected);
     }
     // #1891: why the others' pictures stopped.
-    let mut apply = |state: &mut CallStateInfo, event| {
-      apply_event(
-        state,
-        &mut reconnecting,
-        &mut roster,
-        &mut muted,
-        &mut refused,
-        event,
-      )
-    };
+    let mut apply = |state: &mut CallStateInfo, event| others.apply(state, event);
     apply(&mut state, CallEngineEvent::VideoYieldedForVoice(true));
     assert!(state.is_video_yielded_for_voice);
     let paused = |is_paused| CallEngineEvent::RemoteVideoPaused {
       stream_id: MediaStreamId(7),
       is_paused,
     };
+    apply(&mut state, joined(2, 20));
+    apply(&mut state, published(7, 20));
     apply(&mut state, paused(true));
     apply(&mut state, paused(true));
     assert_eq!(state.paused_video_stream_ids, ["7"]);
@@ -3296,20 +2981,8 @@ mod tests {
   fn a_failing_audio_device_shows_until_it_works_again_or_the_devices_change() {
     let mut state = ended(conversation(5), CallEndReason::Left);
     state.phase = CallPhase::Connected;
-    let mut reconnecting = BTreeSet::new();
-    let mut roster = BTreeMap::new();
-    let mut muted = BTreeSet::new();
-    let mut refused = BTreeSet::new();
-    let mut apply = |state: &mut CallStateInfo, event| {
-      apply_event(
-        state,
-        &mut reconnecting,
-        &mut roster,
-        &mut muted,
-        &mut refused,
-        event,
-      )
-    };
+    let mut others = others();
+    let mut apply = |state: &mut CallStateInfo, event| others.apply(state, event);
     apply(
       &mut state,
       CallEngineEvent::AudioDeviceFailed(AudioDirection::Microphone),
@@ -3576,6 +3249,29 @@ mod tests {
     fn on_camera_bitrate(&self, bitrate_bps: u32) {
       self.camera_rates.lock().unwrap().push(bitrate_bps);
     }
+  }
+
+  fn others() -> OthersInCall {
+    OthersInCall::new(device(1), conversation(5))
+  }
+
+  fn joined(user_raw: i64, device_raw: i64) -> CallEngineEvent {
+    CallEngineEvent::ParticipantJoined(teamcraft_proto::CallParticipant {
+      user_id: user(user_raw),
+      device_id: device(device_raw),
+      audio_stream_id: MediaStreamId(1),
+    })
+  }
+
+  fn published(stream: u32, device_raw: i64) -> CallEngineEvent {
+    CallEngineEvent::VideoPublished(VideoTrack {
+      stream_id: MediaStreamId(stream),
+      device_id: device(device_raw),
+      kind: VideoTrackKind::Camera,
+      codec: VideoCodec::H264,
+      layers: Vec::new(),
+      maybe_publication_id: None,
+    })
   }
 
   fn device(raw: i64) -> DeviceId {
