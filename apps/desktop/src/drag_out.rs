@@ -245,13 +245,16 @@ pub fn end_session(app: &AppHandle) {
 fn start_drag(window: &WebviewWindow, id: u32, file: PathBuf) -> Result<bool, String> {
   #[cfg(target_os = "linux")]
   let source = window.gtk_window().map_err(|error| error.to_string())?;
-  // A drag begun without the button held would stick to the pointer until the next click.
   #[cfg(target_os = "linux")]
-  if !is_button_held(&source) {
+  let is_held = is_button_held(&source);
+  #[cfg(not(target_os = "linux"))]
+  let (source, is_held) = (window, teamcraft_desktop_native::is_primary_button_held());
+  // The page asked while the button was held, but it may be up by now. A drag begun then would drop the
+  // file at once into the window under the pointer (Windows) or stick to the pointer until the next
+  // click (Linux).
+  if !is_held {
     return Ok(false);
   }
-  #[cfg(not(target_os = "linux"))]
-  let source = window;
   let app = window.app_handle().clone();
   drag::start_drag(
     &source,
