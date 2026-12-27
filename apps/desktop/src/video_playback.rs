@@ -19,6 +19,7 @@ use teamcraft_client_api::video_playback::VideoPlayback;
 use teamcraft_proto::{ConversationId, MessageId};
 
 use crate::core::commands::{CoreHost, save_name};
+use crate::private_files::{create_private_dir, create_private_file};
 
 /// The folder of videos handed to the system's player, inside the runtime or cache folder.
 const OPENED_FOLDER: &str = "teamcraft-opened-videos";
@@ -60,7 +61,8 @@ pub async fn open_video_externally(
   let folder = opened_folder(&app)?;
   clear_folder(&folder);
   let path = folder.join(opened_name(&file_name, extension));
-  write_private(&path, plaintext.expose_secret()).map_err(|error| {
+  let written = create_private_file(&path).and_then(|mut file| file.write_all(plaintext.expose_secret()));
+  written.map_err(|error| {
     tracing::warn!(%error, conversation_id = %conversation, "the video could not be written for the system's player");
     "the video could not be prepared for the system's player".to_owned()
   })?;
@@ -142,32 +144,6 @@ fn opened_name(file_name: &str, extension: &str) -> String {
     .filter(|stem| !stem.is_empty())
     .unwrap_or("video");
   format!("{stem}.{extension}")
-}
-
-#[cfg(unix)]
-pub(crate) fn create_private_dir(folder: &Path) -> std::io::Result<()> {
-  use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-  fs::DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
-  fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn create_private_dir(folder: &Path) -> std::io::Result<()> {
-  fs::create_dir_all(folder)
-}
-
-/// Writes `bytes` readable by the user only.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-  let mut options = fs::OpenOptions::new();
-  options.write(true).create(true).truncate(true);
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(0o600);
-  }
-  let mut file = options.open(path)?;
-  file.write_all(bytes)?;
-  file.flush()
 }
 
 #[cfg(target_os = "linux")]

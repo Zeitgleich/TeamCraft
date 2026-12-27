@@ -34,7 +34,7 @@ use teamcraft_media::voice_recording::{VoiceRecorder, VoiceRecordingError, clear
 use teamcraft_proto::{ConversationId, MAX_VOICE_MESSAGE_MINUTES, MessageId};
 
 use crate::core::commands::CoreHost;
-use crate::video_playback::create_private_dir;
+use crate::private_files::create_private_dir;
 
 /// The private folder of takes, in the app's cache folder.
 const TAKES_FOLDER: &str = "voice-takes";

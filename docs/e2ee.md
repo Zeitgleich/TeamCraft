@@ -9376,6 +9376,18 @@ Plaintext outside the sealed store, and how long it lives:
 - Files to send are copied out of the picking app into `outgoing/<account>`; the core deletes each
   copy once its upload finished or failed for good, and the folder is wiped at sign-out.
 - Notifications show what the workspace policy allows (§7) and are removed at sign-out.
+- Android's launcher and share sheet get the names and pictures of the notes, of up to four recent
+  conversations and of those with a notification, never a message (`ConversationShortcuts`, #208).
+  They follow the notifications' rules: none while the app lock is on or the device's setting or the
+  policy hides names. They go when a rule changes, when the conversation leaves this device and at
+  every end of a session. One the user pinned to the home screen can't be removed by an app: it loses
+  its name and picture and is switched off.
+- A file dragged out of the desktop app into another one (#208) is decrypted once the user drags it,
+  never before, to `dragged-files` in the app's cache folder (0700 on Unix), under the sender's file
+  name made safe (`sanitize_file_name`). The other app gets the address of that copy. The copy goes two
+  minutes after a drag that wasn't dropped, an hour after one that was, once no composer attaches it
+  any more; at sign-out, at an account switch and when the user quits the app. A crash, or a logout of the
+  desktop (SIGTERM), leaves them until the next start.
 
 Sealed outside the store: the chat list as it was shown last (conversation names, unread counts and
 each conversation's last line, the same as the notifications show), so the next start shows it in

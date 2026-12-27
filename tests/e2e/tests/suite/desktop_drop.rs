@@ -24,7 +24,7 @@ use crate::desktop_perf::sign_in_and_unlock;
 /// As many photos as the report's drop (#2526).
 const PHOTOS: usize = 22;
 /// The window's title, to find it on the display.
-const WINDOW_NAME: &str = "TeamCraft";
+pub(crate) const WINDOW_NAME: &str = "TeamCraft";
 /// From the drop until every photo is a chip in the composer.
 const ATTACH_BUDGET: Duration = Duration::from_secs(2);
 /// How long the chips may take to show their pictures.
@@ -56,7 +56,7 @@ const WATCH_SCRIPT: &str = "(() => {
   return true;
 })()";
 /// The composer's state: chips, chips with a picture, its text, and where its editor is.
-const COMPOSER_SCRIPT: &str = "(() => {
+pub(crate) const COMPOSER_SCRIPT: &str = "(() => {
   const composer = document.querySelector('.composer');
   const editor = composer?.querySelector('.composer-editor');
   const rect = editor?.getBoundingClientRect();
@@ -215,7 +215,7 @@ async fn dropped_photos_go_out_as_an_album_without_a_freeze() {
   app.quit().await.unwrap();
 }
 
-async fn click_send(app: &mut DesktopApp) {
+pub(crate) async fn click_send(app: &mut DesktopApp) {
   let script =
     "(() => { const b = document.querySelector('.composer .send-btn'); b?.click(); return !!b; })()";
   assert_eq!(app.evaluate(script).await.unwrap(), json!(true));
@@ -252,7 +252,7 @@ async fn settle_for(alice: &mut Peer, duration: Duration) {
 
 /// The drag helper, when `python3` has what it needs; `None` skips the test (or fails it with
 /// `E2E_DESKTOP_REQUIRED`).
-fn drag_helper() -> Option<PathBuf> {
+pub(crate) fn drag_helper() -> Option<PathBuf> {
   let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("drag/drag_files.py");
   let probe = std::process::Command::new("python3")
     .args([
@@ -343,7 +343,7 @@ async fn wait_for_quiet_frames(app: &mut DesktopApp) {
 }
 
 /// Alice's space "Photos" with a channel "trip" Carol is in.
-async fn shared_channel(stack: &Stack, alice: &mut Peer) -> ConversationId {
+pub(crate) async fn shared_channel(stack: &Stack, alice: &mut Peer) -> ConversationId {
   let carol_tokens = stack.tokens("carol");
   let carol: UserId = stack.get(&carol_tokens, "/me").await.id().parse().unwrap();
   let space = space_with(stack, alice, "Photos", &[]).await;
@@ -356,7 +356,7 @@ async fn shared_channel(stack: &Stack, alice: &mut Peer) -> ConversationId {
   channel
 }
 
-async fn open_channel(app: &mut DesktopApp, alice: &mut Peer, space: &str, channel: &str) {
+pub(crate) async fn open_channel(app: &mut DesktopApp, alice: &mut Peer, space: &str, channel: &str) {
   let script = format!(
     r#"(() => {{
       const button = [...document.querySelectorAll('.space-btn')]
@@ -381,7 +381,7 @@ async fn open_channel(app: &mut DesktopApp, alice: &mut Peer, space: &str, chann
   }
 }
 
-async fn wait_for_chips(app: &mut DesktopApp, count: usize) -> Value {
+pub(crate) async fn wait_for_chips(app: &mut DesktopApp, count: usize) -> Value {
   wait_for_composer(
     app,
     |state| state["chips"].as_u64() == Some(count as u64),

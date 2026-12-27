@@ -58,6 +58,9 @@ tauri-plugin-dialog = "2"
 tauri-plugin-window-state = "2"
 # Self-update of the Windows, macOS and AppImage builds from a signed manifest (docs/updates.md).
 tauri-plugin-updater = "2"
+# Files dragged out of a conversation (drag_out.rs, #208): the system's own drag on Linux (GTK),
+# Windows and macOS behind a safe API (Apache-2.0/MIT, from the Tauri ecosystem).
+drag = "2.2"
 # One running instance on every OS: a second process would fork the encrypted store (e2ee.md §9.4).
 # Same Tauri plugin family; on Linux it adds zbus, already in the tree through the keyring (teamcraft-core).
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

@@ -1668,6 +1668,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { refreshShare() }
   }
 
+  /** Where a waiting share's file lies, for its thumbnail in the picker. */
+  fun sharedFilePath(share: StagedShare, file: StagedShareFile): String = shares.inbox.fileOf(share, file).path
+
   /** Moves a shared file into the core's staging folder; `null` when that fails. */
   suspend fun importSharedFile(share: StagedShare, file: StagedShareFile): PickedFile? = withContext(Dispatchers.IO) {
     val source = shares.inbox.fileOf(share, file)

@@ -280,6 +280,7 @@ async fn leave_active(app: &AppHandle, host: &CoreHost, is_kept: bool) {
     tokio::time::sleep(crate::draft_flush::CLOSE_GRACE).await;
   }
   crate::voice::stop_for_sign_out(app);
+  crate::drag_out::end_session(app);
   app.state::<NotificationPictures>().forget_all();
   // Closed now, even while a command still holds the runtime: the store is not in use afterwards.
   if let Ok(runtime) = host.current() {

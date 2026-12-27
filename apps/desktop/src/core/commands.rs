@@ -732,6 +732,7 @@ pub async fn core_reset_store(host: State<'_, CoreHost>) -> Result<(), CommandEr
 pub async fn core_stop(app: AppHandle, host: State<'_, CoreHost>) -> Result<(), CommandError> {
   // A recording and its takes don't outlive the session (#204).
   crate::voice::stop_for_sign_out(&app);
+  crate::drag_out::end_session(&app);
   // Nor does a call recording (#216).
   app
     .state::<std::sync::Arc<crate::calls::CallHost>>()

@@ -19,6 +19,8 @@
 //! | `watch_process_failed`: page process died | Windows  | `webview2_process`        |
 //! | `show_window_menu`: system menu           | Windows  | `window_menu`             |
 //! | `install_snap_layouts`: maximize button   | Windows  | `snap_layouts`            |
+//! | `is_primary_button_held`: mouse, now      | macOS    | `mouse_button`            |
+//! | `is_primary_button_held`: mouse, now      | Windows  | `mouse_button`            |
 //! | JNI: audio context for cpal (calls)       | Android  | `android_context`         |
 //! | `set_openh264_rate`: rate in place        | all      | `openh264_rate`           |
 //! | `communications_endpoint_id`: call device | Windows  | `communications_device`   |
@@ -35,6 +37,8 @@ mod android_context;
 mod communications_device;
 #[cfg(all(feature = "shell", target_os = "macos"))]
 mod double_click;
+#[cfg(all(feature = "shell", any(target_os = "macos", windows)))]
+mod mouse_button;
 #[cfg(feature = "shell")]
 mod network;
 #[cfg(feature = "shell")]
@@ -66,6 +70,8 @@ pub use communications_device::communications_endpoint_id;
 pub use communications_device::{AudioDirection, CommunicationsDeviceError};
 #[cfg(all(feature = "shell", target_os = "macos"))]
 pub use double_click::apple_action_on_double_click;
+#[cfg(all(feature = "shell", any(target_os = "macos", windows)))]
+pub use mouse_button::is_primary_button_held;
 #[cfg(feature = "shell")]
 pub use notification_attachment::AttachmentError;
 #[cfg(all(feature = "shell", target_os = "macos"))]

@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""A file manager's drag of files onto the desktop app, for desktop_drop.rs (#2526).
+"""Drags of files between a file manager and the desktop app, for desktop_drop.rs (#2526) and
+desktop_drag_out.rs (#208).
 
         drag_files.py photos DIR COUNT                  COUNT camera-sized JPEGs (about 1.5 MB each) in DIR
         drag_files.py drag WINDOW_NAME X Y FILE...      drags FILE... to (X, Y) of the window WINDOW_NAME
+        drag_files.py take WINDOW_NAME X Y              drags what is at (X, Y) of WINDOW_NAME to a window that
+                                                        takes files, and prints what it got as JSON
+        drag_files.py carry WINDOW_NAME X Y TO_X TO_Y   drags what is at (X, Y) to another place in the window
 
 The drag comes from a small GTK window that offers the files as GTK file managers do
 (`text/uri-list`, and the paths as `text/plain`); XTest presses the button on it, moves the pointer to
@@ -19,7 +23,9 @@ import threading
 import time
 import urllib.parse
 
+# The helper's own window, the file manager of the test.
 SOURCE_X, SOURCE_Y, SOURCE_SIDE = 4, 4, 80
+SMALL_WINDOW_MIDDLE = SOURCE_X + SOURCE_SIDE // 2, SOURCE_Y + SOURCE_SIDE // 2
 
 
 def make_photos(directory, count):
@@ -63,8 +69,7 @@ def drag(window_name, target_x, target_y, paths):
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
     from gi.repository import Gdk, GLib, Gtk
-    from Xlib import X, display
-    from Xlib.ext import xtest
+    from Xlib import display
 
     uris = ["file://" + urllib.parse.quote(os.path.abspath(path)) for path in paths]
     targets = [
@@ -99,26 +104,7 @@ def drag(window_name, target_x, target_y, paths):
         sys.stdin.readline()
         x = display.Display()
         left, top = window_origin(x, window_name)
-        end = left + target_x, top + target_y
-        start = SOURCE_X + SOURCE_SIDE // 2, SOURCE_Y + SOURCE_SIDE // 2
-
-        def move(px, py):
-            xtest.fake_input(x, X.MotionNotify, x=int(px), y=int(py))
-            x.sync()
-
-        move(*start)
-        time.sleep(0.2)
-        xtest.fake_input(x, X.ButtonPress, 1)
-        x.sync()
-        # Past GTK's drag threshold, then on to the target in steps, as a hand moves.
-        for step in range(1, 41):
-            move(start[0] + (end[0] - start[0]) * step / 40, start[1] + (end[1] - start[1]) * step / 40)
-            time.sleep(0.02)
-        for wiggle in (2, -2, 0):
-            move(end[0] + wiggle, end[1])
-            time.sleep(0.1)
-        xtest.fake_input(x, X.ButtonRelease, 1)
-        x.sync()
+        move_by_hand(x, SMALL_WINDOW_MIDDLE, (left + target_x, top + target_y))
         time.sleep(15)
         GLib.idle_add(Gtk.main_quit)
 
@@ -127,12 +113,86 @@ def drag(window_name, target_x, target_y, paths):
     sys.exit(0 if state["began"] else 1)
 
 
+def move_by_hand(x, start, end):
+    """Presses the button at `start`, moves to `end` in steps as a hand does, and lets go."""
+    from Xlib import X
+    from Xlib.ext import xtest
+
+    def move(px, py):
+        xtest.fake_input(x, X.MotionNotify, x=int(px), y=int(py))
+        x.sync()
+
+    move(*start)
+    time.sleep(0.2)
+    xtest.fake_input(x, X.ButtonPress, 1)
+    x.sync()
+    # Past the drag threshold, then on to the target.
+    for step in range(1, 41):
+        move(start[0] + (end[0] - start[0]) * step / 40, start[1] + (end[1] - start[1]) * step / 40)
+        time.sleep(0.02)
+    for wiggle in (2, -2, 0):
+        move(end[0] + wiggle, end[1])
+        time.sleep(0.3)
+    xtest.fake_input(x, X.ButtonRelease, 1)
+    x.sync()
+
+
+def take(window_name, source_x, source_y):
+    import json
+
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GLib, Gtk
+    from Xlib import display
+
+    window = Gtk.Window(title="drag target", type=Gtk.WindowType.POPUP)
+    window.move(SOURCE_X, SOURCE_Y)
+    window.set_default_size(SOURCE_SIDE, SOURCE_SIDE)
+    targets = [Gtk.TargetEntry.new("text/uri-list", 0, 0)]
+    window.drag_dest_set(Gtk.DestDefaults.ALL, targets, Gdk.DragAction.COPY)
+    got = {"uris": None, "targets": []}
+
+    def on_received(_widget, context, _x, _y, data, _info, _time):
+        got["uris"] = data.get_uris()
+        got["targets"] = [target.name() for target in context.list_targets()]
+        GLib.timeout_add(300, Gtk.main_quit)
+
+    window.connect("drag-data-received", on_received)
+    window.show_all()
+
+    def drive():
+        time.sleep(1.0)
+        x = display.Display()
+        left, top = window_origin(x, window_name)
+        move_by_hand(x, (left + source_x, top + source_y), SMALL_WINDOW_MIDDLE)
+        time.sleep(5)
+        GLib.idle_add(Gtk.main_quit)
+
+    threading.Thread(target=drive, daemon=True).start()
+    Gtk.main()
+    print(json.dumps(got), flush=True)
+
+
+def carry(window_name, source_x, source_y, target_x, target_y):
+    from Xlib import display
+
+    x = display.Display()
+    left, top = window_origin(x, window_name)
+    move_by_hand(x, (left + source_x, top + source_y), (left + target_x, top + target_y))
+
+
 def main():
     command = sys.argv[1] if len(sys.argv) > 1 else ""
     if command == "photos":
         make_photos(sys.argv[2], int(sys.argv[3]))
     elif command == "drag":
         drag(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5:])
+    elif command == "take":
+        take(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+    elif command == "carry":
+        carry(sys.argv[2], *map(int, sys.argv[3:7]))
     else:
         raise SystemExit(__doc__)
 

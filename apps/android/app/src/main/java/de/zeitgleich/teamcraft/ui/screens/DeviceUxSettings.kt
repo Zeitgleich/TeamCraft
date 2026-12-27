@@ -1,16 +1,5 @@
 package de.zeitgleich.teamcraft.ui.screens
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
@@ -18,12 +7,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.TeamCraftApplication
 import de.zeitgleich.teamcraft.calls.CallSoundPrefs
@@ -80,7 +66,11 @@ fun rememberAppLock(): Pair<Boolean, (Boolean) -> Unit> {
     // Notifications already shown follow the new setting at once; off the main thread (the
     // notifier's lock waits behind a push).
     val graph = TeamCraftApplication.graph(context)
-    graph.scope.launch { graph.notificationLimits.apply() }
+    graph.scope.launch {
+      graph.notificationLimits.apply()
+      // So do the conversations' names in the share sheet and on the launcher (#208).
+      graph.shortcuts.refresh()
+    }
     // The home screen widget hides everything personal while the lock is on (#2076).
     graph.homeWidgets.requestRefresh()
   }

@@ -487,6 +487,12 @@ pub(super) mod native {
     partial_dir(staging).join(format!("{attachment}.part"))
   }
 
+  /// The partial file of a copy for another app; no record names it, so the next sweep deletes one
+  /// that was left.
+  pub(in crate::client) fn copy_partial_path(staging: &Path, attachment: AttachmentId) -> PathBuf {
+    partial_dir(staging).join(format!("{attachment}.copy.part"))
+  }
+
   impl RangedDownload {
     /// Starts receiving `reference`'s blob from `url`, after what the partial file already holds.
     pub(in crate::client) fn start(

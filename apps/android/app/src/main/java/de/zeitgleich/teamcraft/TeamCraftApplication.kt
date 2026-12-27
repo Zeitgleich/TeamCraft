@@ -52,6 +52,7 @@ import de.zeitgleich.teamcraft.notifications.CalendarReminders
 import de.zeitgleich.teamcraft.notifications.OwnReminders
 import de.zeitgleich.teamcraft.notifications.MeetingWatch
 import de.zeitgleich.teamcraft.notifications.MentionPrefs
+import de.zeitgleich.teamcraft.notifications.ConversationShortcuts
 import de.zeitgleich.teamcraft.notifications.MessageNotifier
 import de.zeitgleich.teamcraft.notifications.NotificationContentPrefs
 import de.zeitgleich.teamcraft.notifications.NotificationLimits
@@ -109,6 +110,8 @@ class AppGraph(context: Context) {
     startCache.delete()
     MediaDraftStore.deleteAll(context)
     homeWidgets.clear()
+    // Off the main thread: the system's shortcut service may be busy, and a sign-out can come there.
+    scope.launch(Dispatchers.IO) { shortcuts.clear() }
     notificationContent.forgetWorkspace()
   })
   // Decrypted pictures leave memory with the account they belong to.
@@ -122,7 +125,9 @@ class AppGraph(context: Context) {
   })
   val notificationContent = NotificationContentPrefs(context)
   val carProjection = CarProjection(context)
-  val notifier = MessageNotifier(context, notificationContent, avatars, channelPictures, sourcePictures, isInCar = carProjection::isActive)
+  /** The conversations the launcher and the share sheet know by name (#829, #208). */
+  val shortcuts = ConversationShortcuts(context, notificationContent, avatars, channelPictures, { core.core().conversationItems(it) }, scope)
+  val notifier = MessageNotifier(context, notificationContent, avatars, channelPictures, sourcePictures, shortcuts, isInCar = carProjection::isActive)
   /** What is in the shade follows a policy that gets stricter (#2823). */
   val notificationLimits = NotificationLimits(context, core, notificationContent, notifier, scope)
   /** Reply, mark as read and mute from a notification, with their state on it (#1972). */
@@ -212,6 +217,7 @@ class TeamCraftApplication : Application(), Configuration.Provider {
     graph.attention.start(pushes = graph.pushHandler.handledCount)
     graph.readWatcher.start()
     graph.notificationLimits.start()
+    graph.shortcuts.start(changes = graph.core.storeChanges.any, pushes = graph.pushHandler.handledCount)
     graph.settingsSync.start()
     graph.placeholderWatcher.start()
     graph.joinRequestWatcher.start()

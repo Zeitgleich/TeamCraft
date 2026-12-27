@@ -60,6 +60,7 @@ four-core runner, most of it the browser tests, which share two ports).
 | `desktop_downloads.rs` (`desktop`) | The downloads button stays in the top bar through a restart into a catch-up, also the first start after an update (`E2E_DESKTOP_PREVIOUS_BIN`, #2338) |
 | `desktop_reminders.rs` (`desktop`) | A reminder set on another device comes due in the Linux desktop app, and "Done" there finishes it everywhere |
 | `desktop_drop.rs` (`desktop`)      | 22 photos dragged from a file manager onto the Linux app over XDND (`drag/drag_files.py`, Xvnc): chips at once, no frozen frames, one album with thumbnails, no file names as text, a restart mid-send (#2526) |
+| `desktop_drag_out.rs` (`desktop`)  | A file card and a photo dragged out of the Linux app into another window over XDND (`drag/drag_files.py`): private decrypted copies, a hostile name, the same drag back into the composer, nothing left after the next start (#208) |
 | `desktop_call_mini.rs` (`desktop`) | The small call window (#2077): appears when the main window is minimized, mutes the call, "back to the call" and hang up; run it under a window manager that moves the focus (`kwin_wayland --virtual --xwayland`) |
 | `web_composer_paste.rs`            | Pasting into the composer: bold from a paste can be removed, Ctrl+Shift+V keeps the text as it is |
 | `web_voice.rs`                     | Voice messages: marked until played on any device, played on by themselves, a recording heard before it is sent (#204) |

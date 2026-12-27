@@ -23,6 +23,7 @@ mod deep_links;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod draft_flush;
+mod drag_out;
 mod dropped_files;
 mod external_links;
 mod file_manager_entries;
@@ -32,6 +33,7 @@ mod global_keys;
 mod message_sound;
 mod mute_shortcut;
 mod notifications;
+mod private_files;
 mod reconnect;
 mod ringtone;
 mod shared_files;
@@ -80,6 +82,7 @@ use teamcraft_client_api::remote::CORE_FAILED_EVENT;
 use teamcraft_core::store::{OsKeystore, SecretVault};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::Layer as _;
+use tracing_subscriber::filter::Directive;
 use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 
@@ -101,6 +104,8 @@ fn main() -> anyhow::Result<()> {
   #[cfg(target_os = "linux")]
   startup_env::ensure_startup_environment();
   let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+  // The `drag` crate logs the dragged file's address, and with it its name, at debug.
+  let env_filter = env_filter.add_directive(quiet_drag_logs()?);
   tracing_subscriber::registry()
     .with(tracing_subscriber::fmt::layer().with_filter(env_filter))
     // The recent log for "Report a problem" (docs/bug-reports.md), redacted, in memory only.
@@ -177,6 +182,7 @@ fn main() -> anyhow::Result<()> {
     .manage(voice::VoiceState::default())
     .manage(CoreHost::new(tokens))
     .manage(Arc::new(DroppedFilesState::default()))
+    .manage(drag_out::DraggedFiles::default())
     .setup(move |app| {
       app.manage(Arc::new(WebviewRecovery::for_this_system(app.handle())));
       vault.set_directory(&core::commands::base_dir(app.handle())?);
@@ -241,6 +247,7 @@ fn main() -> anyhow::Result<()> {
       create_main_window(app.handle(), None)?;
       video_playback::clear_opened_videos(app.handle());
       voice::clear_voice_folders(app.handle());
+      drag_out::clear_leftovers(app.handle());
       // Logs once whether GStreamer can play phone videos (#804), off the start-up path.
       tauri::async_runtime::spawn(video_playback::video_playback());
       match app.path().app_cache_dir() {
@@ -399,6 +406,8 @@ fn main() -> anyhow::Result<()> {
       core::commands::core_reset_store,
       dropped_files::dropped_files_take,
       dropped_files::dropped_file_read,
+      drag_out::file_drag_prepare,
+      drag_out::file_drag_start,
       shared_files::shared_files_list,
       shared_files::shared_files_finish,
       clipboard_paste::clipboard_paste_files,
@@ -489,7 +498,10 @@ fn main() -> anyhow::Result<()> {
     .context("failed to build the TeamCraft desktop shell")?
     .run(|app, event| match event {
       // A downloaded update is installed when the app quits (docs/updates.md §4.3).
-      tauri::RunEvent::Exit => app.state::<Arc<UpdateHost>>().install_on_exit(app),
+      tauri::RunEvent::Exit => {
+        drag_out::end_session(app);
+        app.state::<Arc<UpdateHost>>().install_on_exit(app);
+      },
       // The last window closing is not the end while the main window is made anew (#1401).
       tauri::RunEvent::ExitRequested { api, code: None, .. } if webview_recovery::is_replacing_window(app) => {
         api.prevent_exit();
@@ -503,6 +515,11 @@ fn main() -> anyhow::Result<()> {
       _ => {},
     });
   Ok(())
+}
+
+/// File names are never logged (security.md), whatever `RUST_LOG` asks for.
+fn quiet_drag_logs() -> anyhow::Result<Directive> {
+  "drag=error".parse().context("invalid log directive")
 }
 
 /// What the window-state plugin keeps of the main window: size, position, maximized and full

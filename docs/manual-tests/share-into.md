@@ -19,6 +19,24 @@ few GB for the large-file checks.
 - [ ] Share with the app lock on: the lock screen says it is kept; after unlocking the picker opens.
 - [ ] Share eleven files: ten arrive, the picker says one was left out.
 - [ ] Sign out with a share waiting, sign in: it is gone.
+- [ ] Share several photos, a video and a PDF: the picker shows a small picture of each photo and the
+      video (with a play mark) above the list, the PDF by its name.
+
+What the share sheet and the launcher know (#208). The system gets the names and pictures of up to four
+recent conversations and of those with a notification, never a message:
+
+- [ ] Open the app once, then share from another app: the notes and recent conversations are in the
+      share sheet's top row, with their pictures.
+- [ ] Turn the app lock on: they are gone from the share sheet and the app icon's long-press menu at
+      once. Off again: they are back.
+- [ ] Settings > Notifications, show "New message" only (or have the workspace policy hide names):
+      gone as well, and a new message brings none back.
+- [ ] Leave a conversation that is offered, or be removed from it: gone within a few seconds with the
+      app open.
+- [ ] Pin a conversation from the icon's menu to the home screen, then turn the app lock on: the pinned
+      icon loses its name and picture and says the conversation isn't available. Lock off: it is back.
+- [ ] Sign out: no conversation is left in the share sheet or the icon's menu, also when the session
+      ended by itself.
 
 ## iOS
 
@@ -83,6 +101,25 @@ for the extension.
 - [ ] Close the picker: a notice offers "Choose" and "Discard".
 - [ ] A file above the instance's upload limit: an error names it and the limit, before any upload.
 - [ ] Pick a conversation while offline and send: the message waits in the outbox.
+
+Files dragged out of a conversation (#208). In all of these the file arrives whole and under its name:
+
+- [ ] Linux on Wayland and on X11: drag a file card, a photo and the name of an audio file into the file
+      manager, onto the desktop and into another app's window (a mail being written).
+- [ ] Drag a photo out of an album, and press and release without moving: the first copies the file, the
+      second still opens the viewer.
+- [ ] Drag a file of a few hundred MB and let go early: a notice says when it is ready; the next drag
+      within two minutes starts at once.
+- [ ] Offline, a file that was never opened: an error says it couldn't be dragged.
+- [ ] Drop a dragged file on another conversation's composer: it attaches like a file from outside, and
+      sends, also an hour later.
+- [ ] Flatpak: the file arrives in the host's file manager.
+- [ ] Sign out, or quit the app from the tray: `dragged-files` in the app's cache folder is gone. After a
+      logout of the desktop it is gone at the next start.
+- [ ] Windows and macOS: the same drags into Explorer, Finder and a mail.
+- [ ] Windows and macOS: drag a file quickly and let go within the window's edge or right outside it, many
+      times: a release before the system's drag begins drops the file nowhere. Windows also with the
+      mouse buttons swapped (Settings > Mouse).
 
 ## Web (installed app, Chrome or Edge on Android, ChromeOS or Windows)
 

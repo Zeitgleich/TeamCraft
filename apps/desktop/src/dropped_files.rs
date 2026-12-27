@@ -229,6 +229,11 @@ impl DroppedFilesState {
     self.lock().stageable.get(&id).cloned()
   }
 
+  /// Whether a message being written may still attach the file at `path`.
+  pub fn is_stageable(&self, path: &Path) -> bool {
+    self.lock().stageable.values().any(|known| known == path)
+  }
+
   /// The page attached the drop's files itself (the webview handed them over): nothing to read.
   pub fn forget(&self) {
     let mut store = self.lock();

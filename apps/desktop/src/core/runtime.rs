@@ -38,8 +38,8 @@ use teamcraft_core::media_cache::FileMediaCache;
 use teamcraft_core::media_stream::{MediaStreamToken, OpenedStream, StreamPart};
 use teamcraft_core::records;
 use teamcraft_core::store::{
-  DEFAULT_MESSAGE_CACHE_BYTES, DatabaseKeySource, KeySourceError, LocalStore, SecretVault, SqlCipherStore,
-  StoreError, StoreLock, TrackedStore,
+  AttachmentRef, DEFAULT_MESSAGE_CACHE_BYTES, DatabaseKeySource, KeySourceError, LocalStore, SecretVault,
+  SqlCipherStore, StoreError, StoreLock, TrackedStore,
 };
 use teamcraft_core::typing::TypingAnnouncer;
 use teamcraft_core::ui_backend::{CoreChatBackend, CoreCommand};
@@ -422,6 +422,14 @@ enum Request {
     file_id: String,
     target: SaveTo,
     reply: oneshot::Sender<Result<(), String>>,
+  },
+  /// A file dragged out of the window (#208): a decrypted copy in `folder`.
+  CopyAttachment {
+    conversation: ConversationId,
+    message: MessageId,
+    file_id: String,
+    folder: PathBuf,
+    reply: oneshot::Sender<Result<PathBuf, String>>,
   },
   LinkStart {
     device_name: String,
@@ -920,6 +928,27 @@ impl CoreRuntime {
         message,
         file_id,
         target,
+        reply,
+      })
+      .await
+      .unwrap_or_else(|| Err(stopped()))
+  }
+
+  /// Copies one file of a message, decrypted, into `folder` for another app (drag_out.rs, #208) and
+  /// answers where it is. The caller deletes it.
+  pub async fn copy_attachment(
+    &self,
+    conversation: ConversationId,
+    message: MessageId,
+    file_id: String,
+    folder: PathBuf,
+  ) -> Result<PathBuf, String> {
+    self
+      .ask(|reply| Request::CopyAttachment {
+        conversation,
+        message,
+        file_id,
+        folder,
         reply,
       })
       .await
@@ -1859,6 +1888,20 @@ impl Core {
         target,
         reply,
       } => drop(reply.send(self.queue_save(conversation, message, &file_id, target))),
+      Request::CopyAttachment {
+        conversation,
+        message,
+        file_id,
+        folder,
+        reply,
+      } => match self.file_of(conversation, message, &file_id) {
+        Ok(reference) => self.downloads.copy_into(
+          reference,
+          folder,
+          Box::new(move |copied| drop(reply.send(copied))),
+        ),
+        Err(error) => drop(reply.send(Err(error))),
+      },
     }
   }
 
@@ -1870,11 +1913,7 @@ impl Core {
     file_id: &str,
     target: SaveTo,
   ) -> Result<(), String> {
-    let reference = self
-      .backend
-      .as_ref()
-      .and_then(|backend| backend.attachment_ref(conversation, message, file_id))
-      .ok_or_else(|| "no such file in this conversation".to_owned())?;
+    let reference = self.file_of(conversation, message, file_id)?;
     match target {
       SaveTo::File(path) => self
         .downloads
@@ -1923,17 +1962,30 @@ impl Core {
     file_id: &str,
     reply: oneshot::Sender<Result<OpenedStream, String>>,
   ) {
-    let maybe_reference = self
-      .backend
-      .as_ref()
-      .and_then(|backend| backend.attachment_ref(conversation, message, file_id));
-    let Some(reference) = maybe_reference else {
-      drop(reply.send(Err("no such file in this conversation".to_owned())));
-      return;
+    let reference = match self.file_of(conversation, message, file_id) {
+      Ok(reference) => reference,
+      Err(error) => {
+        drop(reply.send(Err(error)));
+        return;
+      },
     };
     self
       .downloads
       .open_stream(reference, Box::new(move |opened| drop(reply.send(opened))));
+  }
+
+  /// The file `file_id` of a message this device has.
+  fn file_of(
+    &self,
+    conversation: ConversationId,
+    message: MessageId,
+    file_id: &str,
+  ) -> Result<AttachmentRef, String> {
+    self
+      .backend
+      .as_ref()
+      .and_then(|backend| backend.attachment_ref(conversation, message, file_id))
+      .ok_or_else(|| "no such file in this conversation".to_owned())
   }
 
   /// Starts the downloads that may run now.

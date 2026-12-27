@@ -12,6 +12,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.Dp
+import de.zeitgleich.teamcraft.TeamCraftApplication
+import de.zeitgleich.teamcraft.notifications.ConversationShortcut
 import de.zeitgleich.teamcraft.ui.rememberMotionReduced
 import de.zeitgleich.teamcraft.ui.theme.popOnChange
 import de.zeitgleich.teamcraft.ui.theme.LocalMotion
@@ -27,8 +29,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.stateDescription
 import android.content.Context
@@ -60,7 +60,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -74,8 +73,6 @@ import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -117,13 +114,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import de.zeitgleich.teamcraft.ui.theme.FavoritesSort
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.height
@@ -131,17 +126,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Badge
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.ImageBitmap
@@ -218,7 +210,6 @@ import uniffi.teamcraft_ffi.FirstSyncItem
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.JoinRequestItem
 import uniffi.teamcraft_ffi.ConversationKind
-import uniffi.teamcraft_ffi.Presence
 import uniffi.teamcraft_ffi.RowBadge
 import uniffi.teamcraft_ffi.RowBadgeTone
 import de.zeitgleich.teamcraft.ui.conversationRowBadge
@@ -355,18 +346,18 @@ fun ChatListScreen(
   // The most recent conversations, as the app icon's menu offers them (#2061): names only.
   val notesTitle = stringResource(R.string.notes_title)
   // Worked out after the frame and off the main thread: the menu is not on screen (#2627).
-  val publishedRecent = remember { arrayOfNulls<List<ShareShortcuts.Target>>(1) }
+  val publishedRecent = remember { arrayOfNulls<List<ConversationShortcut>>(1) }
   LaunchedEffect(loaded, lastActivity, notesTitle) {
     val items = loaded ?: return@LaunchedEffect
     val launcherRecent = withContext(Dispatchers.Default) {
       recentActivitySection(items, lastActivity, isShowingAll = false)
         .conversations.take(ShareShortcuts.MAX_LAUNCHER)
-        .map { ShareShortcuts.Target(it.id, it.listName(notesTitle)) }
+        .map { ConversationShortcut.of(it, notesTitle) }
     }
     // Published again only when it changed, not with every read of the list.
     if (launcherRecent.isEmpty() || launcherRecent == publishedRecent[0]) return@LaunchedEffect
     publishedRecent[0] = launcherRecent
-    ShareShortcuts.publish(context, launcherRecent)
+    TeamCraftApplication.graph(context).shortcuts.offer(launcherRecent)
   }
   // The read the attention banner made already: its counts feed the Scheduled card too (#1466).
   val maybeScheduled = rememberScheduledOverview(viewModel)

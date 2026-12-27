@@ -71,7 +71,7 @@ openh264-sys2 = { version = "0.9.9", optional = true, default-features = false }
 block2 = { version = "0.6.2", optional = true }
 objc2 = { version = "0.6.2", optional = true }
 objc2-user-notifications = { version = "0.3.2", optional = true, default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAttachment", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNUserNotificationCenter"] }
-objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSEvent", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "block2", "NSError", "NSNotification", "NSObject", "NSOperation", "NSString", "NSURL", "NSUserDefaults"] }
 
 # Linux: the WebKitGTK version at run time (MIT; the version wry uses, so already in the tree).
