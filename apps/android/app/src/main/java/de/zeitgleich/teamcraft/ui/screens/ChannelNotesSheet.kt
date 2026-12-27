@@ -45,7 +45,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -55,31 +54,21 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.text.withLink
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.ChatActions
 import de.zeitgleich.teamcraft.core.ChatQueries
 import de.zeitgleich.teamcraft.core.FileInfo
+import de.zeitgleich.teamcraft.core.User
 import de.zeitgleich.teamcraft.ui.AppState
 import de.zeitgleich.teamcraft.ui.ComposerPrefs
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.ServerHistory
 import de.zeitgleich.teamcraft.ui.rememberConversationChanges
-import de.zeitgleich.teamcraft.ui.theme.LocalTeamCraftColors
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -89,7 +78,6 @@ import uniffi.teamcraft_ffi.CanvasBlockKind
 import uniffi.teamcraft_ffi.CanvasEdit
 import uniffi.teamcraft_ffi.CanvasPageItem
 import uniffi.teamcraft_ffi.CanvasPresenceItem
-import uniffi.teamcraft_ffi.CanvasRunItem
 
 /** Pages of older history read per opening, as on desktop and web (e2ee.md §4.11, "A device catching up"). */
 private const val MAX_HISTORY_PAGES = 20
@@ -103,7 +91,7 @@ private const val MAX_PRESENCE_AVATARS = 5
 private val PRESENCE_AVATAR_SIZE = 24.dp
 
 /** How light the code block's background is over the sheet's surface. */
-private const val CODE_BACKGROUND_ALPHA = 0.06f
+internal const val NOTES_CODE_BACKGROUND_ALPHA = 0.06f
 
 /**
  * A conversation's shared notes (#1456, e2ee.md §4.11): the page as desktop and web show it, built by
@@ -153,6 +141,7 @@ fun ChannelNotesSheet(
   }
   val presence = rememberPagePresence(viewModel, conversationId, maybePageId)
   val files = rememberNoteFiles(viewModel, conversationId, maybePage?.blocks)
+  val members = rememberOtherMembers(viewModel, conversationId, isNeeded = maybePage?.canEdit == true)
   val context = LocalContext.current
   LaunchedEffect(maybePage, isSeekingMention, maybeMeId) {
     val page = maybePage ?: return@LaunchedEffect
@@ -217,7 +206,7 @@ fun ChannelNotesSheet(
       items(page.blocks, key = { it.id }) { block ->
         val onOpenFile: (FileInfo) -> Unit = { file -> openOrDownload(viewModel, file, context) }
         if (page.canEdit) {
-          EditableNotesBlock(block, page.blocks, editing, files, maybeMeId, onOpenFile)
+          EditableNotesBlock(block, page.blocks, editing, files, members, maybeMeId, onOpenFile)
         } else {
           NotesBlock(block, files, maybeMeId, onOpenFile = onOpenFile)
         }
@@ -376,6 +365,19 @@ internal fun rememberNoteFiles(viewModel: MainViewModel, conversationId: String,
   return files.maybeValue.orEmpty()
 }
 
+/** The conversation's members but the user: whom a page may mention (#2361). */
+@Composable
+private fun rememberOtherMembers(viewModel: MainViewModel, conversationId: String, isNeeded: Boolean): List<User> {
+  val changes = rememberConversationChanges(viewModel, conversationId)
+  val members = rememberRead(viewModel, key = conversationId, enabled = isNeeded, changes = changes) {
+    val snapshot = snapshot()
+    snapshot.conversation(conversationId)?.memberIds.orEmpty()
+      .filter { it != snapshot.me.id }
+      .mapNotNull { snapshot.user(it) }
+  }
+  return members.maybeValue.orEmpty()
+}
+
 /** One block: its marker (bullet, number, check box, quote bar) and its formatted text. */
 @Composable
 internal fun NotesBlock(block: CanvasBlockItem, files: List<FileInfo>, maybeMeId: String?, onOpenFile: (FileInfo) -> Unit) {
@@ -402,7 +404,7 @@ internal fun NotesBlockContent(block: CanvasBlockItem, files: List<FileInfo>, on
     }
     CanvasBlockKind.CODE -> Box(
       Modifier.fillMaxWidth()
-        .background(scheme.onSurface.copy(alpha = CODE_BACKGROUND_ALPHA), RoundedCornerShape(8.dp))
+        .background(scheme.onSurface.copy(alpha = NOTES_CODE_BACKGROUND_ALPHA), RoundedCornerShape(8.dp))
         .horizontalScroll(rememberScrollState())
         .padding(Spacing.m),
     ) {
@@ -488,67 +490,9 @@ private fun BlockText(block: CanvasBlockItem, style: TextStyle, modifier: Modifi
   if (maybeEditing != null) {
     maybeEditing.text(block, style, modifier)
   } else {
-    FormattedBlockText(block, style, modifier)
+    FormattedBlockText(block.runs, style, modifier)
   }
 }
-
-/** A block's text with its formatting; web links open in the browser. */
-@Composable
-internal fun FormattedBlockText(block: CanvasBlockItem, style: TextStyle, modifier: Modifier = Modifier) {
-  val context = LocalContext.current
-  val linkColor = MaterialTheme.colorScheme.primary
-  val codeBackground = MaterialTheme.colorScheme.onSurface.copy(alpha = CODE_BACKGROUND_ALPHA)
-  val extra = LocalTeamCraftColors.current
-  val mentions = MentionColors(
-    meId = LocalNotesMeId.current,
-    other = linkColor,
-    me = extra.mentionText,
-    meBackground = extra.mentionBackground,
-  )
-  val text = remember(block.runs, linkColor, codeBackground, mentions) {
-    annotated(block.runs, linkColor, codeBackground, mentions) { url -> openLink(context, url) }
-  }
-  Text(text, style = style, modifier = modifier)
-}
-
-/** How mentions show: bold in the accent colour, the user's own highlighted as in messages. */
-private data class MentionColors(val meId: String?, val other: Color, val me: Color, val meBackground: Color)
-
-private fun annotated(
-  runs: List<CanvasRunItem>,
-  linkColor: Color,
-  codeBackground: Color,
-  mentions: MentionColors,
-  onOpen: (String) -> Unit,
-): AnnotatedString =
-  buildAnnotatedString {
-    for (run in runs) {
-      val maybeMention = run.maybeMention
-      val span = SpanStyle(
-        fontWeight = if (run.isBold || maybeMention != null) FontWeight.SemiBold else null,
-        fontStyle = if (run.isItalic) FontStyle.Italic else null,
-        textDecoration = if (run.isStrike) TextDecoration.LineThrough else null,
-        fontFamily = if (run.isCode) FontFamily.Monospace else null,
-        color = when {
-          maybeMention == null -> Color.Unspecified
-          maybeMention == mentions.meId -> mentions.me
-          else -> mentions.other
-        },
-        background = when {
-          run.isCode -> codeBackground
-          maybeMention != null && maybeMention == mentions.meId -> mentions.meBackground
-          else -> Color.Unspecified
-        },
-      )
-      val maybeLink = run.maybeLink
-      if (maybeLink != null) {
-        val styles = TextLinkStyles(span.merge(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)))
-        withLink(LinkAnnotation.Clickable(tag = maybeLink, styles = styles) { onOpen(maybeLink) }) { append(run.text) }
-      } else {
-        withStyle(span) { append(run.text) }
-      }
-    }
-  }
 
 @Composable
 internal fun NotesHint(text: String, isStatus: Boolean = false) {

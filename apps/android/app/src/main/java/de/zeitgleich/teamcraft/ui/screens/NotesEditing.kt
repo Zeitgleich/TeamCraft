@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -68,7 +70,11 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewModelScope
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.FileInfo
+import de.zeitgleich.teamcraft.core.User
+import de.zeitgleich.teamcraft.ui.ComposerPrefs
+import de.zeitgleich.teamcraft.ui.ComposerStyleTransformation
 import de.zeitgleich.teamcraft.ui.MainViewModel
+import de.zeitgleich.teamcraft.ui.Mentions
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -248,13 +254,15 @@ internal fun EditableNotesBlock(
   blocks: List<CanvasBlockItem>,
   editing: NotesEditing,
   files: List<FileInfo>,
+  /** Whom the page may mention: the conversation's other members. */
+  members: List<User>,
   maybeMeId: String?,
   onOpenFile: (FileInfo) -> Unit,
 ) {
   val isTyping = editing.maybeFocus?.blockId == block.id
-  val blockEditing = remember(editing) {
+  val blockEditing = remember(editing, members) {
     BlockEditing(
-      text = { shown, style, modifier -> EditableBlockText(shown, style, modifier, editing) },
+      text = { shown, style, modifier -> EditableBlockText(shown, style, modifier, editing, members) },
       onCheck = { shown, isChecked -> editing.edit(CanvasEdit.SetChecked(shown.id, isChecked)) },
     )
   }
@@ -273,10 +281,16 @@ internal fun EditableNotesBlock(
 
 /** A block's text: formatted until tapped, then a field the user types in. */
 @Composable
-private fun EditableBlockText(block: CanvasBlockItem, style: TextStyle, modifier: Modifier, editing: NotesEditing) {
+private fun EditableBlockText(
+  block: CanvasBlockItem,
+  style: TextStyle,
+  modifier: Modifier,
+  editing: NotesEditing,
+  members: List<User>,
+) {
   val maybeFocus = editing.maybeFocus
   if (maybeFocus?.blockId == block.id) {
-    BlockTextField(block, style, modifier, editing, maybeFocus.caret.toInt())
+    BlockTextField(block, style, modifier, editing, members, maybeFocus.caret.toInt())
     return
   }
   val shown = block.runs.joinToString("") { it.text }
@@ -292,7 +306,7 @@ private fun EditableBlockText(block: CanvasBlockItem, style: TextStyle, modifier
       modifier = tappable,
     )
   } else {
-    FormattedBlockText(block, style, tappable)
+    FormattedBlockText(block.runs, style, tappable)
   }
 }
 
@@ -300,53 +314,113 @@ private fun EditableBlockText(block: CanvasBlockItem, style: TextStyle, modifier
  * The field of the block the user types in. Its text is the user's while they type; a change of the
  * block from elsewhere (another member) is taken in once the own edits got their answer, the caret
  * kept where it was ([canvasCaretAfter]). Enter splits the block (in code it is a line break),
- * Backspace at the start joins it with the one above.
+ * Backspace at the start joins it with the one above. After an `@` the members to mention show below
+ * it, as in the composer; the core puts the picked one in and says where the caret goes ([caret]).
  */
 @Composable
-private fun BlockTextField(block: CanvasBlockItem, style: TextStyle, modifier: Modifier, editing: NotesEditing, caret: Int) {
+private fun BlockTextField(
+  block: CanvasBlockItem,
+  style: TextStyle,
+  modifier: Modifier,
+  editing: NotesEditing,
+  members: List<User>,
+  caret: Int,
+) {
   val shown = block.runs.joinToString("") { it.text }
   val isCode = block.kind == CanvasBlockKind.CODE
   var value by remember(block.id) { mutableStateOf(TextFieldValue(shown, TextRange(caret.coerceIn(0, shown.length)))) }
   // The block's text as the own edits left it: what the next one starts from.
   var synced by remember(block.id) { mutableStateOf(shown) }
+  // A picked mention isn't in the page yet: its answer says where the caret goes.
+  var isMentioning by remember(block.id) { mutableStateOf(false) }
   LaunchedEffect(shown, editing.inFlight) {
-    if (editing.inFlight == 0 && shown != synced && value.text == synced) {
-      val moved = canvasCaretAfter(synced, shown, value.selection.start.toUInt()).toInt()
+    if (editing.inFlight > 0) return@LaunchedEffect
+    if (shown != synced && value.text == synced) {
+      val moved = if (isMentioning) caret else canvasCaretAfter(synced, shown, value.selection.start.toUInt()).toInt()
       value = TextFieldValue(shown, TextRange(moved.coerceIn(0, shown.length)))
       synced = shown
     }
+    isMentioning = false
   }
   val requester = remember { FocusRequester() }
   LaunchedEffect(block.id) { requester.requestFocus() }
   val color = style.color.takeOrElse { LocalContentColor.current }
-  BasicTextField(
-    value = value,
-    onValueChange = { next ->
-      if (next.text == value.text) {
-        value = next
-        return@BasicTextField
+  val runs = remember(block.runs, value.text) { placedRuns(block.runs, value.text) }
+  val styles = rememberRunStyles()
+  val styling = remember(runs, value.text, styles) { ComposerStyleTransformation(styledTyping(value.text, runs, styles)) }
+  val maybeQuery = if (isCode || isMentioning || !value.selection.collapsed) null else mentionQuery(value.text, value.selection.start, runs)
+  Column(modifier) {
+    BasicTextField(
+      value = value,
+      onValueChange = { next ->
+        if (next.text == value.text) {
+          value = next
+          return@BasicTextField
+        }
+        isMentioning = false
+        val lineBreak = if (isCode) -1 else next.text.indexOf('\n')
+        if (lineBreak >= 0) {
+          // Enter: the first line break splits the block; further ones (a paste) become spaces.
+          val text = next.text.removeRange(lineBreak, lineBreak + 1).replace('\n', ' ')
+          editing.edit(CanvasEdit.Enter(block.id, synced, text, lineBreak.toUInt()))
+          synced = text
+          value = TextFieldValue(text, TextRange(lineBreak))
+        } else {
+          editing.edit(CanvasEdit.Type(block.id, synced, next.text))
+          synced = next.text
+          value = next
+        }
+      },
+      textStyle = style.copy(color = color),
+      visualTransformation = styling,
+      cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+      modifier = Modifier.fillMaxWidth().focusRequester(requester).onPreviewKeyEvent { event ->
+        val isBackspaceAtStart = event.type == KeyEventType.KeyDown && event.key == Key.Backspace && value.selection == TextRange(0)
+        if (isBackspaceAtStart) editing.edit(CanvasEdit.BackspaceAtStart(block.id))
+        isBackspaceAtStart
+      },
+    )
+    if (maybeQuery != null) {
+      MentionSuggestions(maybeQuery, members) { user ->
+        val at = value.selection.start
+        isMentioning = true
+        editing.edit(
+          CanvasEdit.Mention(
+            blockId = block.id,
+            base = synced,
+            text = value.text,
+            start = mentionStart(at, maybeQuery).toUInt(),
+            caret = at.toUInt(),
+            userId = user.id,
+          ),
+        )
       }
-      val lineBreak = if (isCode) -1 else next.text.indexOf('\n')
-      if (lineBreak >= 0) {
-        // Enter: the first line break splits the block; further ones (a paste) become spaces.
-        val text = next.text.removeRange(lineBreak, lineBreak + 1).replace('\n', ' ')
-        editing.edit(CanvasEdit.Enter(block.id, synced, text, lineBreak.toUInt()))
-        synced = text
-        value = TextFieldValue(text, TextRange(lineBreak))
-      } else {
-        editing.edit(CanvasEdit.Type(block.id, synced, next.text))
-        synced = next.text
-        value = next
+    }
+  }
+}
+
+/** The members a typed `@` offers, brought into view above the keyboard when they appear. */
+@Composable
+private fun MentionSuggestions(query: String, members: List<User>, onPick: (User) -> Unit) {
+  val context = LocalContext.current
+  val composerPrefs = remember { ComposerPrefs.prefs(context) }
+  val people = remember(query, members) { Mentions.suggestions(query, members, priority = composerPrefs.recentMentions) }
+  SuggestionCount(people.size)
+  if (people.isEmpty()) return
+  val requester = remember { BringIntoViewRequester() }
+  LaunchedEffect(people.size) { requester.bringIntoView() }
+  Box(Modifier.bringIntoViewRequester(requester)) {
+    ComposerPanel {
+      Column {
+        for (user in people) {
+          SuggestionRow("@${user.username} · ${user.displayName}") {
+            composerPrefs.noteMention(user.username)
+            onPick(user)
+          }
+        }
       }
-    },
-    textStyle = style.copy(color = color),
-    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-    modifier = modifier.fillMaxWidth().focusRequester(requester).onPreviewKeyEvent { event ->
-      val isBackspaceAtStart = event.type == KeyEventType.KeyDown && event.key == Key.Backspace && value.selection == TextRange(0)
-      if (isBackspaceAtStart) editing.edit(CanvasEdit.BackspaceAtStart(block.id))
-      isBackspaceAtStart
-    },
-  )
+    }
+  }
 }
 
 /** A block's menu: its kind, moving it a place up or down, removing it (undo brings it back). */
