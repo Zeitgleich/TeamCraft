@@ -489,7 +489,6 @@ impl CallRoster {
     }
   }
 
-  /// People all of whose devices in the call are reconnecting.
   /// People with a device refused: a person whose phone is fine but whose laptop's key is forged
   /// is shown as not verified all the same.
   fn refused_users(&self) -> Vec<UserId> {
@@ -511,6 +510,7 @@ impl CallRoster {
     users.into_iter().collect()
   }
 
+  /// People all of whose devices in the call are reconnecting.
   fn reconnecting_users(&self) -> Vec<UserId> {
     let mut users: BTreeSet<UserId> = self
       .reconnecting
