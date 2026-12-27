@@ -103,6 +103,21 @@ extension Font {
   }
 }
 
+extension UIFont {
+  /// `Font.app` for UIKit's text views, scaled with Dynamic Type.
+  static func app(_ style: UIFont.TextStyle, isBold: Bool = false) -> UIFont {
+    let standard = UITraitCollection(preferredContentSizeCategory: .large)
+    let size = UIFont.preferredFont(forTextStyle: style, compatibleWith: standard).pointSize
+    let font: UIFont
+    if let family = AppFont.current.family, let custom = UIFont(name: family, size: size) {
+      font = UIFontMetrics(forTextStyle: style).scaledFont(for: custom)
+    } else {
+      font = UIFont.preferredFont(forTextStyle: style)
+    }
+    return isBold ? ComposerStyler.with(.traitBold, font) : font
+  }
+}
+
 private extension Font.TextStyle {
   /// The point size at the default Dynamic Type size (Large), which `relativeTo:` scales from.
   var defaultPointSize: CGFloat {
