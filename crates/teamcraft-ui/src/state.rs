@@ -14,9 +14,10 @@ use crate::audio_player::AudioPlayer;
 use crate::backend::Backend;
 use crate::calls::{CallRequest, CallState};
 use crate::lightbox::MediaKey;
+use crate::message_jump::MessageJump;
 use crate::model::{
-  Conversation, ConversationId, FeedPosition, MessageId, PresenceStatus, SpaceId, ThreadId, TimestampMs,
-  User, UserId, id_from_raw,
+  Conversation, ConversationId, MessageId, PresenceStatus, SpaceId, ThreadId, TimestampMs, User, UserId,
+  id_from_raw,
 };
 use crate::navigation::{Step, divider_index, next_unread};
 use crate::prefs::{DmSort, ListGrouping, SidebarLayout, SidebarSort};
@@ -40,9 +41,6 @@ use teamcraft_proto::{CanvasPageId, MeetingId, Role};
 /// How many of the newest messages are searched for the first unread one.
 const UNREAD_SCAN_LIMIT: usize = 500;
 
-/// How long a message opened from search or a link stays highlighted.
-#[cfg(target_arch = "wasm32")]
-const HIGHLIGHT_DURATION: Duration = Duration::from_millis(2_500);
 /// Toasts shown at once; a new one closes the oldest beyond this.
 const MAX_TOASTS: usize = 4;
 /// How long a deleted message can be restored before it is deleted for everyone.
@@ -476,11 +474,10 @@ pub struct AppState {
   /// opens once the data arrives.
   awaits_first_conversation: RwSignal<bool>,
   pub jump_to_latest: RwSignal<u64>,
-  /// A request to scroll a conversation's feed to a message index (jump to date).
-  pub jump_to_index: RwSignal<Option<(ConversationId, usize)>>,
-  /// A jump to a message (search, link, activity, reaction) until the backend told its row
-  /// ([`AppState::resolve_message_jump`]): a backend that pages the feed answers asynchronously.
-  waiting_jump: RwSignal<Option<(ConversationId, MessageId)>>,
+  /// The jump to a message that hasn't arrived yet (`message_jump.rs`).
+  pub(crate) message_jump: RwSignal<Option<MessageJump>>,
+  /// The history a jump to a date asked the server for, so it is asked for once.
+  pub(crate) requested_history: StoredValue<Option<(ConversationId, TimestampMs)>>,
   /// A page of a channel's notes to open, at the user's mention on it (issue #2361): the channel's
   /// header shows its notes, the notes the page, and the page takes the request.
   pub notes_request: RwSignal<Option<NotesRequest>>,
@@ -490,6 +487,8 @@ pub struct AppState {
   pub scroll_anchors: StoredValue<HashMap<ConversationId, usize>>,
   /// A message just opened from search, a link or the activity list; its row lights up briefly.
   pub highlighted: RwSignal<Option<MessageId>>,
+  /// Counts the messages lit up, so an earlier one's timer leaves the next one's light alone.
+  pub(crate) highlight_round: StoredValue<u32>,
   /// The composer a draft was just opened for (#1220), until that composer took the focus.
   opened_draft: StoredValue<Option<(ConversationId, Option<ThreadId>)>>,
   /// A message the composer asked to edit (↑ in the empty composer); its row opens the editor.
@@ -498,7 +497,7 @@ pub struct AppState {
   pub settings_page: RwSignal<SettingsPage>,
   /// The message a link or jump opened in the current conversation: the URL names it until the
   /// user goes somewhere else.
-  linked_message: RwSignal<Option<PermalinkTarget>>,
+  pub(crate) linked_message: RwSignal<Option<PermalinkTarget>>,
   /// A route that names something which hasn't loaded yet.
   pub pending_route: RwSignal<Option<Route>>,
   /// Whether the lists on screen are the server's of this session (its gateway connection caught
@@ -642,12 +641,13 @@ impl AppState {
       pending_creation: RwSignal::new(None),
       awaits_first_conversation: RwSignal::new(start.is_none()),
       jump_to_latest: RwSignal::new(0),
-      jump_to_index: RwSignal::new(None),
-      waiting_jump: RwSignal::new(None),
+      message_jump: RwSignal::new(None),
+      requested_history: StoredValue::new(None),
       notes_request: RwSignal::new(None),
       unread_marker: RwSignal::new(None),
       edit_request: RwSignal::new(None),
       highlighted: RwSignal::new(None),
+      highlight_round: StoredValue::new(0),
       opened_draft: StoredValue::new(None),
       scroll_anchors: StoredValue::new(HashMap::new()),
       settings_page: RwSignal::new(SettingsPage::Section(SettingsTab::DEFAULT)),
@@ -1375,8 +1375,7 @@ impl AppState {
       self.settings.remember_conversation(id);
       self.remember_place(&conversation, id);
       self.linked_message.set(None);
-      // A jump still looking for its row elsewhere is not for this conversation.
-      self.waiting_jump.set(None);
+      self.drop_jump();
     }
     self.view.set(MainView::Conversation(id));
     self.overlay.set(Overlay::None);
@@ -2180,65 +2179,6 @@ impl AppState {
     self.write(|backend| backend.refresh_call_history());
   }
 
-  /// Shows a message: in its thread if it is a reply, else in the conversation, scrolled to it.
-  pub fn open_message(
-    &self,
-    conversation: ConversationId,
-    message: MessageId,
-    maybe_thread: Option<ThreadId>,
-  ) {
-    self.open_conversation(conversation);
-    self.highlight(message);
-    if let Some(thread) = maybe_thread {
-      self.open_thread(conversation, thread);
-    }
-    self.linked_message.set(Some(PermalinkTarget {
-      conversation,
-      message,
-      maybe_thread,
-    }));
-    if maybe_thread.is_some() {
-      self.waiting_jump.set(None);
-      return;
-    }
-    self.waiting_jump.set(Some((conversation, message)));
-    self.resolve_message_jump(conversation);
-  }
-
-  /// Scrolls the conversation's feed to `message` and lights it up (the jump to a reaction).
-  pub fn jump_to_message(&self, conversation: ConversationId, message: MessageId) {
-    self.highlight(message);
-    self.waiting_jump.set(Some((conversation, message)));
-    self.resolve_message_jump(conversation);
-  }
-
-  /// Turns the waiting jump to a message of `conversation` into a jump to its row once the
-  /// backend knows where the row is: an index lookup, never a read of the conversation, and
-  /// independent of the rows the feed has loaded. The feed asks again on every backend change
-  /// while the answer is on its way; a message that is no feed row asks no jump.
-  pub fn resolve_message_jump(&self, conversation: ConversationId) {
-    let Some((target, message)) = self.waiting_jump.get() else {
-      return;
-    };
-    if target != conversation {
-      return;
-    }
-    match self.read(|backend| backend.feed_position(conversation, message)) {
-      FeedPosition::Pending => {},
-      FeedPosition::At(index) => {
-        self.waiting_jump.set(None);
-        self.jump_to_index.set(Some((conversation, index)));
-      },
-      FeedPosition::Absent => self.waiting_jump.set(None),
-    }
-  }
-
-  /// Lights up a message for a moment so the eye finds it after a jump.
-  pub fn highlight(&self, message: MessageId) {
-    self.highlighted.set(Some(message));
-    fade_highlight(*self, message);
-  }
-
   pub fn open_meetings(&self) {
     self.view.set(MainView::Meetings);
     self.panel.set(SidePanel::Closed);
@@ -2843,25 +2783,6 @@ fn push_capped(list: &mut Vec<Toast>, toast: Toast) {
     list.remove(oldest);
   }
 }
-
-/// Takes the highlight of `message` away after [`HIGHLIGHT_DURATION`], unless another message
-/// took it meanwhile.
-#[cfg(target_arch = "wasm32")]
-fn fade_highlight(state: AppState, message: MessageId) {
-  use crate::reactive::SetIfAlive;
-  set_timeout(
-    move || {
-      if state.highlighted.try_get_untracked() == Some(Some(message)) {
-        state.highlighted.set_if_alive(None);
-      }
-    },
-    HIGHLIGHT_DURATION,
-  );
-}
-
-/// Timers run in the page only: host tests keep the highlight.
-#[cfg(not(target_arch = "wasm32"))]
-fn fade_highlight(_state: AppState, _message: MessageId) {}
 
 #[cfg(test)]
 mod tests {
@@ -4179,211 +4100,6 @@ mod tests {
       state.open_conversation(channel);
       assert_eq!(state.rail.get(), RailEntry::Space);
       assert_eq!(state.space.get(), space);
-    }
-  }
-
-  mod message_jump {
-    use std::cell::{Cell, RefCell};
-
-    use teamcraft_client_api::backend::ChatBackend;
-    use teamcraft_client_api::model::{CustomStatus, Message, Space, ThreadSummary, User as UserModel};
-
-    use super::*;
-    use crate::hybrid::Hybrid;
-
-    /// Opened from search before the conversation's feed was loaded (web and desktop page it
-    /// from the core): the list opens at the message once the core told its row, without reading
-    /// the conversation.
-    #[test]
-    fn a_message_far_back_opens_at_its_row_on_the_first_open() {
-      let chat = Rc::new(Paging::default());
-      let backend: Rc<dyn Backend> = Rc::new(Hybrid::over_chat(Rc::clone(&chat)));
-      let state = AppState::new(backend, Settings::for_tests(), None);
-      let (_, channel) = first_channel(&state);
-      let (index, message) = oldest_row(&chat, channel);
-
-      state.open_message(channel, message, None);
-      assert_eq!(state.view.get(), MainView::Conversation(channel));
-      assert_eq!(state.jump_to_index.get(), None, "the row is not known yet");
-
-      chat.is_answered.set(true);
-      state.resolve_message_jump(channel);
-      assert_eq!(state.jump_to_index.get(), Some((channel, index)));
-      assert_eq!(state.highlighted.get(), Some(message));
-      let count = chat.inner.message_count(channel);
-      assert!(
-        chat.reads.borrow().iter().all(|(_, len)| *len < count),
-        "no read of the whole conversation: {:?}",
-        chat.reads.borrow()
-      );
-    }
-
-    #[test]
-    fn a_backend_that_holds_the_feed_jumps_at_once() {
-      let state = test_state();
-      let (_, channel) = first_channel(&state);
-      let message = state.read(|backend| backend.messages(channel, 0, 1))[0].id;
-      state.open_message(channel, message, None);
-      assert_eq!(state.jump_to_index.get(), Some((channel, 0)));
-    }
-
-    #[test]
-    fn a_message_in_a_thread_opens_its_thread_without_a_feed_jump() {
-      let state = test_state();
-      let (_, channel) = first_channel(&state);
-      let root = state.read(|backend| backend.messages(channel, 0, 1))[0].id;
-      let thread = thread_id_of(root);
-      state.open_message(channel, root, Some(thread));
-      assert_eq!(
-        state.panel.get(),
-        SidePanel::Thread {
-          conversation: channel,
-          thread
-        }
-      );
-      assert_eq!(state.jump_to_index.get(), None);
-      state.resolve_message_jump(channel);
-      assert_eq!(state.jump_to_index.get(), None);
-    }
-
-    #[test]
-    fn a_message_that_is_no_feed_row_asks_no_jump() {
-      let chat = Rc::new(Paging::default());
-      let backend: Rc<dyn Backend> = Rc::new(Hybrid::over_chat(Rc::clone(&chat)));
-      let state = AppState::new(backend, Settings::for_tests(), None);
-      let (_, channel) = first_channel(&state);
-      chat.is_answered.set(true);
-      state.open_message(channel, id_from_raw(999_999_999), None);
-      assert_eq!(state.jump_to_index.get(), None);
-      // Nothing waits: a later row of the same ID would not jump.
-      assert_eq!(state.waiting_jump.get(), None);
-    }
-
-    #[test]
-    fn a_waiting_jump_is_dropped_when_another_conversation_opens() {
-      let chat = Rc::new(Paging::default());
-      let backend: Rc<dyn Backend> = Rc::new(Hybrid::over_chat(Rc::clone(&chat)));
-      let state = AppState::new(backend, Settings::for_tests(), None);
-      let (space, channel) = first_channel(&state);
-      let other = state
-        .read(|backend| backend.space_conversations(space))
-        .into_iter()
-        .map(|conversation| conversation.id)
-        .find(|id| *id != channel)
-        .expect("demo data has two channels");
-      let (_, message) = oldest_row(&chat, channel);
-
-      state.open_message(channel, message, None);
-      state.open_conversation(other);
-      chat.is_answered.set(true);
-      state.open_conversation(channel);
-      state.resolve_message_jump(channel);
-      assert_eq!(
-        state.jump_to_index.get(),
-        None,
-        "the user went elsewhere meanwhile"
-      );
-    }
-
-    /// The first row of `conversation`, read from the demo data behind the paging chat.
-    fn oldest_row(chat: &Paging, conversation: ConversationId) -> (usize, MessageId) {
-      (0, chat.inner.messages(conversation, 0, 1)[0].id)
-    }
-
-    /// A chat like the web and desktop core client: the feed's rows arrive page by page (none
-    /// here), and the row of a message is answered asynchronously (once `is_answered`).
-    struct Paging {
-      inner: MockBackend,
-      is_answered: Cell<bool>,
-      reads: RefCell<Vec<(usize, usize)>>,
-    }
-
-    impl Default for Paging {
-      fn default() -> Self {
-        Self {
-          inner: MockBackend::new(NOW),
-          is_answered: Cell::new(false),
-          reads: RefCell::default(),
-        }
-      }
-    }
-
-    impl ChatBackend for Paging {
-      fn feed_position(&self, conversation: ConversationId, message: MessageId) -> FeedPosition {
-        if !self.is_answered.get() {
-          return FeedPosition::Pending;
-        }
-        self.inner.feed_position(conversation, message)
-      }
-
-      fn messages(&self, _conversation: ConversationId, start: usize, len: usize) -> Vec<Message> {
-        self.reads.borrow_mut().push((start, len));
-        Vec::new()
-      }
-
-      fn message_count(&self, conversation: ConversationId) -> usize {
-        self.inner.message_count(conversation)
-      }
-
-      fn me(&self) -> UserModel {
-        self.inner.me()
-      }
-
-      fn user(&self, id: UserId) -> Option<UserModel> {
-        self.inner.user(id)
-      }
-
-      fn users(&self) -> Vec<UserModel> {
-        self.inner.users()
-      }
-
-      fn spaces(&self) -> Vec<Space> {
-        self.inner.spaces()
-      }
-
-      fn space_conversations(&self, space: SpaceId) -> Vec<Conversation> {
-        self.inner.space_conversations(space)
-      }
-
-      fn direct_conversations(&self) -> Vec<Conversation> {
-        self.inner.direct_conversations()
-      }
-
-      fn conversation(&self, id: ConversationId) -> Option<Conversation> {
-        self.inner.conversation(id)
-      }
-
-      fn thread(&self, conversation: ConversationId, thread: ThreadId) -> Vec<Message> {
-        self.inner.thread(conversation, thread)
-      }
-
-      fn followed_threads(&self) -> Vec<ThreadSummary> {
-        self.inner.followed_threads()
-      }
-
-      fn post_message(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, body: &str) {
-        self.inner.post_message(conversation, maybe_thread, body);
-      }
-
-      fn toggle_reaction(&self, conversation: ConversationId, message: MessageId, emoji: &str) {
-        self.inner.toggle_reaction(conversation, message, emoji);
-      }
-
-      fn mark_read(&self, conversation: ConversationId) {
-        self.inner.mark_read(conversation);
-      }
-
-      fn set_favorite(&self, conversation: ConversationId, is_favorite: bool) {
-        self.inner.set_favorite(conversation, is_favorite);
-      }
-
-      fn set_presence(&self, presence: PresenceStatus) {
-        self.inner.set_presence(presence);
-      }
-
-      fn set_custom_status(&self, maybe_status: Option<CustomStatus>) {
-        self.inner.set_custom_status(maybe_status);
-      }
     }
   }
 

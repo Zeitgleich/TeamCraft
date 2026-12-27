@@ -38,6 +38,8 @@ mod desktop_drop;
 #[cfg(feature = "desktop")]
 mod desktop_echo;
 #[cfg(feature = "desktop")]
+mod desktop_message_jump;
+#[cfg(feature = "desktop")]
 mod desktop_perf;
 #[cfg(feature = "desktop")]
 mod desktop_reminders;
@@ -94,6 +96,8 @@ mod web_failed_upload;
 mod web_feed_stability;
 #[cfg(feature = "browser")]
 mod web_guest_store;
+#[cfg(feature = "browser")]
+mod web_message_jump;
 #[cfg(feature = "browser")]
 mod web_mobile;
 #[cfg(feature = "browser")]

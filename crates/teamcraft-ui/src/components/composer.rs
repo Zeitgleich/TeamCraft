@@ -1364,7 +1364,7 @@ pub fn Composer(
         .saturating_sub(index)
         > ON_SCREEN_ROWS
     {
-      state.jump_to_index.set(Some((conversation, index)));
+      state.scroll_to_message(conversation, message);
     }
     state.edit_request.set(Some(message));
     true

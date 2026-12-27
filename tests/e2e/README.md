@@ -54,7 +54,9 @@ four-core runner, most of it the browser tests, which share two ports).
 | `web_directory.rs`      | The directory in the web client: people cards, the Channels tab, resending and revoking an invitation |
 | `web_single_image.rs`   | One picture of an album in the web client: tile menu, a quote with its picture that opens it, a forward of it alone |
 | `web_reminders.rs`      | "Remind me" and `/remind` in the web client, the list, and one reminder moved, shown and dismissed across two devices |
+| `web_message_jump.rs`   | Search page, quick search, permalink, date and thread replies open at the message on the first try, far back in 1,500 messages, with prompt and late answers of the core (#2829); `E2E_JUMP_TRACE=1` prints where the list stood per frame |
 | `desktop_perf.rs` (`desktop`) | The Linux desktop app on a large workspace, visible and closed to the tray: CPU, wakeups, memory per process, the server's requests (#1022) |
+| `desktop_message_jump.rs` (`desktop`) | A search hit far back opens at the message on the first try in the Linux desktop app (#2829) |
 | `desktop_downloads.rs` (`desktop`) | The downloads button stays in the top bar through a restart into a catch-up, also the first start after an update (`E2E_DESKTOP_PREVIOUS_BIN`, #2338) |
 | `desktop_reminders.rs` (`desktop`) | A reminder set on another device comes due in the Linux desktop app, and "Done" there finishes it everywhere |
 | `desktop_drop.rs` (`desktop`)      | 22 photos dragged from a file manager onto the Linux app over XDND (`drag/drag_files.py`, Xvnc): chips at once, no frozen frames, one album with thumbnails, no file names as text, a restart mid-send (#2526) |
