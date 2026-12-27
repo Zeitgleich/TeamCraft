@@ -26,7 +26,7 @@ crates/vendor/wasm_split_cli_support` shows every change since.
 1. `Options::isolated_splits`: split modules whose downloads merging never grows. A chunk merges
    only with one that the same isolated splits need, and into the main module only when all of them
    need it (`merge::may_merge`). Empty, nothing changes. `teamcraft-web-bundle` names `calls`,
-   `engine`, `guest` and `session` (what the web budgets count).
+   `engine`, `guest`, `session` and `sql_store` (what the web budgets count).
 2. `compute_split_modules` and `merge_chunks` take the isolated splits (by name, then by index).
 3. `Options::internal_exports` (and `--internal-export` in the CLI): exported functions that
    nothing outside the module calls. rustc exports every `#[no_mangle] extern "C"` function of a

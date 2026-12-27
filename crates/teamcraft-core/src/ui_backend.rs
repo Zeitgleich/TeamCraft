@@ -648,9 +648,9 @@ pub enum CoreCommand {
 }
 
 /// The part of the web app that runs a [`CoreCommand`] (#1413). The app every page loads, a guest's
-/// meeting included, runs the shared commands. The others only come from places of a member's app
-/// that are split modules of their own (teamcraft-ui `areas.rs`), and they run in that module, so
-/// their engine code loads with it instead of with every page. Other targets are one program:
+/// meeting included, runs the shared commands. The others only come from places of a member's app,
+/// and they run in split modules of their own (teamcraft-ui `areas.rs`), so their engine code loads
+/// when one is first asked for instead of with every page. Other targets are one program:
 /// [`Client::run_ui_command`] runs every part.
 ///
 /// [`Client::run_ui_command`]: crate::Client::run_ui_command
@@ -659,19 +659,19 @@ pub enum CommandPart {
   /// What a guest's meeting or a member's first screen may ask for.
   Shared,
   /// Spaces and channels, their members, roles and invitations: the workspace dialogs, a channel's
-  /// settings and the administration console (`workspace`).
+  /// settings and the administration console (`workspace_engine`).
   Workspace,
-  /// The organization's call backgrounds, which only the administration console changes (`admin`).
+  /// The organization's call backgrounds, which only the administration console changes (`admin_engine`).
   Admin,
   /// This user's devices and who sees when they were last online: the security settings
-  /// (`settings`, #1462).
+  /// (`settings_engine`, #1462).
   Settings,
-  /// A file's share links: the share link dialog (`dialogs`, #1462).
+  /// A file's share links: the share link dialog (`dialogs_engine`, #1462).
   Dialogs,
   /// What only a member's page asks for: the status, favorites, scheduled messages, saved searches,
   /// the directory and call history, and a host's side of meetings (their chats, the lobby, the
-  /// hosts). It runs in the signed-in app's module (`session`), which a member's page has from the
-  /// start and a meeting guest's never loads (#1462).
+  /// hosts). It runs in the browser core's module (`engine`) of the signed-in app's build; the guest
+  /// build has none of it (#1462).
   Member,
   /// The calendars (docs/calendar.md): their reads, writes and sync run in a module of their own
   /// (`calendar_engine`), which a member's page loads after its start and a meeting guest's never

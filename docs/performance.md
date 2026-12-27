@@ -3091,6 +3091,60 @@ desktop could load the effects' model as NNEF like the browser (no ONNX parser, 
 about 3 MB of code), the remaining split areas whose engine parts the desktop never runs
 (`workspace`, `settings`, `admin`, `dialogs`), and the macOS and Windows builds (not measured here).
 
+### Desktop on Linux: the engine out of the signed-in app (issue #2412)
+
+By 2026-12-27 the desktop page compiled 11.88 MB at its start again (#2384 had left 11.32 MB), 0.02 MB
+below its budget. By function name (the build's names map), about 4 MB of it was the browser's
+client core: a member's commands (`member_command`) and the member rounds of the upkeep
+(`member_rounds`) were split points of the signed-in app's module (`session`), put there in the days
+when that kept them out of a guest's download. They reach most of `Client`, MLS and the store. The
+desktop app's core runs in the shell, so its page compiled them for nothing.
+
+- **A member's commands and rounds** are in the core's own module, `engine`. Guests start a build of
+  their own since #2571, which has neither, so nothing speaks for `session` any more.
+- **The engine parts of the places** have modules without views: `workspace_engine`,
+  `settings_engine`, `admin_engine`, `dialogs_engine` (like `calendar_engine`). Opening those places
+  on the desktop loads their views only: the workspace dialogs 2.36 -> 1.41 MB, the settings
+  2.81 -> 2.05 MB, the console 3.91 -> 3.56 MB beyond what the page has. In a browser the core's
+  worker loads no views for a command any more; the first command of a place loads its module, where
+  the open place had it already.
+- **`sql_store` is an isolated split** (`teamcraft-web-bundle`): with the engine moved, merging put
+  code of other modules into its chunks (+23 kB gzip).
+- `engine_parts.rs` holds which module runs what.
+
+Release `trunk build` in the e2e web image, `main` 9ceade8ad and the branch:
+
+| Download (gzip -9 unless said)              | `main`       | Branch      | Delta        |
+|---------------------------------------------|--------------|-------------|--------------|
+| **Desktop page at its start**, uncompressed | 11,884,167 B | 7,791,398 B | -4,092,769 B |
+| Signed-in first visit                       | 6,836,975 B  | 6,811,197 B | -25,778 B    |
+| Of it the signed-in app (pack)              | 3,980,286 B  | 2,366,178 B | -1,614,108 B |
+| Of it the browser core                      | 1,083,974 B  | 2,682,867 B | +1,598,893 B |
+| Of it the SQL store                         | 589,443 B    | 569,220 B   | -20,223 B    |
+| A guest's meeting                           | 7,394,620 B  | 7,395,215 B | +595 B       |
+
+While an engine module can't load (offline before it was cached, or a deploy in between with no service
+worker keeping the old release), its command fails as a network error before anything ran, and the next
+try loads the module again. The member commands can't fail that way: they are in the module the core
+itself runs from.
+
+`desktop_perf` with the large workspace, WebKitGTK 2.54.5, each run alone in its measured part, on a
+machine that was also building (load about 14). MiB; PSS, with the anonymous part in brackets:
+
+| Run      | Shown, whole app | In the tray   | The page, shown | Shell, shown |
+|----------|------------------|---------------|-----------------|--------------|
+| `main` 1 | 497.9 (329.3)    | 484.1 (315.1) | 323.4 (245.6)   | 151.4 (71.3) |
+| Branch 1 | 485.4 (315.9)    | 479.2 (310.6) | 310.6 (232.6)   | 151.6 (71.0) |
+| Branch 2 | 494.5 (319.0)    | 486.0 (312.5) | 317.7 (234.8)   | 153.3 (72.1) |
+
+`main` has one run so far; two repeats are under way. The branch's PSS differs by 9 MiB between its own
+runs, so only the page's anonymous memory (-11 to -13 MiB) is clearly outside that spread. The start and
+the channel switch show no loss (first channel after 9.0 s on `main`, 5.1 and 3.0 s on the branch; switch
+p50 126 against 114 and 115 ms), but the load moves both too much to call them a gain.
+
+The app stays about 85 to 95 MiB over its budget of 400 MiB. `main` itself grew since November (451 to
+464 MiB then, the page from 285 to 323 MiB); why isn't known yet.
+
 ### The AVIF decoder in the native core (issue #2588)
 
 The apps' core decodes AVIF itself (`thumbnail/avif.rs`, feature `avif`: `mp4parse`, `rav1d`
@@ -4407,7 +4461,7 @@ the chunks that load later. The limit:
 | A guest in a meeting: gzip -9 total  | 7,500,000 B  | fails; warns from 95 % (7.13 MB) |
 | Signed-in first visit: gzip -9 total | 7,000,000 B  | fails; warns from 95 % (6.65 MB) |
 | The call module: gzip -9             | 2,100,000 B  | fails                            |
-| Desktop page's start: uncompressed   | 11,900,000 B | fails                            |
+| Desktop page's start: uncompressed   | 8,000,000 B  | fails                            |
 
 #### The guest's own build (#2571, 2026-12-14)
 
@@ -4881,7 +4935,9 @@ still carried for nothing was the engine's command dispatch for what only a memb
   their chats, the lobby, letting people and guests in, the guest link and key code, the hosts,
   "add to call" and accepting a moved call). They run in the signed-in app's module
   (`areas::member_command`, in `session`), which a member's page has from the start. None of the
-  places that send them is a guest's; a guest who sent one would load that module for it.
+  places that send them is a guest's; a guest who sent one would load that module for it. (Since
+  #2412 these and the parts below are in engine modules without views, see "The engine out of the
+  signed-in app".)
 - **The security settings' devices and the last-seen choice** (`CommandPart::Settings`) run in
   `settings`, the share links (`CommandPart::Dialogs`: making one, with its password's key
   derivation, listing and revoking them) in `dialogs`, next to the views that ask for them.
@@ -4949,7 +5005,8 @@ the tick checked the workspace (it marks them due), roles and leavers on every t
 each paced by its own state. A meeting guest's device runs none of them: its page never calls the
 split point, and `run_member_rounds` does nothing on a guest device. While the module can't load
 (offline before it was cached, a deploy in between) the rounds wait and the workspace's signing
-stays due; the signed-in app is in the same module, so its page shows that it didn't load.
+stays due; the signed-in app is in the same module, so its page shows that it didn't load. (Since
+#2412 the rounds are in the browser core's module, `engine`; the guest build has none of them.)
 
 The rounds are left out by type (`LeftToHost`), not by a constant flag: an `.await` behind
 `if false` stays in the async state machine, and the splitter (`wasm_split_cli_support`) then

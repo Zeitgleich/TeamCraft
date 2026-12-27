@@ -57,13 +57,16 @@ const SESSION_MODULE: &str = "session";
 /// The browser's core (teamcraft-ui `areas::run_core`, #2384): every browser page that starts its
 /// core loads it, the desktop app's page never does.
 const ENGINE_MODULE: &str = "engine";
+/// The encrypted SQLite store (teamcraft-ui `areas::open_sql_store`): every browser's core opens its
+/// store with it.
+const SQL_STORE_MODULE: &str = "sql_store";
 /// The split modules whose downloads the web budgets watch (robustness.md, "Download size";
-/// scripts/check-web-size.py): what a guest's meeting loads (`guest`, `calls`, the engine) and the
-/// signed-in app. wasm-split merges small shared chunks to save requests, with one load chance for
+/// scripts/check-web-size.py): what a guest's meeting loads (`guest`, `calls`, the engine, its store)
+/// and the signed-in app. wasm-split merges small shared chunks to save requests, with one load chance for
 /// every split; it took code only a member's area (the calendar's engine, the workspace dialogs)
 /// shares with one of these into a chunk they import. Merging never grows what these download
 /// (crates/vendor/wasm_split_cli_support/VENDORED.md).
-const ISOLATED_SPLITS: &[&str] = &["calls", ENGINE_MODULE, "guest", SESSION_MODULE];
+const ISOLATED_SPLITS: &[&str] = &["calls", ENGINE_MODULE, "guest", SESSION_MODULE, SQL_STORE_MODULE];
 /// Exports no JavaScript calls: rustc exports every `#[no_mangle] extern "C"` function of the app,
 /// and sqlite-wasm-rs has those for SQLite's libc and OS hooks (`web-sqlite`). As roots of the main
 /// module, `sqlite3_os_init` kept all of SQLite there (it reaches `sqlite3_initialize`), although
