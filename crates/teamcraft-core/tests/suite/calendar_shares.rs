@@ -70,6 +70,33 @@ async fn a_reader_sees_the_whole_calendar_and_changes_nothing() {
   assert!(maybe_stored(&carol.store, calendar).is_none());
 }
 
+/// The server lists a shared calendar before the owner's device has added Bob's to the group: a list
+/// read in between waits for access, and joining the group ends that by itself.
+#[tokio::test]
+async fn a_list_read_before_the_group_is_read_again_after_joining() {
+  let (_server, mut alice, mut bob, _carol) = team().await;
+  let calendar = default_calendar(&mut alice).await;
+  let entry = write(&mut alice, calendar, "Dentist").await;
+  let bob_id = bob.client.user_id();
+  alice
+    .client
+    .share_calendar(calendar, bob_id, CalendarShareLevel::Read)
+    .await
+    .unwrap();
+  bob.client.sync_calendars(true).await.unwrap();
+  assert!(stored(&bob.store, calendar).is_waiting_for_access);
+  assert!(!bob.client.are_calendars_stale().unwrap());
+
+  bob.client.sync_welcomes().await.unwrap();
+  assert!(bob.client.are_calendars_stale().unwrap());
+  bob.client.sync_calendars(false).await.unwrap();
+  assert!(!stored(&bob.store, calendar).is_waiting_for_access);
+
+  // The owner's device seals what was there before for the group after that.
+  finish(&mut [&mut alice, &mut bob]).await;
+  assert_eq!(title(&bob.store, calendar, entry), Some("Dentist".into()));
+}
+
 /// With "Edit" Bob writes and deletes like the owner; both see each other's changes.
 #[tokio::test]
 async fn an_editor_writes_and_deletes() {
