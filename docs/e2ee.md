@@ -23,6 +23,10 @@ There are no "unverified session" warnings for normal device additions, because 
 cross-signed by the user's identity key (§3). Comparing verification codes is optional, like in
 WhatsApp or Threema.
 
+The changed key shows as a banner in the conversations with that person on desktop and web, and
+under Settings > Security on the phones. When an app notices the change, and what accepting it does,
+is in §3 ("A changed identity key").
+
 ## 2. Keys
 
 | Key                                                | Owner                         | Purpose                                                                |
@@ -71,6 +75,20 @@ key only keeps the passwords out of database dumps and backups ([admin.md](admin
   device list through `GET /users/{id}/enrollment`, which answers with whichever of the two the user
   has published (neither before their first device is enrolled) instead of a 404; against a server
   without it they fall back to the single endpoints.
+- **A changed identity key** is never taken over by itself. An app keeps the pinned key in use and
+  tells the user once it sees another one:
+  - *When it looks.* Whenever it reads a person's device list, which it does before it lets their
+    devices in anywhere: the answer carries the key the server shows now, so the look costs no request
+    of its own. A key pinned without an attestation is also compared at its recheck (§3.1). Messages
+    and calls ask the server about nobody, also not while a change waits for the user. A key the server
+    shows but never uses is noticed at the next such read, not before; until then it lets nobody in.
+  - *What it asks first.* Once per new key it reads the encryption resets (§6.7), so a key the admins
+    already vouched for is taken by the rules of §6.7.2 and the user is asked nothing. While the resets
+    can't be read (offline), the change isn't shown yet; the next look asks again. A key the verified
+    roster names for the person is no change either.
+  - *When it is over.* If the server shows the pinned key again, the change is dropped.
+  - *Accepting it* names the fingerprint the user was shown. If the server shows yet another key by the
+    time they accept, the app refuses, keeps the pinned key and shows the current one to compare.
 - **Removals need a signer.** A removal the server reports (an admin's "remove from all chats", a
   revoked device) is only a hint; clients don't sign a removal on the server's word. The device that revokes signs
   (above); an admin removes people with a signed change any member commits, also in conversations the
@@ -139,8 +157,8 @@ That makes it a second, independent trust anchor:
 - **Keys pinned before** stay pinned in both modes, so turning this on never locks anybody out. A key
   pinned without an attestation is looked at again when it is next needed, at most once a day
   (`ClientSettings::attestation_recheck`): once a valid attestation of the *same* key is there, it
-  counts as attested. A different key is never taken this way; it stays a key change the user decides
-  on (§3).
+  counts as attested. A different key is never taken this way, whether the pinned one was attested or
+  not; it is a key change the user decides on (§3).
 - **What users see:** the contact's verification dialog says whether the identity provider confirmed
   the key, or that the app took it as the server handed it out and comparing the safety number is the
   way to be sure.
@@ -6685,9 +6703,15 @@ restored together with them on a new device.
 - **Trust decisions travel too.** The identity keys the user's devices pinned and the workspace root
   of trust are account data. A new or linked device starts with them instead of trusting the server
   on first use again: it verifies colleagues' credentials with the inherited pins and refuses a
-  forged genesis roster. A key change the user accepted on one device is a newer entry and reaches
-  the others. Where a device's pin and the account data differ, the account data counts, so every app
-  accepts a change through `accept_identity_change` (§6.7.2), never by writing the device's pin alone. The root's fingerprint is available for comparing (admin.md §2.3).
+  forged genesis roster. A key change the user accepted on one device reaches the others: the
+  replaced key is noted as retired, and between two pins a key that isn't retired wins against one
+  that is, whatever the devices' clocks say. If both or neither are retired, the later pin wins; a
+  decision is always stamped later than the pin it replaces, and on a tie every device keeps the
+  same one. Two devices that each pinned a different key on first use, before they heard of each
+  other, made no decision: there the later one counts. Where a device's pin and the account data
+  differ, the account data counts, so every app accepts a change through `accept_identity_change`
+  (§6.7.2), never by writing the device's pin alone. The root's fingerprint is available for
+  comparing (admin.md §2.3).
 - **Group epoch floors.** Per conversation, the newest MLS epoch in which one of the user's devices
   switched the content key; merging keeps the higher one. A new device of the user doesn't join a
   group from information older than that (§4.6).
@@ -7209,7 +7233,12 @@ device that was away until after the admin left falls back to the user's own dec
 **What the device then does**, in one group of writes (§9.5): pins `K_new` (attested or confirmed), notes `K_old` as
 **retired**, and drops the stored signed device list of the person, as the new identity's list starts again. Retired
 keys travel in the account data (§6.4) and are never pinned again by a reset. A device that never pinned the person
-takes `K_new` as any first pin (§3.1). The manual way (`accept_identity_change`) does the same writes.
+takes `K_new` as any first pin (§3.1). The manual way (`accept_identity_change`, with the fingerprint the user
+compared, §3) does the same writes.
+
+An app that sees `K_new` before it heard of the reset reads the resets before it tells the user of a change (§3). A
+person who enrolled again but whom nobody vouched for yet shows as a changed key; an admin's confirmation ends that by
+itself.
 
 **What a retired key still counts for.** In a group that still holds a leaf the retired key certified, it speaks for
 the person **in that group only**, until the commit that removes the leaf: what was committed before has to be

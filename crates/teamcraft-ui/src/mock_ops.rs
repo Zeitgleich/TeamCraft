@@ -1199,8 +1199,12 @@ impl SecurityBackend for MockBackend {
     })
   }
 
-  fn acknowledge_key_change(&self, conversation: ConversationId) {
-    self.ops.borrow_mut().acknowledged_key_changes.push(conversation);
+  fn acknowledge_key_change(&self, shown: &KeyChange) {
+    self
+      .ops
+      .borrow_mut()
+      .acknowledged_key_changes
+      .push(shown.conversation);
   }
 
   fn my_identity_fingerprint(&self) -> String {
@@ -1822,8 +1826,8 @@ mod tests {
   fn key_change_can_be_acknowledged() {
     let backend = MockBackend::new(NOW);
     let conversation = id_from_raw(dm_first() + 2);
-    assert!(backend.key_change(conversation).is_some());
-    backend.acknowledge_key_change(conversation);
+    let shown = backend.key_change(conversation).unwrap();
+    backend.acknowledge_key_change(&shown);
     assert!(backend.key_change(conversation).is_none());
   }
 

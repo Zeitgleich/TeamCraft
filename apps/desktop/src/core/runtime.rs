@@ -2438,8 +2438,10 @@ impl Core {
         }
         return Ok(());
       },
-      ChatAction::AcceptKeyChange { user } => {
-        return client.accept_identity_change(*user).map_err(describe_failure);
+      ChatAction::AcceptKeyChange { user, fingerprint } => {
+        return client
+          .accept_identity_change(*user, fingerprint)
+          .map_err(describe_failure);
       },
       ChatAction::PublishPolicy {
         base,

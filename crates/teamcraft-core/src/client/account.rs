@@ -1,5 +1,6 @@
 //! Saved items, drafts and saved searches (account data inside the key bag, e2ee.md §6.4).
 
+use teamcraft_crypto::identity::{IdentityFingerprint, IdentityPublicKey};
 use teamcraft_crypto::key_bag::EncryptedKeyBag;
 
 use super::Client;
@@ -163,15 +164,73 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
   }
 
-  /// Accepts a changed identity key the server reported for `user` (after the user compared it):
-  /// this device and, through the account data, the user's other devices use it from now on.
-  pub fn accept_identity_change(&mut self, user: UserId) -> Result<(), CoreError> {
-    let maybe_new_key = records::pinned_identities(&self.store)?
-      .remove(&user)
-      .and_then(|entry| entry.maybe_changed_to);
-    let Some(new_key) = maybe_new_key else {
-      return Ok(());
+  /// Compares the identity key the server shows for `user` with the one pinned here, and records a
+  /// changed one for the user to decide on (e2ee.md §3); the pinned key stays in use. A key the admins
+  /// vouched for after an encryption reset is no question for the user (§6.7.2), so the resets are
+  /// read first, once per new key; the answer is that key if it is pinned now.
+  pub(super) async fn note_published_key(
+    &mut self,
+    user: UserId,
+    published: &[u8],
+  ) -> Result<Option<[u8; 32]>, CoreError> {
+    let Some(pinned) = records::pinned_identity(&self.store, user)? else {
+      return Ok(None);
     };
+    let published = identity_key_of(user, published)?;
+    // What the owners signed for an owner or admin counts before any pin.
+    let is_expected =
+      published == pinned.public_key || self.workspace()?.roster_identities().get(&user) == Some(&published);
+    if is_expected {
+      if pinned.maybe_changed_to.is_some() {
+        let entry = records::PinnedIdentity {
+          maybe_changed_to: None,
+          ..pinned
+        };
+        records::pin_identity(&self.store, user, &entry)?;
+      }
+      return Ok(None);
+    }
+    if pinned.maybe_changed_to == Some(published) || user == self.account.user_id {
+      return Ok(None);
+    }
+    if !self.has_read_resets_again().await? {
+      // Nobody's devices are let in by the new key meanwhile; the next look asks again.
+      tracing::debug!(user_id = %user, "a changed identity key waits for the encryption resets");
+      return Ok(None);
+    }
+    let Some(pinned) = records::pinned_identity(&self.store, user)? else {
+      return Ok(None);
+    };
+    if pinned.public_key == published {
+      return Ok(Some(published));
+    }
+    tracing::warn!(user_id = %user, "identity key changed on the server; keeping the pinned key");
+    let entry = records::PinnedIdentity {
+      maybe_changed_to: Some(published),
+      ..pinned
+    };
+    records::pin_identity(&self.store, user, &entry)?;
+    Ok(None)
+  }
+
+  /// Accepts the changed identity key of `user` that was shown as `shown_fingerprint`, after the user
+  /// compared it: this device and, through the account data, the user's other devices use it from now
+  /// on. The server may have shown another key since, which nobody compared: that one is refused.
+  pub fn accept_identity_change(&mut self, user: UserId, shown_fingerprint: &str) -> Result<(), CoreError> {
+    let is_shown = |key: &[u8; 32]| {
+      shown_fingerprint
+        .parse::<IdentityFingerprint>()
+        .is_ok_and(|shown| IdentityPublicKey::from_bytes(*key).fingerprint() == shown)
+    };
+    let pinned = records::pinned_identity(&self.store, user)?.ok_or(CoreError::NotTheShownKey(user))?;
+    if is_shown(&pinned.public_key) {
+      // Accepted already, by a second click or on another device.
+      return Ok(());
+    }
+    let new_key = pinned
+      .maybe_changed_to
+      .filter(is_shown)
+      .ok_or(CoreError::NotTheShownKey(user))?;
     self.replace_pin(user, new_key, false)
   }
 
@@ -183,7 +242,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     new_key: [u8; 32],
     is_attested: bool,
   ) -> Result<(), CoreError> {
-    let maybe_old = records::pinned_identities(&self.store)?.remove(&user);
+    let maybe_old = records::pinned_identity(&self.store, user)?;
     let entry = records::PinnedIdentity {
       public_key: new_key,
       maybe_changed_to: None,
@@ -365,4 +424,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 pub fn stored_account_data(store: &impl LocalStore) -> Result<AccountData, CoreError> {
   let _step = crate::timing::step("account_data_read");
   Ok(records::get_json(store, Table::Account, ACCOUNT_DATA_KEY)?.unwrap_or_default())
+}
+
+/// The identity key of `user` as the server sent it.
+pub(super) fn identity_key_of(user: UserId, bytes: &[u8]) -> Result<[u8; 32], CoreError> {
+  bytes
+    .try_into()
+    .map_err(|_| CoreError::Corrupt(format!("identity key of {user} has the wrong size")))
 }

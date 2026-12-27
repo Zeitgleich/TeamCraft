@@ -160,6 +160,9 @@ enum CoreFailure: Equatable {
   /// The conversation (or a channel of the space) is under legal hold and can't be deleted until an
   /// owner releases the hold (docs/data-export.md §4.2).
   case legalHold
+  /// The changed security code the user accepted is not the one the server shows by now: compare the
+  /// current one (docs/e2ee.md §3).
+  case notTheShownKey
   /// An admin is resetting this person's encryption, or did after this sign-in (docs/e2ee.md §6.7).
   case encryptionResetRunning, encryptionResetSignIn
   /// The call needs the conversation's encryption group, which this device is not in yet: try again shortly.
@@ -210,6 +213,8 @@ enum CoreFailure: Equatable {
       self = .tooLarge
     } else if name.hasPrefix("legalhold") {
       self = .legalHold
+    } else if name.hasPrefix("nottheshownkey") {
+      self = .notTheShownKey
     } else if name.hasPrefix("encryptionresetrunning") {
       self = .encryptionResetRunning
     } else if name.hasPrefix("encryptionresetsignin") {

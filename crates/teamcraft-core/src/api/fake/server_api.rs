@@ -36,7 +36,8 @@ use teamcraft_proto::{
   SyncHeadsResponse, TestPushResponse, ThreadId, UnreadResponse, UpdateCategoryRequest,
   UpdateConversationMemberRequest, UpdateConversationRequest, UpdateDeviceRequest,
   UpdateScheduledMessageRequest, UpdateSpaceRequest, UploadIdentityKeyRequest, UploadKeyPackagesRequest,
-  UserId, UserSummary, WebPushKeyResponse, WorkspaceLogEntryResponse, WorkspaceLogKind,
+  UserEnrollmentResponse, UserId, UserSummary, WebPushKeyResponse, WorkspaceLogEntryResponse,
+  WorkspaceLogKind,
 };
 
 use super::members::privacy_of;
@@ -48,7 +49,7 @@ impl ServerApi for FakeServerApi {
   type Rendezvous = FakeRendezvous;
 
   async fn list_identity_resets(&self, after: u64) -> Result<ListIdentityResetsResponse, ApiError> {
-    self.with(|state, _| Ok(state.list_identity_resets(after)))
+    self.with(|state, _| state.list_identity_resets(after))
   }
 
   async fn start_identity_reset(
@@ -191,8 +192,13 @@ impl ServerApi for FakeServerApi {
     self.answer_identity_key(user).await
   }
 
-  async fn device_list(&self, user: UserId) -> Result<Option<DeviceListResponse>, ApiError> {
-    self.with(|state, _| Ok(state.device_lists.get(&user).cloned()))
+  async fn enrollment(&self, user: UserId) -> Result<UserEnrollmentResponse, ApiError> {
+    self.with(|state, _| {
+      Ok(UserEnrollmentResponse {
+        maybe_identity_key: state.identity_keys.get(&user).cloned(),
+        maybe_device_list: state.device_lists.get(&user).cloned(),
+      })
+    })
   }
 
   async fn put_device_list(&self, request: &PutDeviceListRequest) -> Result<DeviceListResponse, ApiError> {

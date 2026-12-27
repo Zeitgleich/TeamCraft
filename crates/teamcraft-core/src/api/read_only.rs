@@ -141,8 +141,8 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.inner.identity_key(user)
   }
 
-  fn device_list(&self, user: UserId) -> impl Future<Output = Result<Option<DeviceListResponse>, ApiError>> {
-    self.inner.device_list(user)
+  fn enrollment(&self, user: UserId) -> impl Future<Output = Result<UserEnrollmentResponse, ApiError>> {
+    self.inner.enrollment(user)
   }
 
   fn put_device_list(

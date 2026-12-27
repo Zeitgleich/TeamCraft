@@ -1019,9 +1019,11 @@ pub enum ChatAction {
   SetAttention {
     is_attentive: bool,
   },
-  /// The user compared the keys and accepts the contact's new identity key.
+  /// The user compared the keys and accepts the contact's new identity key: the one with the
+  /// fingerprint they were shown, and no other the server may have shown since (e2ee.md §3).
   AcceptKeyChange {
     user: UserId,
+    fingerprint: String,
   },
   /// An admin adds themselves to a conversation (subject to the policy's `admin_self_join`).
   AdminJoinChannel {

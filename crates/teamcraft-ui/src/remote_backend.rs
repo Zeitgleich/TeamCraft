@@ -3992,8 +3992,11 @@ impl ChatBackend for RemoteChat {
     self.mirror.borrow().snapshot.security.maybe_push_content.clone()
   }
 
-  fn accept_key_change(&self, user: UserId) {
-    self.act(ChatAction::AcceptKeyChange { user });
+  fn accept_key_change(&self, user: UserId, shown_fingerprint: String) {
+    self.act(ChatAction::AcceptKeyChange {
+      user,
+      fingerprint: shown_fingerprint,
+    });
     // The pin changed in the core; read it back right away so the banner goes.
     self.queue_refresh();
   }

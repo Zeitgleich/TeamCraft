@@ -802,15 +802,17 @@ private fun KeyChanges(viewModel: MainViewModel) {
   val changes by viewModel.storeChanges.any.collectAsState()
   var snapshot by remember { mutableStateOf<ChatSnapshot?>(null) }
   LaunchedEffect(changes) { snapshot = viewModel.readChat { snapshot() } }
-  val changed = snapshot?.security?.contacts.orEmpty().filter { it.maybeNewFingerprint != null }
+  val changed = snapshot?.security?.contacts.orEmpty().mapNotNull { contact ->
+    contact.maybeNewFingerprint?.let { contact.user to it }
+  }
   if (changed.isEmpty()) return
   SettingsGroup(R.string.key_changes_title) {
-    for (contact in changed) {
+    for ((user, newFingerprint) in changed) {
       row { shapes ->
         SettingsContentRow(shapes) {
-          Text(snapshot?.name(contact.user).orEmpty(), style = MaterialTheme.typography.titleSmall)
-          Text(stringResource(R.string.key_changes_new, contact.maybeNewFingerprint.orEmpty()), fontFamily = FontFamily.Monospace)
-          OutlinedButton(onClick = { viewModel.act(ChatActions.acceptKeyChange(contact.user)) }) {
+          Text(snapshot?.name(user).orEmpty(), style = MaterialTheme.typography.titleSmall)
+          Text(stringResource(R.string.key_changes_new, newFingerprint), fontFamily = FontFamily.Monospace)
+          OutlinedButton(onClick = { viewModel.act(ChatActions.acceptKeyChange(user, newFingerprint)) }) {
             Text(stringResource(R.string.key_changes_accept))
           }
         }

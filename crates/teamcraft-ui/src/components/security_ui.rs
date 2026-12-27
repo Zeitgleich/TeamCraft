@@ -599,6 +599,7 @@ pub fn KeyChangeBanner(conversation: ConversationId) -> impl IntoView {
       .map(|user| user.display_name)
       .unwrap_or_default();
     let name_for_text = name.clone();
+    let accept = move |_| state.write(|backend| backend.acknowledge_key_change(&change));
     Some(view! {
       <div class="key-banner" role="alert">
         <Icon name=IconName::Alert />
@@ -609,7 +610,7 @@ pub fn KeyChangeBanner(conversation: ConversationId) -> impl IntoView {
         <button class="btn btn-small" on:click=move |_| state.overlay.set(Overlay::VerifyKey(conversation))>
           {move || i18n.t("key-verify")}
         </button>
-        <button class="btn btn-small" on:click=move |_| state.write(|backend| backend.acknowledge_key_change(conversation))>
+        <button class="btn btn-small" on:click=accept>
           {move || i18n.t("key-accept")}
         </button>
       </div>
@@ -634,6 +635,11 @@ pub fn VerifyKeyDialog(conversation: ConversationId) -> impl IntoView {
     .unwrap_or_default();
   let old = group_fingerprint(&change.old_fingerprint);
   let new = group_fingerprint(&change.new_fingerprint);
+  // The change as it is on screen: if the server shows another key by now, the core refuses.
+  let accept = move |_| {
+    state.write(|backend| backend.acknowledge_key_change(&change));
+    state.close_overlay();
+  };
 
   view! {
     <Modal labelled_by="verify-title" class="modal-small">
@@ -656,10 +662,7 @@ pub fn VerifyKeyDialog(conversation: ConversationId) -> impl IntoView {
         <button
           class="btn btn-primary"
           data-autofocus
-          on:click=move |_| {
-            state.write(|backend| backend.acknowledge_key_change(conversation));
-            state.close_overlay();
-          }
+          on:click=accept
         >
           {move || i18n.t("key-mark-verified")}
         </button>

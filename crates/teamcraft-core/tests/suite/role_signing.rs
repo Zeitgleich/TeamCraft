@@ -1805,7 +1805,6 @@ mod key_attestation {
   //! Identity keys attested by the provider the owners pinned (e2ee.md §3.1, issue #1279).
   use teamcraft_core::ClientSettings;
   use teamcraft_core::api::ServerApi as _;
-  use teamcraft_core::clock::ManualClock;
   use teamcraft_core::records::{PinnedIdentity, pinned_identities};
   use teamcraft_core::store::{LocalStore as _, Table};
   use teamcraft_proto::{ConversationId, Id as _, KeyAttestationMode};
@@ -2065,6 +2064,46 @@ mod key_attestation {
     assert!(!pin.is_attested);
   }
 
+  #[tokio::test]
+  async fn a_change_of_an_attested_key_is_noticed_too() {
+    let world = World::new();
+    let (mut alice, mut bob) = world.owner_and_peer("Bob").await;
+    make_admin(&world, &mut alice, &mut bob).await;
+    let bob_id = bob.client.user_id();
+    add_to_new_channel(&mut alice, bob_id).await.unwrap();
+    let attested = pin_of(&alice, bob_id);
+    assert!(attested.is_attested);
+    let other_key = teamcraft_crypto::identity::IdentityKeyPair::generate(&mut rand_core::OsRng).public_key();
+    world
+      .server
+      .replace_identity_key(bob_id, other_key.as_bytes().to_vec());
+
+    let _ = add_to_new_channel(&mut alice, bob_id).await;
+
+    let pin = pin_of(&alice, bob_id);
+    assert_eq!(pin.public_key, attested.public_key);
+    assert_eq!(pin.maybe_changed_to, Some(*other_key.as_bytes()));
+  }
+
+  /// The owners' word counts before a pin: a key they signed for an admin is no question for the user.
+  #[tokio::test]
+  async fn a_key_the_owners_signed_is_no_change() {
+    let world = World::new();
+    let (mut alice, mut bob) = world.owner_and_peer("Bob").await;
+    make_admin(&world, &mut alice, &mut bob).await;
+    let bob_id = bob.client.user_id();
+    add_to_new_channel(&mut alice, bob_id).await.unwrap();
+    let outdated = PinnedIdentity {
+      public_key: [9; 32],
+      ..pin_of(&alice, bob_id)
+    };
+    teamcraft_core::records::pin_identity(&*alice.store, bob_id, &outdated).unwrap();
+
+    add_to_new_channel(&mut alice, bob_id).await.unwrap();
+
+    assert_eq!(alice.client.changed_identities().unwrap(), []);
+  }
+
   /// The user's word on a changed key counts for all their devices, and for good: the next sync
   /// doesn't bring the old key back from the account data.
   #[tokio::test]
@@ -2083,12 +2122,10 @@ mod key_attestation {
     };
     assert!(lists(&changed.alice));
 
-    // Between two devices the later decision wins.
-    changed.clock.advance(1);
     changed
       .alice
       .client
-      .accept_identity_change(changed.bob_id)
+      .accept_identity_change(changed.bob_id, &fingerprint_of(&changed.new_key))
       .unwrap();
     assert!(!lists(&changed.alice), "the old key signed it");
     changed.alice.client.sync_account_data().await.unwrap();
@@ -2127,7 +2164,7 @@ mod key_attestation {
     changed
       .alice
       .client
-      .accept_identity_change(changed.bob_id)
+      .accept_identity_change(changed.bob_id, &fingerprint_of(&changed.new_key))
       .unwrap();
     changed.alice.client.sync_account_data().await.unwrap();
     assert_eq!(pin_of(&changed.alice, changed.bob_id).public_key, changed.new_key);
@@ -2208,7 +2245,6 @@ mod key_attestation {
 
   /// Alice's app pinned Bob's key and shared the pin, then the server showed another key for him.
   struct ChangedKey {
-    clock: Arc<ManualClock>,
     alice: Peer,
     bob_id: UserId,
     old_key: [u8; 32],
@@ -2221,9 +2257,7 @@ mod key_attestation {
         attestation_recheck: std::time::Duration::ZERO,
         ..crate::common::settings()
       };
-      let clock = Arc::new(*crate::common::clock());
-      let api = world.server.add_user("Alice");
-      let mut alice = Peer::enroll_on_clock(api, "Alice", settings, Box::new(clock.clone())).await;
+      let mut alice = Peer::enroll_with_settings(&world.server, "Alice", settings).await;
       alice
         .client
         .set_jwks_source(Box::new(Jwks(world.provider.clone())));
@@ -2242,7 +2276,6 @@ mod key_attestation {
       let _ = add_to_new_channel(&mut alice, bob_id).await;
       assert_eq!(alice.client.changed_identities().unwrap(), [bob_id]);
       Self {
-        clock,
         alice,
         bob_id,
         old_key,
@@ -2271,6 +2304,12 @@ mod key_attestation {
     peer
       .client
       .set_jwks_source(Box::new(Jwks(world.provider.clone())));
+  }
+
+  fn fingerprint_of(key: &[u8; 32]) -> String {
+    teamcraft_crypto::identity::IdentityPublicKey::from_bytes(*key)
+      .fingerprint()
+      .to_string()
   }
 
   pub(super) fn pin_of(peer: &Peer, user: UserId) -> PinnedIdentity {

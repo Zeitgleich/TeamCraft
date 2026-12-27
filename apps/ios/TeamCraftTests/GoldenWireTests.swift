@@ -21,6 +21,7 @@ final class GoldenWireTests: XCTestCase {
       "payloads/chat_snapshot",
       [
         Self.wire(PeopleSnapshot.self), Self.wire(BackupSnapshot.self), Self.wire(OwnRosterSnapshot.self),
+        Self.wire(ContactKeysSnapshot.self),
         Self.wire(VoicePolicySnapshot.self), Self.wire(LegalHoldSnapshot.self), Self.wire(SpaceDirectSnapshot.self),
         Self.wire(BrowseSnapshot.self), Self.wire(CallPeopleSnapshot.self),
       ], &unread)
@@ -275,6 +276,7 @@ final class GoldenWireTests: XCTestCase {
       "join_space": .joinSpace(spaceId: "5"),
       "snooze_channel_inactivity": .snoozeChannelInactivity(conversationId: "7"),
       "extend_guest": .extendGuest(spaceId: "5", userId: "2", expiresAtMs: time),
+      "accept_key_change": .acceptKeyChange(userId: "2", fingerprint: "01"),
     ]
     return built.mapValues(\.json)
   }
@@ -373,7 +375,7 @@ final class GoldenWireTests: XCTestCase {
 
   /// Only Android and desktop send these.
   private static let actionsNotSent: Set<String> = [
-    "accept_key_change", "acknowledge", "change_passphrase", "mark_read", "mark_thread_read", "retry_list",
+    "acknowledge", "change_passphrase", "mark_read", "mark_thread_read", "retry_list",
     "send_bug_report", "send_message.options", "set_favorite", "set_presence", "set_thread_followed", "update_channel",
   ]
 
@@ -518,11 +520,8 @@ final class GoldenWireTests: XCTestCase {
     "results",
     "security.backup.has_pending_upload",
     "security.backup.is_passphrase_allowed",
-    "security.contacts",
     "security.contacts[].fingerprint",
     "security.contacts[].is_attested",
-    "security.contacts[].maybe_new_fingerprint",
-    "security.contacts[].user",
     "security.my_fingerprint",
     "security.owners.admins",
     "security.owners.is_signing_manual",

@@ -360,9 +360,9 @@ impl Engine {
           })
           .await
       },
-      ChatAction::AcceptKeyChange { user } => {
+      ChatAction::AcceptKeyChange { user, fingerprint } => {
         self
-          .with_client(|client| Box::pin(async move { client.accept_identity_change(user) }))
+          .with_client(|client| Box::pin(async move { client.accept_identity_change(user, &fingerprint) }))
           .await
       },
       // Unthrottled; the apps report through `TeamCraft::report_activity`, which repeats input at

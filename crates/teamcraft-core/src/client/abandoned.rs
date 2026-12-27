@@ -166,14 +166,15 @@ async fn revoke_before_enrollment<A: ServerApi, S: LocalStore>(
   revoke_listed(api, store, me, None, &account, abandoned, now_ms).await
 }
 
-/// The account's identity key and device list as the server holds them. The list is fetched and
-/// verified only against an identity key one of `abandoned`'s registrations was certified with.
+/// The account's identity key and device list as the server holds them. The list is verified only
+/// against an identity key one of `abandoned`'s registrations was certified with.
 async fn account_devices_from_server<A: ServerApi>(
   api: &A,
   user: UserId,
   abandoned: &AbandonedDevices,
 ) -> Result<AccountDevices, CoreError> {
-  let Some(identity) = api.identity_key(user).await? else {
+  let enrollment = api.enrollment(user).await?;
+  let Some(identity) = enrollment.maybe_identity_key else {
     return Ok(AccountDevices::NoIdentity);
   };
   let key = <[u8; 32]>::try_from(identity.public_key.as_slice())
@@ -188,13 +189,7 @@ async fn account_devices_from_server<A: ServerApi>(
       maybe_list: None,
     });
   }
-  let maybe_response = match api.device_list(user).await {
-    Ok(maybe_response) => maybe_response,
-    // A server without device lists: nothing can be verified.
-    Err(error) if error.is_not_found() => None,
-    Err(error) => return Err(error.into()),
-  };
-  let maybe_list = maybe_response.and_then(|response| {
+  let maybe_list = enrollment.maybe_device_list.and_then(|response| {
     let verified = SignedDeviceList::from_bytes(response.signed_list.as_slice())
       .and_then(|signed| signed.verify(convert::user(user), &IdentityPublicKey::from_bytes(key)));
     match verified {

@@ -129,8 +129,9 @@ the server API, the sync engine and first-run enrollment. All cryptography is de
 ## Trust decisions
 
 - Identity keys are pinned on first use, overridden by the identity keys the verified roster lists
-  for owners and admins. A different key from the server is recorded
-  (`Client::changed_identities`) and not trusted. OIDC attestation tokens are stored on enrollment
+  for owners and admins. A different key from the server is recorded when the person's device list is
+  read (`Client::changed_identities`) and not trusted until the user accepts the one they compared
+  (`Client::accept_identity_change`) or admins vouch for it (e2ee.md §3, §6.7.2). OIDC attestation tokens are stored on enrollment
   but other clients don't verify them yet (JWKS check, e2ee.md §3.1).
 - Membership changes are authorized for current group members and for roster admins
   (`trust::WorkspaceAuthority`). Per-channel roles (`manage_members`, channel owners) aren't in a

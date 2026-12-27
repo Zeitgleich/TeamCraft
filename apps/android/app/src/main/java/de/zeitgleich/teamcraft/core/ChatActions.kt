@@ -483,7 +483,11 @@ object ChatActions {
 
   fun changePassphrase(passphrase: String) = action("change_passphrase") { put("passphrase", passphrase) }
 
-  fun acceptKeyChange(user: String) = action("accept_key_change") { put("user", user) }
+  /** Trusts a person's changed key: the one with [fingerprint], which the user was shown, and no other. */
+  fun acceptKeyChange(user: String, fingerprint: String) = action("accept_key_change") {
+    put("user", user)
+    put("fingerprint", fingerprint)
+  }
 
   private fun action(name: String, fields: JsonObjectBuilder.() -> Unit): String =
     buildJsonObject {

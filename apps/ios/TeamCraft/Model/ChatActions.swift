@@ -68,6 +68,9 @@ enum ChatAction {
   case fillHistoryGap(conversationId: String, after: String, edge: GapEdge)
   /// To an absolute time, so a retry doesn't extend twice; the server checks who may (issue #212).
   case extendGuest(spaceId: String, userId: String, expiresAtMs: Int64)
+  /// The user compared a person's changed security code: `fingerprint` is the one they were shown,
+  /// and the core accepts no other (docs/e2ee.md §3).
+  case acceptKeyChange(userId: String, fingerprint: String)
   /// Keeps a quiet channel open, or postpones the deletion of one the inactivity policy archived,
   /// for the policy's period (issue #212); the server checks that the user may manage the channel.
   case snoozeChannelInactivity(conversationId: String)
@@ -166,6 +169,8 @@ enum ChatAction {
       object = ["action": "join_space", "space": space]
     case .extendGuest(let space, let user, let expiresAtMs):
       object = ["action": "extend_guest", "space": space, "user": user, "expires_at_ms": expiresAtMs]
+    case .acceptKeyChange(let user, let fingerprint):
+      object = ["action": "accept_key_change", "user": user, "fingerprint": fingerprint]
     case .snoozeChannelInactivity(let conversation):
       object = ["action": "snooze_channel_inactivity", "conversation": conversation]
     case .markReactionsSeen(let conversation, let messages):

@@ -29,6 +29,8 @@ const MUST_UPDATE_PREFIX: &str = "must_update";
 const NOT_SET_UP_PREFIX: &str = "not_set_up";
 /// Wire prefix of [`FailureKind::RecoveryKeyNotCurrent`].
 const RECOVERY_KEY_NOT_CURRENT_PREFIX: &str = "recovery_key_not_current";
+/// Wire prefix of [`FailureKind::NotTheShownKey`].
+const NOT_THE_SHOWN_KEY_PREFIX: &str = "not_the_shown_key";
 /// Prefix of a system notification that could not be shown on this device: `notification_<failure>`.
 const NOTIFICATION_PREFIX: &str = "notification_";
 /// Prefix of an organization recovery an admin's device refused ([`OrgRecoveryFailure`]):
@@ -90,6 +92,9 @@ pub enum FailureKind {
   NotSetUp,
   /// A recovery key was typed that opens no recovery kit of the account (e2ee.md §6.5.5).
   RecoveryKeyNotCurrent,
+  /// The changed identity key the user accepted isn't the one the server shows by now: they compare
+  /// the current one (e2ee.md §3).
+  NotTheShownKey,
   /// An admin's device can't take part in an organization recovery ([`OrgRecoveryFailure`]).
   OrgRecovery(OrgRecoveryFailure),
   /// An admin's device refuses a step of an encryption reset ([`IdentityResetFailure`]).
@@ -535,6 +540,7 @@ impl ActionFailure {
       MUST_UPDATE_PREFIX => Some(FailureKind::MustUpdate),
       NOT_SET_UP_PREFIX => Some(FailureKind::NotSetUp),
       RECOVERY_KEY_NOT_CURRENT_PREFIX => Some(FailureKind::RecoveryKeyNotCurrent),
+      NOT_THE_SHOWN_KEY_PREFIX => Some(FailureKind::NotTheShownKey),
       _ => None,
     };
     if let Some(kind) = maybe_kind {
@@ -608,6 +614,7 @@ impl ActionFailure {
       FailureKind::MustUpdate => format!("{MUST_UPDATE_PREFIX}: {}", self.detail),
       FailureKind::NotSetUp => format!("{NOT_SET_UP_PREFIX}: {}", self.detail),
       FailureKind::RecoveryKeyNotCurrent => format!("{RECOVERY_KEY_NOT_CURRENT_PREFIX}: {}", self.detail),
+      FailureKind::NotTheShownKey => format!("{NOT_THE_SHOWN_KEY_PREFIX}: {}", self.detail),
       FailureKind::Other => self.detail.clone(),
     }
   }
@@ -690,6 +697,12 @@ mod tests {
   #[test]
   fn a_recovery_key_that_is_not_current_round_trips() {
     let failure = ActionFailure::new(FailureKind::RecoveryKeyNotCurrent, "recovery key");
+    assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
+  }
+
+  #[test]
+  fn an_accepted_key_that_was_not_shown_round_trips() {
+    let failure = ActionFailure::new(FailureKind::NotTheShownKey, "another key");
     assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
   }
 
