@@ -146,21 +146,7 @@ pub fn build_snapshot(
         PresenceStatus::from(&entry.state)
       })
   };
-  let to_user = |summary: &UserSummary| User {
-    id: summary.id,
-    username: summary.maybe_username.clone().unwrap_or_default(),
-    display_name: summary.display_name.clone(),
-    presence: presence_of(summary.id),
-    maybe_custom_status: None,
-    avatar_hue: hue_from_seed(&summary.id.to_string()),
-    is_guest: summary.kind == UserKind::Guest,
-    is_bot: false,
-    maybe_organization: summary.maybe_organization.clone(),
-    is_deactivated: false,
-    is_deleted: false,
-    device_setup: crate::model::DeviceSetup::Unknown,
-    maybe_email: summary.maybe_email.clone(),
-  };
+  let to_user = |summary: &UserSummary| user_from_summary(summary, presence_of(summary.id));
 
   let me_user = User {
     id: me.id,
@@ -247,6 +233,25 @@ pub fn build_snapshot(
     users,
     spaces,
     conversations,
+  }
+}
+
+/// Somebody the server describes, as the screens show them.
+pub(crate) fn user_from_summary(summary: &UserSummary, presence: PresenceStatus) -> User {
+  User {
+    id: summary.id,
+    username: summary.maybe_username.clone().unwrap_or_default(),
+    display_name: summary.display_name.clone(),
+    presence,
+    maybe_custom_status: None,
+    avatar_hue: hue_from_seed(&summary.id.to_string()),
+    is_guest: summary.kind == UserKind::Guest,
+    is_bot: false,
+    maybe_organization: summary.maybe_organization.clone(),
+    is_deactivated: false,
+    is_deleted: false,
+    device_setup: crate::model::DeviceSetup::Unknown,
+    maybe_email: summary.maybe_email.clone(),
   }
 }
 
