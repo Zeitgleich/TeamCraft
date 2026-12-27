@@ -4,9 +4,8 @@
 //! models as plain data classes.
 
 use teamcraft_client_api::backend::ChatBackend;
-use teamcraft_client_api::model::User;
 use teamcraft_client_api::remote::{
-  ChatAction, ChatQuery, ChatSnapshot, ContactKeys, MessageTail, MessageWindow, SecuritySnapshot,
+  AppSnapshot, ChatAction, ChatQuery, ContactKeys, MessageTail, MessageWindow, SecuritySnapshot,
 };
 use teamcraft_core::api::ServerApi as _;
 use teamcraft_core::client::OrgRecoveryAttempt;
@@ -20,17 +19,6 @@ use crate::engine::{Api, Engine, feed_anchor, older_len, parse_id};
 use crate::error::TeamCraftError;
 use crate::reads::{Reads, Slice};
 use crate::types::{AccountState, OrgRecoveryStart};
-
-/// The [`ChatSnapshot`] as the apps read it. Its `users` are the people to offer in lists, pickers
-/// and mentions; `former_users` are the deactivated and deleted accounts, offered nowhere but still
-/// naming their old messages. The apps show a deleted one as their own "Deleted user", as desktop
-/// and web do (issue #751).
-#[derive(serde::Serialize)]
-struct AppSnapshot {
-  #[serde(flatten)]
-  snapshot: ChatSnapshot,
-  former_users: Vec<User>,
-}
 
 impl Reads {
   /// The snapshot as JSON, a slice at a time while it reads every entry ([`Reads::snapshot_slice`]).
@@ -608,6 +596,7 @@ fn avatar_location(answer: &str, is_plain_http_allowed: bool) -> Result<(String,
 #[cfg(test)]
 mod snapshot_tests {
   use teamcraft_client_api::model::id_from_raw;
+  use teamcraft_client_api::remote::ChatSnapshot;
   use teamcraft_core::clock::ManualClock;
   use teamcraft_core::store::{MemoryStore, Table};
   use teamcraft_proto::{UserKind, UserSummary};

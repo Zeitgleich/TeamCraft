@@ -359,6 +359,17 @@ pub struct ChatSnapshot {
   pub index: crate::snapshot_changes::ConversationIndex,
 }
 
+/// The [`ChatSnapshot`] as the apps read it. Its `users` are the people to offer in lists, pickers
+/// and mentions; `former_users` are the deactivated and deleted accounts, offered nowhere but still
+/// naming their old messages. The apps show a deleted one as their own "Deleted user", as desktop
+/// and web do (issue #751).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AppSnapshot {
+  #[serde(flatten)]
+  pub snapshot: ChatSnapshot,
+  pub former_users: Vec<User>,
+}
+
 /// Fingerprints (hex) of the identity keys on this device.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecuritySnapshot {
