@@ -274,6 +274,7 @@ fn CannotShareView(plan: Memo<ConnectPlan>, target: Memo<Option<ConnectCalendar>
       return "calendar-connect-forbidden";
     }
     match target.get().map(|target| target.standing) {
+      Some(CaldavStanding::SharedWithPeople) => "calendar-connect-shared-with-people",
       Some(CaldavStanding::NotAllowed) => "calendar-share-not-allowed",
       Some(CaldavStanding::Encrypted { .. }) => "calendar-share-not-yours",
       _ => "calendar-connect-unavailable",

@@ -25,6 +25,8 @@ const HANDOVER_NOT_CONFIRMED_PREFIX: &str = "handover_not_confirmed";
 const CHANNEL_ROLES_DISPUTED_PREFIX: &str = "channel_roles_disputed";
 /// Wire prefix of [`FailureKind::MustUpdate`].
 const MUST_UPDATE_PREFIX: &str = "must_update";
+/// Wire prefix of [`FailureKind::NotSetUp`].
+const NOT_SET_UP_PREFIX: &str = "not_set_up";
 /// Wire prefix of [`FailureKind::RecoveryKeyNotCurrent`].
 const RECOVERY_KEY_NOT_CURRENT_PREFIX: &str = "recovery_key_not_current";
 /// Prefix of a system notification that could not be shown on this device: `notification_<failure>`.
@@ -83,6 +85,9 @@ pub enum FailureKind {
   /// The person being added runs an app from before the channel anchor, which can't be in this
   /// channel (e2ee.md §4.6.5): they have to update first. The detail's first line names them.
   MustUpdate,
+  /// The person never signed in to the app, so nothing can be shared with them yet. The detail's
+  /// first line names them.
+  NotSetUp,
   /// A recovery key was typed that opens no recovery kit of the account (e2ee.md §6.5.5).
   RecoveryKeyNotCurrent,
   /// An admin's device can't take part in an organization recovery ([`OrgRecoveryFailure`]).
@@ -528,6 +533,7 @@ impl ActionFailure {
       HANDOVER_NOT_CONFIRMED_PREFIX => Some(FailureKind::HandoverNotConfirmed),
       CHANNEL_ROLES_DISPUTED_PREFIX => Some(FailureKind::ChannelRolesDisputed),
       MUST_UPDATE_PREFIX => Some(FailureKind::MustUpdate),
+      NOT_SET_UP_PREFIX => Some(FailureKind::NotSetUp),
       RECOVERY_KEY_NOT_CURRENT_PREFIX => Some(FailureKind::RecoveryKeyNotCurrent),
       _ => None,
     };
@@ -600,6 +606,7 @@ impl ActionFailure {
       FailureKind::HandoverNotConfirmed => format!("{HANDOVER_NOT_CONFIRMED_PREFIX}: {}", self.detail),
       FailureKind::ChannelRolesDisputed => format!("{CHANNEL_ROLES_DISPUTED_PREFIX}: {}", self.detail),
       FailureKind::MustUpdate => format!("{MUST_UPDATE_PREFIX}: {}", self.detail),
+      FailureKind::NotSetUp => format!("{NOT_SET_UP_PREFIX}: {}", self.detail),
       FailureKind::RecoveryKeyNotCurrent => format!("{RECOVERY_KEY_NOT_CURRENT_PREFIX}: {}", self.detail),
       FailureKind::Other => self.detail.clone(),
     }
@@ -614,6 +621,13 @@ mod tests {
   fn must_update_round_trips_with_the_persons_name() {
     let failure = ActionFailure::new(FailureKind::MustUpdate, "Anna Example");
     assert_eq!(failure.to_wire(), "must_update: Anna Example");
+    assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
+  }
+
+  #[test]
+  fn not_set_up_round_trips_with_the_persons_name() {
+    let failure = ActionFailure::new(FailureKind::NotSetUp, "Anna Example");
+    assert_eq!(failure.to_wire(), "not_set_up: Anna Example");
     assert_eq!(ActionFailure::from_wire(&failure.to_wire()), failure);
   }
 

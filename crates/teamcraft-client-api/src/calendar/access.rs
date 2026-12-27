@@ -47,6 +47,8 @@ pub enum CaldavStanding {
   Encrypted { can_make_readable: bool },
   /// The policy keeps it from calendar apps (`calendar_caldav`).
   NotAllowed,
+  /// The owner shares it with people, so it stays encrypted (docs/calendar.md §5.4).
+  SharedWithPeople,
   #[serde(other)]
   Unknown,
 }
@@ -160,6 +162,9 @@ impl CaldavStanding {
     if !rules.allows(calendar.scope) {
       return Self::NotAllowed;
     }
+    if calendar.maybe_sharing.is_some() {
+      return Self::SharedWithPeople;
+    }
     match calendar.protection {
       ProtectionView::ServerReadable | ProtectionView::ServerReadableUnconfirmed => Self::Included,
       // Personal: the owner. Team and whole-team: every member (guests have no calendar area);
@@ -180,7 +185,7 @@ impl CaldavStanding {
       Self::Encrypted {
         can_make_readable: false,
       } => 2,
-      Self::NotAllowed | Self::Unknown => 3,
+      Self::SharedWithPeople | Self::NotAllowed | Self::Unknown => 3,
     }
   }
 }
@@ -225,7 +230,7 @@ impl ConnectPlan {
 
 /// Where `calendars` (the list's order) stand: all of them, or with `maybe_only` the one "Use in
 /// another app…" was opened for. Archived calendars are left out. `settings` say which one-time
-/// notices the user has confirmed.
+/// notices the user has confirmed. A calendar somebody shares with the user is theirs to connect.
 pub fn connect_plan(
   calendars: &[CalendarView],
   rules: &CalendarAccessRules,
@@ -234,7 +239,7 @@ pub fn connect_plan(
 ) -> ConnectPlan {
   let mut chosen: Vec<ConnectCalendar> = calendars
     .iter()
-    .filter(|calendar| !calendar.is_archived)
+    .filter(|calendar| !calendar.is_archived && !calendar.is_shared_with_me())
     .filter(|calendar| maybe_only.is_none_or(|only| calendar.id == only))
     .map(|calendar| {
       let standing = CaldavStanding::of(calendar, rules);
@@ -424,12 +429,36 @@ fn percent_encoded(text: &str) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::calendar::view::CalendarSyncState;
+  use crate::calendar::view::{CalendarSharingView, CalendarSyncState, SharedEntries};
 
   const ORIGIN: &str = "https://chat.example.com/";
 
   mod plan {
     use super::*;
+
+    /// Shared with people or readable for calendar apps, not both; and only the owner decides either.
+    #[test]
+    fn calendars_shared_with_people_stay_out_of_other_apps() {
+      let mut mine = calendar(1, ProtectionView::Encrypted, CalendarScope::Personal, true);
+      mine.maybe_sharing = Some(CalendarSharingView::Mine {
+        people: Vec::new(),
+        entries: SharedEntries::All,
+      });
+      let mut with_me = calendar(2, ProtectionView::Encrypted, CalendarScope::Personal, false);
+      with_me.maybe_sharing = Some(CalendarSharingView::WithMe { owner: uid(9) });
+      let plan = connect_plan(
+        &[mine, with_me],
+        &rules(CalendarCaldavPolicy::Allowed),
+        &CalendarSettings::default(),
+        None,
+      );
+      let standings: Vec<_> = plan
+        .calendars
+        .iter()
+        .map(|calendar| (calendar.calendar_id, calendar.standing, calendar.is_to_switch()))
+        .collect();
+      assert_eq!(standings, [(cid(1), CaldavStanding::SharedWithPeople, false)]);
+    }
 
     #[test]
     fn readable_calendars_come_first_then_those_switched_for_the_password() {
@@ -748,6 +777,7 @@ mod tests {
       maybe_protection_notice: None,
       edit_rule: teamcraft_proto::CalendarEditRule::Everyone,
       maybe_readable_by: None,
+      maybe_sharing: None,
     }
   }
 }

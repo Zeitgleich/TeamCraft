@@ -85,6 +85,8 @@ mod web;
 #[cfg(feature = "browser")]
 mod web_animated_images;
 #[cfg(feature = "browser")]
+mod web_calendar_share;
+#[cfg(feature = "browser")]
 mod web_calls;
 #[cfg(feature = "browser")]
 mod web_calls_firefox;

@@ -538,6 +538,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         )),
       },
       CalendarCommand::ConfirmReadable { calendar } => self.confirm_calendar_readable(calendar),
+      // A change that isn't through yet shows at the person, in the calendar's view.
+      CalendarCommand::ShareCalendar {
+        calendar,
+        user,
+        level,
+      } => self.share_calendar(calendar, user, level).await.map(drop),
+      CalendarCommand::WithdrawShare { calendar, user } => {
+        self.withdraw_calendar_share(calendar, user).await.map(drop)
+      },
+      CalendarCommand::LeaveCalendar { calendar } => self.leave_shared_calendar(calendar).await,
       CalendarCommand::SetSettings { settings } => self.set_calendar_settings(&settings),
       CalendarCommand::SetEntryReminders { entry, reminders } => self.set_entry_reminders(&entry, reminders),
       CalendarCommand::HandleReminder {
@@ -1022,13 +1032,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       None
     };
     let maybe_series_secret = match (&write.op, &write.maybe_occurrence) {
-      (PendingOp::Put { .. }, None) => match self.series_secret(calendar.server.id, write.event_id)? {
-        Some(secret) => Some(secret),
-        None => {
-          let secret = SeriesSecret::generate(&mut OsRng);
-          write.maybe_series_secret = Some(Base64Bytes::new(secret.to_bytes().to_vec()));
-          Some(secret)
-        },
+      (PendingOp::Put { .. }, None) => {
+        let secret = self
+          .series_secret(calendar.server.id, write.event_id)?
+          .unwrap_or_else(|| SeriesSecret::generate(&mut OsRng));
+        // Goes with the write into the stored object: this device needs it for the occurrences.
+        write.maybe_series_secret = Some(Base64Bytes::new(secret.to_bytes().to_vec()));
+        Some(secret)
       },
       (PendingOp::Put { .. }, Some(_)) => match self.series_secret(calendar.server.id, write.event_id)? {
         Some(secret) => Some(secret),

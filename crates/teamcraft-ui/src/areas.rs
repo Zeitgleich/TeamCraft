@@ -36,6 +36,7 @@ use crate::components::admin_console::AdminConsole;
 use crate::components::bookmarks::BookmarksDialog;
 use crate::components::calendar_colleagues::OpenColleaguesDialog;
 use crate::components::calendar_connect::CalendarConnectDialog;
+use crate::components::calendar_share::CalendarShareDialog;
 use crate::components::calendar_sidebar::CalendarSidebar;
 use crate::components::calendar_view::CalendarArea;
 use crate::components::call_prejoin::PreJoinScreen;
@@ -270,6 +271,8 @@ areas! {
   member calendar_sidebar(_unit: ()) => calendar: view! { <CalendarSidebar /> };
   /// "Connect a calendar app" (docs/calendar.md §7.2), for every calendar or one.
   member calendar_connect(maybe_calendar: Option<teamcraft_proto::CalendarId>) => calendar: view! { <CalendarConnectDialog maybe_calendar=maybe_calendar /> };
+  /// "Share calendar" with people (docs/calendar.md §5.4).
+  member calendar_share(calendar: teamcraft_proto::CalendarId) => calendar: view! { <CalendarShareDialog calendar=calendar /> };
   /// "Open a colleague's calendar" (docs/calendar.md §6.3).
   member calendar_colleagues(_unit: ()) => calendar: view! { <OpenColleaguesDialog /> };
   member schedule_meeting(_unit: ()) => meetings: view! { <ScheduleMeetingDialog /> };

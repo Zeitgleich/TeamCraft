@@ -354,6 +354,8 @@ pub enum Overlay {
   CalendarEditor,
   /// "Connect a calendar app" for every calendar, or for one ("Use in another app…").
   CalendarConnect(Option<teamcraft_proto::CalendarId>),
+  /// "Share calendar" with people (docs/calendar.md §5.4).
+  CalendarShare(teamcraft_proto::CalendarId),
   /// "Open a colleague's calendar" (docs/calendar.md §6.3).
   CalendarColleagues,
 }

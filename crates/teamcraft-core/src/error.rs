@@ -224,6 +224,10 @@ pub enum CoreError {
   /// starts with a stable code the UI localizes.
   #[error("must_update: the app of user {user} has to be updated before they can be added here")]
   MustUpdate { user: UserId, name: String },
+  /// Somebody has no identity key yet, so nothing can be sealed for them: they never signed in to
+  /// the app (docs/calendar.md §5.4).
+  #[error("user {user} hasn't set up the app yet")]
+  NotSetUp { user: UserId, name: String },
   /// Asked for a DM or group DM, the server answered with another kind of conversation (a
   /// channel, a meeting chat): a hostile or broken server. Nothing is set up or sent there.
   #[error("conversation {0} is no DM or group DM")]
@@ -499,6 +503,7 @@ impl CoreError {
       },
       // The message names the person: the detail is their name.
       Self::MustUpdate { name, .. } => return ActionFailure::new(FailureKind::MustUpdate, name.clone()),
+      Self::NotSetUp { name, .. } => return ActionFailure::new(FailureKind::NotSetUp, name.clone()),
       _ => FailureKind::Other,
     };
     ActionFailure::new(kind, self.to_string())

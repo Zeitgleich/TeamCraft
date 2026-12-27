@@ -114,8 +114,9 @@ pub fn failure_message(i18n: I18n, failure: &ActionFailure) -> String {
       let channels = failure.detail.lines().next().unwrap_or_default();
       i18n.t_with(failure_message_key(failure), &[("channels", channels)])
     },
-    // Names the person who has to update (e2ee.md §4.6.5): the detail's first line.
-    FailureKind::MustUpdate => {
+    // Names the person who has to update (e2ee.md §4.6.5) or to sign in first: the detail's first
+    // line.
+    FailureKind::MustUpdate | FailureKind::NotSetUp => {
       let name = failure.detail.lines().next().unwrap_or_default();
       i18n.t_with(failure_message_key(failure), &[("name", name)])
     },
@@ -168,6 +169,7 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
     FailureKind::Reminder(refusal) => reminder_refusal_key(*refusal),
     FailureKind::ChannelRolesDisputed => "error-channel-roles-disputed",
     FailureKind::MustUpdate => "error-must-update",
+    FailureKind::NotSetUp => "error-not-set-up",
     FailureKind::RecoveryKeyNotCurrent => "error-recovery-key-not-current",
     FailureKind::IdentityReset(failure) => match failure {
       IdentityResetFailure::NotAllowed => "error-reset-not-allowed",
@@ -253,6 +255,7 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
       ErrorCode::AttachmentNotFound => "error-attachment-gone",
       ErrorCode::Unavailable | ErrorCode::Internal => "error-server-trouble",
       ErrorCode::Conflict | ErrorCode::EpochConflict | ErrorCode::VersionConflict => "error-conflict",
+      ErrorCode::CalendarLimit => "error-calendar-limit",
       ErrorCode::CaldavNotAllowed => "error-caldav-not-allowed",
       ErrorCode::EmailRemindersOff => "error-email-reminders-off",
       ErrorCode::EmailRemindersUnavailable => "error-email-reminders-no-mail-server",

@@ -51,6 +51,7 @@ four-core runner, most of it the browser tests, which share two ports).
 | `demo_signin.rs`        | The demo seed (`demo-seed`) on a test server, database snapshot and restore as `demo-reset.sh` does, a reviewer's new device restores from the passphrase and reads a message, a DM and a file |
 | `server_robustness.rs`  | SIGTERM with clients connected, resume vs. full sync, expired window, retries, Postgres outage, a reader that stalls, RSS/CPU               |
 | `web.rs` (`browser`)    | The web client in headless Chromium: Keycloak login page, welcome screen, the channel list shows the account's channels                     |
+| `web_calendar_share.rs` | Sharing a personal calendar between two browsers: read, edit, and withdrawn while the server is away                                        |
 | `web_directory.rs`      | The directory in the web client: people cards, the Channels tab, resending and revoking an invitation |
 | `web_single_image.rs`   | One picture of an album in the web client: tile menu, a quote with its picture that opens it, a forward of it alone |
 | `web_reminders.rs`      | "Remind me" and `/remind` in the web client, the list, and one reminder moved, shown and dismissed across two devices |
