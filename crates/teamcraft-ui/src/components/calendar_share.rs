@@ -110,11 +110,18 @@ fn ShareForm(
         .collect::<HashSet<UserId>>()
     })
   });
+  // A new picker, with an empty search, once everybody picked has access.
+  let round = RwSignal::new(0_u32);
   // Who got access leaves the picked ones, also when a later one of them failed.
   Effect::new(move |_| {
     let have_access = have_access.get();
     if chosen.with_untracked(|people| people.iter().any(|person| have_access.contains(&person.id))) {
       chosen.update(|people| people.retain(|person| !have_access.contains(&person.id)));
+      if chosen.with_untracked(Vec::is_empty) {
+        round.update(|round| *round += 1);
+        // To the result, not back into the search: that would open a phone's keyboard.
+        request_animation_frame(|| focus_element("cal-share-people"));
+      }
     }
   });
   let share = move || {
@@ -137,14 +144,20 @@ fn ShareForm(
     });
   };
   view! {
-    <PeoplePicker
-      chosen=chosen
-      chosen_label_key="calendar-people-chosen"
-      allows_guest_accounts=false
-      already_in=have_access
-      already_in_key="calendar-people-already"
-      on_submit=Callback::new(move |()| share())
-    />
+    {move || {
+      round.get();
+      view! {
+        <PeoplePicker
+          chosen=chosen
+          chosen_label_key="calendar-people-chosen"
+          allows_guest_accounts=false
+          already_in=have_access
+          already_in_key="calendar-people-already"
+          hides_already_in=true
+          on_submit=Callback::new(move |()| share())
+        />
+      }
+    }}
     <div class="cal-share-line">
       <label for="cal-share-level">{move || i18n.t("calendar-people-level")}</label>
       <LevelSelect
@@ -164,7 +177,7 @@ fn ShareForm(
       </PendingButton>
     </div>
     <ShareFailure pending=pending />
-    <p class="hint">{move || i18n.t("calendar-people-hint")}</p>
+    <p class="muted-text">{move || i18n.t("calendar-people-hint")}</p>
   }
 }
 
@@ -259,7 +272,7 @@ fn PersonRow(
     }
   };
   view! {
-    <li class="settings-member">
+    <li class="settings-member cal-share-person">
       {move || maybe_user.get().map(|user| view! { <Avatar user=user size=AvatarSize::Small /> })}
       <span class="member-name cal-share-name" translate="no" title=name>{name}</span>
       <Show when=move || pending.is_pending() fallback=|| ()>
@@ -268,7 +281,6 @@ fn PersonRow(
       <label class="visually-hidden" for=level_id.clone()>{level_label}</label>
       <LevelSelect
         id=level_id
-        class="input-small"
         level=level
         is_disabled=is_locked
         on_pick=Callback::new(move |level| {
@@ -303,7 +315,6 @@ fn PersonRow(
 #[component]
 fn LevelSelect(
   #[prop(into)] id: String,
-  #[prop(optional)] class: &'static str,
   level: Signal<CalendarShareLevel>,
   is_disabled: Signal<bool>,
   on_pick: Callback<CalendarShareLevel>,
@@ -323,7 +334,7 @@ fn LevelSelect(
     <select
       id=id
       node_ref=select
-      class=format!("input {class}")
+      class="input"
       prop:disabled=move || is_disabled.get()
       on:change=move |ev| on_pick.run(CalendarShareLevel::from(event_target_value(&ev)))
     >

@@ -38,6 +38,9 @@ pub fn PeoplePicker(
   #[prop(into)] allows_guest_accounts: Signal<bool>,
   #[prop(optional, into)] already_in: Signal<HashSet<UserId>>,
   #[prop(optional)] already_in_key: &'static str,
+  /// Leaves those `already_in` out until a search names them, for a dialog that lists them itself.
+  #[prop(optional)]
+  hides_already_in: bool,
   /// Called on Enter in the empty search field (the dialog's main action).
   #[prop(optional)]
   on_submit: Option<Callback<()>>,
@@ -57,14 +60,18 @@ pub fn PeoplePicker(
     let me = state.me().id;
     let picked: HashSet<UserId> = chosen.with(|list| list.iter().map(|user| user.id).collect());
     let users = state.read(|backend| backend.search_people(directory_query.get().trim()));
-    candidates(
+    let mut found = candidates(
       users,
       me,
       allows_guest_accounts.get(),
       &picked,
       &already_in.get(),
       &filter.get(),
-    )
+    );
+    if hides_already_in && filter.with(|text| text.trim().is_empty()) {
+      found.retain(|(_, kind)| *kind != Candidate::AlreadyIn);
+    }
+    found
   });
   // Spaces whose name matches the search, offered first; the one picked is a token instead.
   let space_matches = Memo::new(move |_| {

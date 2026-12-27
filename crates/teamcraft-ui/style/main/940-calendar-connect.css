@@ -228,8 +228,8 @@
 }
 
 /* As wide as its words, so the button stays on the line at phone width. */
-.cal-share-line select,
-.settings-member .cal-share-name ~ select {
+.cal-share-line select.input,
+.cal-share-person select.input {
   width: auto;
   min-width: 0;
 }
@@ -248,6 +248,23 @@
   font-size: var(--text-md);
 }
 
+/* Takes the focus after sharing, for screen readers; not a control, so no ring. */
+.cal-share-heading:focus-visible {
+  outline: none;
+}
+
+/* As high as the field beside it. */
+.cal-share-line .btn {
+  min-height: var(--control-h);
+  padding-inline: var(--space-5);
+  border-radius: var(--control-radius);
+}
+
 .cal-share-line .btn:disabled {
   opacity: 0.45;
+}
+
+/* Hairlines between people, none under the last one. */
+.cal-share-person:last-child {
+  border-bottom: 0;
 }
