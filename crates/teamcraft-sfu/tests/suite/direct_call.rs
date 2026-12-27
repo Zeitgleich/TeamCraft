@@ -184,8 +184,6 @@ async fn a_camera_goes_over_the_direct_path_and_the_viewer_decodes_it() {
   }
 }
 
-/// Both devices join with tone sources; device 2 hands its received audio to the test as events.
-/// `standing` is how every device places device `n`.
 /// #127 item 5: the SFU becomes unreachable while the audio goes direct. Both notice the lost
 /// connection and rejoin, and meanwhile the listener keeps hearing the other device over the direct
 /// path; once the SFU answers again, both carry on in their DAVE group and are direct again.
@@ -308,6 +306,8 @@ impl TrustSource for RefreshedDevices {
   }
 }
 
+/// Both devices join with tone sources; device 2 hands its received audio to the test as events.
+/// `standing` is how every device places device `n`.
 async fn join_both(
   port: u16,
   certificate_hash: [u8; 32],

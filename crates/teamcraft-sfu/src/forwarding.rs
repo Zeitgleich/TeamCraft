@@ -2579,16 +2579,7 @@ mod tests {
     /// Two devices; the second receives layer 0 of the first's camera.
     fn video_pair() -> (Forwarder, Instant) {
       let (mut forwarder, now) = room(2);
-      forwarder
-        .publish_video(
-          device(1),
-          VIDEO,
-          VideoTrackKind::Camera,
-          VideoCodec::Av1,
-          three_layers(),
-          None,
-        )
-        .unwrap();
+      publish_camera(&mut forwarder);
       forwarder.subscribe(device(2), VIDEO, Some(0), now).unwrap();
       assert_eq!(send_frame(&mut forwarder, 0, true, now), devices(&[2]));
       (forwarder, now)
@@ -5782,6 +5773,12 @@ mod tests {
   /// Three participants; device 1 publishes an AV1 camera track with three layers on [`VIDEO`].
   fn video_room() -> (Forwarder, Instant) {
     let (mut forwarder, now) = room(3);
+    publish_camera(&mut forwarder);
+    (forwarder, now)
+  }
+
+  /// Device 1 publishes a camera of three layers as [`VIDEO`].
+  fn publish_camera(forwarder: &mut Forwarder) {
     forwarder
       .publish_video(
         device(1),
@@ -5792,7 +5789,6 @@ mod tests {
         None,
       )
       .unwrap();
-    (forwarder, now)
   }
 
   fn capabilities_av1_encoder() -> MediaCapabilities {
