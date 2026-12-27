@@ -1806,6 +1806,7 @@ fn upright(width: u16, height: u16) -> VideoResolution {
 /// the phones' [`CallStateInfo`]. What this device does itself (its phase, mute, camera and share)
 /// isn't read from there: the controls and [`apply_own_event`] keep it in the state.
 struct OthersInCall {
+  own_device: DeviceId,
   roster: CallRoster,
   view: CallView,
 }
@@ -1821,6 +1822,7 @@ impl OthersInCall {
     };
     view.start_active(request, BackgroundEffect::default(), 0);
     Self {
+      own_device,
       roster: CallRoster::new(own_device),
       view,
     }
@@ -1828,7 +1830,7 @@ impl OthersInCall {
 
   /// Takes an engine event into the app's state; returns why the call ends if the event ends it.
   fn apply(&mut self, state: &mut CallStateInfo, event: CallEngineEvent) -> Option<CallEndReason> {
-    let maybe_end = apply_own_event(state, &event);
+    let maybe_end = apply_own_event(state, self.own_device, &event);
     self.roster.apply(&mut self.view, event);
     self.forget_gone_speakers();
     if maybe_end.is_none() {
@@ -1910,7 +1912,11 @@ impl OthersInCall {
 /// What an event says about this device itself. The own camera and share stay with the controls that
 /// run them: a share restarts when the phone turns, and the SFU's word that the old track ended
 /// comes after the new one started, so the roster would show a running share as over.
-fn apply_own_event(state: &mut CallStateInfo, event: &CallEngineEvent) -> Option<CallEndReason> {
+fn apply_own_event(
+  state: &mut CallStateInfo,
+  own_device: DeviceId,
+  event: &CallEngineEvent,
+) -> Option<CallEndReason> {
   match event {
     CallEngineEvent::Joined { .. } | CallEngineEvent::Reconnected => state.phase = CallPhase::Connected,
     CallEngineEvent::Reconnecting => state.phase = CallPhase::Reconnecting,
@@ -1926,6 +1932,11 @@ fn apply_own_event(state: &mut CallStateInfo, event: &CallEngineEvent) -> Option
         state.maybe_screen_share_taken_over_by = Some(by_user_id.to_string());
       }
     },
+    // A host's "mute all" stopped our shared sound: the share goes on without it.
+    CallEngineEvent::ScreenAudioChanged {
+      device_id,
+      is_shared: false,
+    } if *device_id == own_device => state.is_sharing_screen_sound = false,
     CallEngineEvent::RemovedByHost { .. } => return Some(CallEndReason::RemovedByHost),
     CallEngineEvent::EndedByHost { .. } => return Some(CallEndReason::EndedByHost),
     // Joined from somewhere else as this device: this side just leaves.
@@ -3206,6 +3217,24 @@ mod tests {
       assert!(!state.is_sharing_screen);
       assert!(!state.is_sharing_screen_sound);
       assert_eq!(state.maybe_screen_share_taken_over_by, None);
+    }
+
+    /// A host's "mute all" stops the share's sound: the picture goes on without it. Somebody else's
+    /// sound ending is not ours.
+    #[test]
+    fn a_share_whose_sound_a_host_muted_goes_on_without_it() {
+      let mut state = ended(conversation(5), CallEndReason::Left);
+      state.is_sharing_screen = true;
+      state.is_sharing_screen_sound = true;
+      let sound_ended = |device_raw| CallEngineEvent::ScreenAudioChanged {
+        device_id: device(device_raw),
+        is_shared: false,
+      };
+      others().apply(&mut state, sound_ended(20));
+      assert!(state.is_sharing_screen_sound);
+      others().apply(&mut state, sound_ended(1));
+      assert!(!state.is_sharing_screen_sound);
+      assert!(state.is_sharing_screen);
     }
 
     /// Another device's share replaced ours: it shows off, and the app learns who took over.
