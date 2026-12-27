@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use teamcraft_proto::{CanvasPageId, UserId};
 
-use super::{Block, BlockKind, CanvasDoc, CanvasState, TextEdit, merge_updates, snapshot};
+use super::{Block, BlockKind, CanvasDoc, CanvasState, TextEdit, mention_label, merge_updates, snapshot};
 
 /// How long typing pauses before the edits go out, in milliseconds.
 pub const FLUSH_IDLE_MS: u32 = 600;
@@ -33,12 +33,19 @@ pub struct PageEditor {
   unsent: Vec<Vec<u8>>,
   /// When the first of them was made, in the editor's clock (milliseconds).
   maybe_unsent_since_ms: Option<i64>,
-  /// Members mentioned with the picker since the last edit went out (issue #2361): those still on
-  /// the page are notified with it. A mention undone, redone or restored is never in here.
-  picked_mentions: BTreeSet<UserId>,
+  /// Members mentioned with the picker since the last edit went out, and the block it was in (issue
+  /// #2361): those still on the page are notified with it. A mention undone, redone or restored is
+  /// never in here.
+  picked_mentions: BTreeSet<PickedMention>,
+  /// The picks that went out: taking a mention away and picking it again in the same block, over
+  /// and over, notifies once.
+  announced_mentions: BTreeSet<PickedMention>,
   /// The revision of the core's list the page was last brought up to ([`Self::sync_if_changed`]).
   maybe_synced: Option<u64>,
 }
+
+/// A member picked in the mention picker, and the block the mention went into.
+type PickedMention = (UserId, String);
 
 /// What goes to the core: an update, whether it is the whole page, and whom it notifies.
 #[derive(Debug)]
@@ -69,6 +76,7 @@ impl PageEditor {
       unsent: Vec::new(),
       maybe_unsent_since_ms: None,
       picked_mentions: BTreeSet::new(),
+      announced_mentions: BTreeSet::new(),
       maybe_synced: None,
     }
   }
@@ -104,9 +112,10 @@ impl PageEditor {
     true
   }
 
-  /// A member picked in the mention picker: notified with the next edit if still on the page.
-  pub fn pick_mention(&mut self, user: UserId) {
-    self.picked_mentions.insert(user);
+  /// A member picked in the mention picker for `block` ([`CanvasDoc::mention`]): notified with the
+  /// next edit if still on the page, once per block however often it is picked there.
+  pub fn pick_mention(&mut self, user: UserId, block: &str) {
+    self.picked_mentions.insert((user, block.to_owned()));
   }
 
   /// When the first edit not sent yet was made; `None` when all went out.
@@ -130,15 +139,7 @@ impl PageEditor {
     }
     let unsent = std::mem::take(&mut self.unsent);
     self.maybe_unsent_since_ms = None;
-    let picked = std::mem::take(&mut self.picked_mentions);
-    let mentions: Vec<UserId> = if picked.is_empty() {
-      Vec::new()
-    } else {
-      picked
-        .intersection(&self.page.mentioned_users())
-        .copied()
-        .collect()
-    };
+    let mentions = self.take_mentions();
     let is_due = stored.updates_since_snapshot.saturating_add(1) >= SNAPSHOT_EVERY;
     if holds_history && is_due && mentions.is_empty() {
       let mut all: Vec<&[u8]> = stored.updates.iter().map(AsRef::as_ref).collect();
@@ -165,6 +166,24 @@ impl PageEditor {
       },
     }
   }
+
+  /// Whom the edits going out notify: the members picked since the last time who are still on the
+  /// page, each once, without those already notified of their mention in that block.
+  fn take_mentions(&mut self) -> Vec<UserId> {
+    let picked = std::mem::take(&mut self.picked_mentions);
+    if picked.is_empty() {
+      return Vec::new();
+    }
+    let on_page = self.page.mentioned_users();
+    let mut users = BTreeSet::new();
+    for pick in picked {
+      let user = pick.0;
+      if on_page.contains(&user) && self.announced_mentions.insert(pick) {
+        users.insert(user);
+      }
+    }
+    users.into_iter().collect()
+  }
 }
 
 impl CanvasDoc {
@@ -186,16 +205,23 @@ impl CanvasDoc {
 
   /// Typing in a block whose text was `base` when the typing started, which is `text` now: the
   /// change from `base` to `text`, made on the block as it is. What another member typed in the
-  /// block meanwhile stays; the change lands where its place moved to.
+  /// block meanwhile stays; the change lands where its place moved to. Deleting a part of a mention
+  /// (Backspace after it) takes all of it.
   pub fn type_onto(&mut self, id: &str, base: &str, text: &str) -> Option<Vec<u8>> {
-    let current = self.block(id)?.text;
+    let block = self.block(id)?;
+    let own = TextEdit::between(base, text)?;
+    let current = &block.text;
+    let theirs = TextEdit::between(base, current);
+    let start = moved_by(theirs.as_ref(), own.start);
+    let end = moved_by(theirs.as_ref(), own.start + own.removed).max(start);
+    if own.start == own.inserted_end
+      && let Some((from, to)) = block.with_whole_mentions(start, end)
+    {
+      return self.remove_text(id, from, to);
+    }
     if current == base {
       return self.set_text(id, text);
     }
-    let own = TextEdit::between(base, text)?;
-    let theirs = TextEdit::between(base, &current);
-    let start = moved_by(theirs.as_ref(), own.start);
-    let end = moved_by(theirs.as_ref(), own.start + own.removed).max(start);
     let merged = format!(
       "{}{}{}",
       &current[..start],
@@ -203,6 +229,22 @@ impl CanvasDoc {
       &current[end..]
     );
     self.set_text(id, &merged)
+  }
+
+  /// Puts a mention of `user` in place of `start..end` (UTF-16 units: the `@` and what was typed
+  /// after it), the caret behind it and its space. The editor also says whom it picked
+  /// ([`PageEditor::pick_mention`]).
+  pub fn mention(&mut self, id: &str, start: u32, end: u32, user: UserId, name: &str) -> Typed {
+    let Some(update) = self.insert_mention(id, start, end, user, name) else {
+      return Typed::default();
+    };
+    Typed {
+      updates: vec![update],
+      maybe_focus: Some(Focus {
+        block: id.to_owned(),
+        caret: start + utf16_len(&mention_label(name)) + 1,
+      }),
+    }
   }
 
   /// Enter with `start..end` (UTF-16 units) selected: the text after it becomes a new block of the
@@ -360,8 +402,8 @@ mod tests {
         let gone = page.remove_text(&id, start, end).unwrap();
         vec![first, anna, ben, gone]
       });
-      editor.pick_mention(user(7));
-      editor.pick_mention(user(8));
+      editor.pick_mention(user(7), &id);
+      editor.pick_mention(user(8), &id);
       let due = CanvasState {
         updates_since_snapshot: SNAPSHOT_EVERY,
         ..CanvasState::default()
@@ -373,6 +415,100 @@ mod tests {
       assert_eq!(out.mentions, vec![user(7)]);
       editor.edit(10, |page| page.set_text(&id, "x").into_iter().collect());
       assert!(editor.outgoing(&due, true).unwrap().mentions.is_empty());
+    }
+
+    #[test]
+    fn picking_a_mention_again_in_its_block_notifies_nobody_twice() {
+      let mut editor = PageEditor::new(None);
+      let mut id = String::new();
+      editor.edit(0, |page| {
+        let (new_id, first) = page.insert_block(None, BlockKind::Paragraph, "");
+        id = new_id;
+        vec![first]
+      });
+      assert_eq!(mention_and_send(&mut editor, &id), [user(7)]);
+      // Taken away and picked again, twice; typing around it in between.
+      for _ in 0..2 {
+        editor.edit(0, |page| page.set_text(&id, "x").into_iter().collect());
+        assert!(send(&mut editor).is_empty());
+        assert!(mention_and_send(&mut editor, &id).is_empty());
+      }
+      // Another block is another mention.
+      let mut other = String::new();
+      editor.edit(0, |page| {
+        let (new_id, update) = page.insert_block(Some(&id), BlockKind::Paragraph, "");
+        other = new_id;
+        vec![update]
+      });
+      assert_eq!(mention_and_send(&mut editor, &other), [user(7)]);
+    }
+
+    #[test]
+    fn undo_redo_and_restore_notify_nobody() {
+      let mut editor = PageEditor::new(None);
+      let clock = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+      let undo_clock = std::sync::Arc::clone(&clock);
+      // Far apart, so each edit is an undo step of its own.
+      editor
+        .page
+        .enable_undo(move || undo_clock.fetch_add(10_000, std::sync::atomic::Ordering::Relaxed));
+      let mut id = String::new();
+      editor.edit(0, |page| {
+        let (new_id, first) = page.insert_block(None, BlockKind::Paragraph, "");
+        id = new_id;
+        vec![first]
+      });
+      assert_eq!(mention_and_send(&mut editor, &id), [user(7)]);
+      let with_mention = editor.page.blocks();
+
+      assert!(editor.edit(0, |page| page.undo().into_iter().collect()));
+      assert!(editor.page.mentioned_users().is_empty());
+      assert!(send(&mut editor).is_empty());
+      assert!(editor.edit(0, |page| page.redo().into_iter().collect()));
+      assert!(!editor.page.mentioned_users().is_empty());
+      assert!(send(&mut editor).is_empty());
+
+      editor.edit(0, |page| page.set_text(&id, "").into_iter().collect());
+      send(&mut editor);
+      assert!(editor.edit(0, |page| page.restore(&with_mention).into_iter().collect()));
+      assert!(!editor.page.mentioned_users().is_empty());
+      assert!(send(&mut editor).is_empty());
+    }
+
+    #[test]
+    fn a_mention_another_member_made_notifies_nobody_from_here() {
+      let mut other = CanvasDoc::new();
+      let (id, first) = other.insert_block(None, BlockKind::Paragraph, "@a");
+      let theirs = other.insert_mention(&id, 0, 2, user(7), "Anna").unwrap();
+      let mut editor = PageEditor::new(None);
+      let stored = CanvasState {
+        updates: vec![first.into(), theirs.into()],
+        ..CanvasState::default()
+      };
+      editor.sync(&stored);
+
+      editor.edit(0, |page| page.set_text(&id, "@Anna hi").into_iter().collect());
+
+      let out = editor.outgoing(&stored, false).unwrap();
+      assert_eq!(editor.page.mentioned_users().len(), 1);
+      assert!(out.mentions.is_empty());
+    }
+
+    /// Picks user 7 in place of a typed "@a" at the end of the block; whom the edit notifies.
+    fn mention_and_send(editor: &mut PageEditor, id: &str) -> Vec<UserId> {
+      editor.pick_mention(user(7), id);
+      editor.edit(0, |page| {
+        let text = format!("{}@a", page.block(id).unwrap().text);
+        let end = utf16_len(&text);
+        let mut updates: Vec<_> = page.set_text(id, &text).into_iter().collect();
+        updates.extend(page.mention(id, end - 2, end, user(7), "Anna").updates);
+        updates
+      });
+      send(editor)
+    }
+
+    fn send(editor: &mut PageEditor) -> Vec<UserId> {
+      editor.outgoing(&CanvasState::default(), false).unwrap().mentions
     }
 
     #[test]
@@ -524,6 +660,35 @@ mod tests {
       assert_eq!(page.blocks()[0].text, "abc");
       assert!(page.type_onto(&id, "abc", "abc").is_none());
       assert!(page.type_onto("gone", "", "x").is_none());
+    }
+
+    #[test]
+    fn a_picked_mention_puts_the_caret_behind_its_space() {
+      let mut page = CanvasDoc::new();
+      let (id, _) = page.insert_block(None, BlockKind::Paragraph, "ü @an!");
+
+      let typed = page.mention(&id, 2, 5, user(7), "Zoë  😀");
+
+      assert_eq!(page.blocks()[0].text, "ü @Zoë 😀 !");
+      assert_eq!(typed.maybe_focus, Some(Focus { block: id, caret: 10 }));
+      assert!(page.mention("gone", 0, 0, user(7), "Zoë").updates.is_empty());
+    }
+
+    #[test]
+    fn deleting_a_part_of_a_mention_takes_all_of_it() {
+      let mut page = CanvasDoc::new();
+      let (id, _) = page.insert_block(None, BlockKind::Paragraph, "hi @a");
+      page.mention(&id, 3, 5, user(7), "Anna");
+      // The space after it goes alone.
+      page.type_onto(&id, "hi @Anna ", "hi @Anna").unwrap();
+      assert_eq!(page.mentioned_users().len(), 1);
+
+      // Another member typed before it meanwhile.
+      page.set_text(&id, "Oh, hi @Anna").unwrap();
+      page.type_onto(&id, "hi @Anna", "hi @Ann").unwrap();
+
+      assert_eq!(page.blocks()[0].text, "Oh, hi ");
+      assert!(page.mentioned_users().is_empty());
     }
 
     #[test]

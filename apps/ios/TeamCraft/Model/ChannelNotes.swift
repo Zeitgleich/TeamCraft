@@ -74,6 +74,47 @@ enum ChannelNotes {
     return whole
   }
 
+  /// The formatting of `runs` as the text field shows it, moved with what was typed since: `text` is
+  /// the field's, and the page follows a keystroke a moment later.
+  static func spans(_ runs: [CanvasRunItem], in text: String) -> [ComposerSpan] {
+    placed(runs, in: text).flatMap { piece in
+      kinds(of: piece.run).map { ComposerSpan(start: piece.start, end: piece.end, kind: $0) }
+    }
+  }
+
+  /// The name being typed after an `@` at the caret, as in the composer, and where the `@` is; `nil`
+  /// in a mention that is already there.
+  static func mentionQuery(_ text: String, caret: Int, runs: [CanvasRunItem]) -> (query: String, start: UInt32)? {
+    guard let query = activeMentionQuery(text, caret: caret) else { return nil }
+    let start = UInt32(max(caret - query.utf16.count - 1, 0))
+    let isInMention = placed(runs, in: text).contains { piece in
+      piece.run.maybeMention != nil && piece.start <= start && start < piece.end
+    }
+    return isInMention ? nil : (query, start)
+  }
+
+  private static func placed(_ runs: [CanvasRunItem], in text: String) -> [(run: CanvasRunItem, start: UInt32, end: UInt32)] {
+    let shown = plain(runs)
+    let place = { (at: UInt32) in shown == text ? at : canvasCaretAfter(old: shown, new: text, caret: at) }
+    var at: UInt32 = 0
+    return runs.map { run in
+      let start = at
+      at += UInt32(run.text.utf16.count)
+      return (run, place(start), place(at))
+    }
+  }
+
+  private static func kinds(of run: CanvasRunItem) -> [ComposerSpanKind] {
+    var kinds: [ComposerSpanKind] = []
+    if run.isCode { kinds.append(.code) }
+    if run.isBold { kinds.append(.bold) }
+    if run.isItalic { kinds.append(.italic) }
+    if run.isStrike { kinds.append(.strike) }
+    if run.maybeLink != nil { kinds.append(.link) }
+    if run.maybeMention != nil { kinds.append(.mention) }
+    return kinds
+  }
+
   /// Where the first block that mentions `userId` is on the page, if one does (#2361).
   static func firstMention(of userId: String, in page: CanvasPageItem) -> String? {
     page.blocks.first { block in block.runs.contains { $0.maybeMention == userId } }?.id

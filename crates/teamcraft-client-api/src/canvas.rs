@@ -325,6 +325,24 @@ impl Block {
     ))
   }
 
+  /// `start..end` (bytes) widened to the whole of every mention it takes a part of, as a UTF-16
+  /// range; `None` when it touches none.
+  fn with_whole_mentions(&self, start: usize, end: usize) -> Option<(u32, u32)> {
+    let mut touched = self
+      .spans
+      .iter()
+      .filter(|span| span.style.maybe_mention.is_some() && span.start < end && start < span.end)
+      .peekable();
+    touched.peek()?;
+    let (from, to) = touched.fold((start, end), |(from, to), span| {
+      (from.min(span.start), to.max(span.end))
+    });
+    Some((
+      units(self.text[..from].encode_utf16().count()),
+      units(self.text[..to].encode_utf16().count()),
+    ))
+  }
+
   /// The users this block mentions.
   pub fn mentions(&self) -> impl Iterator<Item = UserId> + '_ {
     self.spans.iter().filter_map(|span| span.style.maybe_mention)
@@ -732,7 +750,7 @@ impl CanvasDoc {
     user: UserId,
     name: &str,
   ) -> Option<Vec<u8>> {
-    let label = format!("@{}", name.split_whitespace().collect::<Vec<_>>().join(" "));
+    let label = mention_label(name);
     let mut txn = self.doc.transact_mut();
     let (_, map) = find(&txn, &self.blocks, id)?;
     let Some(Out::YText(text)) = map.get(&txn, TEXT) else {
@@ -1045,6 +1063,11 @@ pub fn snapshot<B: AsRef<[u8]>>(updates: &[B]) -> Result<Option<Vec<u8>>, Canvas
 /// editor gives the core when it compacts a page's list.
 pub fn merge_updates<B: AsRef<[u8]>>(updates: &[B]) -> Result<Vec<u8>, CanvasError> {
   yrs::merge_updates_v1(updates.iter().map(AsRef::as_ref)).map_err(|_| CanvasError::Decode)
+}
+
+/// What a mention shows: `@` and the name on one line.
+fn mention_label(name: &str) -> String {
+  format!("@{}", name.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Where a caret at `offset` (UTF-16 code units, as text fields count) stands once `old` became

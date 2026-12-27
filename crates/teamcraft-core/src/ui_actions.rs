@@ -671,14 +671,14 @@ impl<S: LocalStore> CoreChatBackend<S> {
 
   /// Whom a page edit notifies of its mentions (issue #2361): the members of the channel the editor
   /// named, not the user, each once, and no more than a message may name (the server refuses more).
-  fn page_mentions_to_send(&self, conversation: ConversationId, mut mentions: Vec<UserId>) -> Vec<UserId> {
+  fn page_mentions_to_send(&self, conversation: ConversationId, mentions: Vec<UserId>) -> Vec<UserId> {
     let members = self.members(conversation);
-    let me = self.me_id();
-    mentions.retain(|user| *user != me && members.contains(user));
-    mentions.sort_unstable();
-    mentions.dedup();
-    mentions.truncate(self.mention_cap_in(conversation));
-    mentions
+    other_members_named(
+      mentions,
+      &members,
+      self.me_id(),
+      self.mention_cap_in(conversation),
+    )
   }
 
   /// Replaces the page's updates with the editor's merge of them and its history with the one
@@ -1462,6 +1462,15 @@ fn is_workspace_authority(authority: &crate::channel_roles::SignerAuthority) -> 
   matches!(authority, crate::channel_roles::SignerAuthority::Workspace { .. })
 }
 
+/// Whom an edit naming `mentions` notifies: `members` but `me`, each once, at most `cap`.
+fn other_members_named(mut mentions: Vec<UserId>, members: &[UserId], me: UserId, cap: usize) -> Vec<UserId> {
+  mentions.retain(|user| *user != me && members.contains(user));
+  mentions.sort_unstable();
+  mentions.dedup();
+  mentions.truncate(cap);
+  mentions
+}
+
 #[cfg(test)]
 mod tests {
   use teamcraft_proto::Base64Bytes;
@@ -1471,6 +1480,25 @@ mod tests {
   use crate::store::tests::{id, message};
   use crate::store::{AttachmentRef, MessageMeta};
   use teamcraft_client_api::thumbnails::ThumbnailRef;
+
+  #[test]
+  fn a_page_edit_names_other_members_once_and_no_more_than_the_cap() {
+    let user = |raw: u64| -> UserId { raw.to_string().parse().unwrap() };
+    let members: Vec<UserId> = (1..=12).map(user).collect();
+    let named = |mentions: &[u64], cap| {
+      other_members_named(
+        mentions.iter().copied().map(user).collect(),
+        &members,
+        user(1),
+        cap,
+      )
+    };
+
+    assert_eq!(named(&[3, 2, 3], 10), [user(2), user(3)]);
+    assert_eq!(named(&[1, 99, 4], 10), [user(4)], "not the user, nobody outside");
+    let everyone: Vec<u64> = (1..=12).collect();
+    assert_eq!(named(&everyone, 10).len(), 10);
+  }
 
   #[test]
   fn the_quote_of_a_picture_that_expired_shows_the_copy_in_the_reply() {

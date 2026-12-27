@@ -1,3 +1,4 @@
+import SwiftUI
 import UIKit
 
 // The composer's formatting (#1051). The field holds the Markdown that is sent, so a format is an
@@ -51,6 +52,20 @@ struct ComposerPalette {
   var link: UIColor
   var mention: UIColor
   var codeBackground: UIColor
+
+  /// The app's colors for a field of text in `font` and `text`.
+  static func app(font: UIFont, text: Color, colorScheme: ColorScheme) -> ComposerPalette {
+    let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+    func resolved(_ color: Color) -> UIColor { UIColor(color).resolvedColor(with: traits) }
+    return ComposerPalette(
+      font: font,
+      text: resolved(text),
+      marker: resolved(Theme.textMuted),
+      quote: resolved(Theme.textMuted),
+      link: resolved(Theme.accent),
+      mention: resolved(Theme.accent),
+      codeBackground: resolved(Theme.text).withAlphaComponent(0.08))
+  }
 }
 
 /// Styles the field's text as the core says it will render (`composerStyleSpans`). Only attributes

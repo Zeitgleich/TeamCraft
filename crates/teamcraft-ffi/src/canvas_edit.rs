@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::canvas::{
-  BlockKind, COMPACT_ABOVE, CanvasVersion, FLUSH_IDLE_MS, Focus, Outgoing, PageEditor, Typed, compaction,
-  page_at, shift_caret, versions,
+  Block, BlockKind, COMPACT_ABOVE, CanvasDoc, CanvasState, CanvasVersion, FLUSH_IDLE_MS, Focus, Outgoing,
+  PageEditor, Typed, compaction, page_at, shift_caret, versions,
 };
 use teamcraft_client_api::model::OlderHistory;
 use teamcraft_client_api::remote::ChatAction;
@@ -60,11 +60,19 @@ pub(crate) struct CanvasEditors {
   entries: Vec<(Arc<CanvasPageEditor>, PageEditor)>,
 }
 
+/// The member a picked mention names.
+#[derive(Debug)]
+struct Mentioned {
+  id: UserId,
+  name: String,
+}
+
 /// One edit the app makes on the page.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum CanvasEdit {
   /// Typing in a block: its text was `base` when the app last took it from the page, it is `text`
-  /// now. What another member typed in the block meanwhile stays. "# ", "- ", "1. ", "> " or "[] "
+  /// now. What another member typed in the block meanwhile stays. Deleting a part of a mention takes
+  /// all of it. "# ", "- ", "1. ", "> " or "[] "
   /// at the start of a paragraph choose its kind.
   Type {
     block_id: String,
@@ -79,6 +87,18 @@ pub enum CanvasEdit {
     base: String,
     text: String,
     caret: u32,
+  },
+  /// The user picked a member in the mention picker: a mention of `user_id` goes in place of `start`
+  /// to `caret` (UTF-16 units) of `text`, the `@` and what was typed after it, and notifies them with
+  /// the next edits. Only for another member of the conversation, and not in code; else nothing
+  /// changes.
+  Mention {
+    block_id: String,
+    base: String,
+    text: String,
+    start: u32,
+    caret: u32,
+    user_id: String,
   },
   /// Backspace at a block's start: a list item or heading becomes a paragraph, a paragraph joins
   /// the block above.
@@ -328,10 +348,22 @@ impl CanvasPageEditor {
       },
       _ => None,
     };
+    let maybe_mentioned = match &edit {
+      CanvasEdit::Mention {
+        block_id, user_id, ..
+      } => {
+        let Some(user) = self.mentionable(reads, &page, block_id, user_id)? else {
+          return Ok(outcome(editor, page, None));
+        };
+        editor.pick_mention(user.id, block_id);
+        Some(user)
+      },
+      _ => None,
+    };
     let now_ms = SystemClock.now_ms();
     let mut maybe_focus = None;
     editor.edit(now_ms, |doc| {
-      let typed = apply(doc, edit, maybe_target.as_deref());
+      let typed = apply(doc, edit, maybe_target.as_deref(), maybe_mentioned.as_ref());
       maybe_focus = typed.maybe_focus;
       typed.updates
     });
@@ -340,6 +372,38 @@ impl CanvasPageEditor {
     }
     let page = self.page(reads, editor)?;
     Ok(outcome(editor, page, maybe_focus))
+  }
+
+  /// The member the app may mention in a block: another member of the conversation, whatever the app
+  /// asked for, and only where text is formatted.
+  fn mentionable(
+    &self,
+    reads: &Reads,
+    page: &CanvasPageItem,
+    block_id: &str,
+    user_id: &str,
+  ) -> Result<Option<Mentioned>, TeamCraftError> {
+    let user: UserId = parse_id(user_id)?;
+    let takes_mentions = page.blocks.iter().any(|block| {
+      block.id == block_id && !matches!(block.kind, CanvasBlockKind::Code | CanvasBlockKind::File)
+    });
+    let backend = reads.backend()?;
+    let is_other_member = user != backend.me().id
+      && backend
+        .conversation(self.conversation)
+        .is_some_and(|found| found.member_ids.contains(&user));
+    if !takes_mentions || !is_other_member {
+      return Ok(None);
+    }
+    Ok(
+      backend
+        .user(user)
+        .filter(|found| !found.is_deactivated)
+        .map(|found| Mentioned {
+          id: user,
+          name: found.display_name,
+        }),
+    )
   }
 
   /// Hands the waiting edits to the core, and the merge of a long list with the history of what
@@ -429,11 +493,13 @@ fn outcome(editor: &PageEditor, page: CanvasPageItem, maybe_focus: Option<Focus>
   }
 }
 
-/// Makes `edit` on the page; `maybe_target`, the blocks of the version a restore names.
+/// Makes `edit` on the page; `maybe_target`, the blocks of the version a restore names;
+/// `maybe_mentioned`, the member a mention names.
 fn apply(
-  doc: &mut teamcraft_client_api::canvas::CanvasDoc,
+  doc: &mut CanvasDoc,
   edit: CanvasEdit,
-  maybe_target: Option<&[teamcraft_client_api::canvas::Block]>,
+  maybe_target: Option<&[Block]>,
+  maybe_mentioned: Option<&Mentioned>,
 ) -> Typed {
   let only = |maybe_update: Option<Vec<u8>>| Typed {
     updates: maybe_update.into_iter().collect(),
@@ -456,13 +522,25 @@ fn apply(
       text,
       caret,
     } => {
-      let mut updates: Vec<Vec<u8>> = doc.type_onto(&block_id, &base, &text).into_iter().collect();
-      let entered = doc.enter(&block_id, caret, caret);
-      updates.extend(entered.updates);
-      Typed {
-        updates,
-        maybe_focus: entered.maybe_focus,
-      }
+      let typed = doc.type_onto(&block_id, &base, &text);
+      let caret = place_in(doc, &block_id, &text, caret);
+      after(typed, doc.enter(&block_id, caret, caret))
+    },
+    CanvasEdit::Mention {
+      block_id,
+      base,
+      text,
+      start,
+      caret,
+      user_id: _,
+    } => {
+      let Some(user) = maybe_mentioned else {
+        return Typed::default();
+      };
+      let typed = doc.type_onto(&block_id, &base, &text);
+      let start = place_in(doc, &block_id, &text, start);
+      let end = place_in(doc, &block_id, &text, caret);
+      after(typed, doc.mention(&block_id, start, end, user.id, &user.name))
     },
     CanvasEdit::BackspaceAtStart { block_id } => doc.backspace_at_start(&block_id).unwrap_or_default(),
     CanvasEdit::AddBlock { maybe_after_id, kind } => {
@@ -484,6 +562,24 @@ fn apply(
   }
 }
 
+/// Where a place (UTF-16 units) of the app's `text` is in the block as it is: another member may have
+/// typed in it meanwhile.
+fn place_in(doc: &CanvasDoc, id: &str, text: &str, place: u32) -> u32 {
+  doc
+    .blocks()
+    .iter()
+    .find(|block| block.id == id)
+    .map_or(place, |block| shift_caret(text, &block.text, place))
+}
+
+/// A typing rule's edit with the typing before it.
+fn after(maybe_typing: Option<Vec<u8>>, rule: Typed) -> Typed {
+  Typed {
+    updates: maybe_typing.into_iter().chain(rule.updates).collect(),
+    maybe_focus: rule.maybe_focus,
+  }
+}
+
 /// A kind the app may give a block it types into: a file block is made from a file, never chosen.
 fn typed_kind(kind: CanvasBlockKind) -> BlockKind {
   match kind {
@@ -493,7 +589,7 @@ fn typed_kind(kind: CanvasBlockKind) -> BlockKind {
 }
 
 /// Moves a block one place up (`-1`) or down (`1`), as the desktop editor's Ctrl+Shift+arrows do.
-fn move_by(doc: &mut teamcraft_client_api::canvas::CanvasDoc, id: &str, step: isize) -> Option<Vec<u8>> {
+fn move_by(doc: &mut CanvasDoc, id: &str, step: isize) -> Option<Vec<u8>> {
   let blocks = doc.blocks();
   let index = blocks.iter().position(|block| block.id == id)?;
   let maybe_after = if step < 0 {
@@ -519,10 +615,7 @@ impl CanvasVersionKey {
   }
 
   /// The version of `stored` this names, if this device still has it.
-  fn find(
-    &self,
-    stored: &teamcraft_client_api::canvas::CanvasState,
-  ) -> Result<Option<CanvasVersion>, TeamCraftError> {
+  fn find(&self, stored: &CanvasState) -> Result<Option<CanvasVersion>, TeamCraftError> {
     let by: UserId = parse_id(&self.user_id)?;
     let found = versions(stored).map_err(|error| TeamCraftError::Core(error.to_string()))?;
     Ok(found.into_iter().find(|version| {
@@ -550,8 +643,6 @@ impl From<CanvasBlockKind> for BlockKind {
 
 #[cfg(test)]
 mod tests {
-  use teamcraft_client_api::canvas::CanvasDoc;
-
   use super::*;
 
   #[test]
@@ -566,6 +657,7 @@ mod tests {
         base: String::new(),
         text: "- milk".to_owned(),
       },
+      None,
       None,
     );
 
@@ -589,6 +681,7 @@ mod tests {
         caret: 3,
       },
       None,
+      None,
     );
 
     let blocks = doc.blocks();
@@ -597,6 +690,71 @@ mod tests {
       ["one", "two"]
     );
     assert_eq!(typed.maybe_focus.unwrap().block, blocks[1].id);
+  }
+
+  #[test]
+  fn enter_splits_where_the_caret_moved_to() {
+    let mut doc = CanvasDoc::new();
+    let (id, _) = doc.insert_block(None, BlockKind::Paragraph, "onetwo");
+    // Another member typed before it meanwhile.
+    doc.set_text(&id, "so, onetwo").unwrap();
+
+    apply(
+      &mut doc,
+      CanvasEdit::Enter {
+        block_id: id,
+        base: "onetwo".to_owned(),
+        text: "onetwo".to_owned(),
+        caret: 3,
+      },
+      None,
+      None,
+    );
+
+    assert_eq!(texts(&doc), ["so, one", "two"]);
+  }
+
+  mod mentions {
+    use super::*;
+
+    #[test]
+    fn a_picked_member_replaces_what_was_typed_while_another_typed_before_it() {
+      let mut doc = CanvasDoc::new();
+      let (id, _) = doc.insert_block(None, BlockKind::Paragraph, "ask @b");
+      doc.set_text(&id, "Please ask @b").unwrap();
+      let bob = Mentioned {
+        id: "2".parse().unwrap(),
+        name: "Bob Example".to_owned(),
+      };
+
+      let typed = apply(&mut doc, mention(&id, "2"), None, Some(&bob));
+
+      assert_eq!(texts(&doc), ["Please ask @Bob Example "]);
+      assert_eq!(doc.mentioned_users().into_iter().collect::<Vec<_>>(), [bob.id]);
+      assert_eq!(typed.maybe_focus, Some(Focus { block: id, caret: 24 }));
+    }
+
+    #[test]
+    fn nobody_is_mentioned_without_a_member() {
+      let mut doc = CanvasDoc::new();
+      let (id, _) = doc.insert_block(None, BlockKind::Paragraph, "ask @b");
+
+      let typed = apply(&mut doc, mention(&id, "2"), None, None);
+
+      assert!(typed.updates.is_empty());
+      assert_eq!(texts(&doc), ["ask @b"]);
+    }
+
+    fn mention(id: &str, user_id: &str) -> CanvasEdit {
+      CanvasEdit::Mention {
+        block_id: id.to_owned(),
+        base: "ask @b".to_owned(),
+        text: "ask @bo".to_owned(),
+        start: 4,
+        caret: 7,
+        user_id: user_id.to_owned(),
+      }
+    }
   }
 
   #[test]
@@ -628,6 +786,7 @@ mod tests {
         kind: CanvasBlockKind::File,
       },
       None,
+      None,
     );
 
     assert_eq!(doc.blocks()[0].kind, BlockKind::Paragraph);
@@ -645,9 +804,10 @@ mod tests {
         is_checked: true,
       },
       None,
+      None,
     );
 
-    let undone = apply(&mut doc, CanvasEdit::Undo, None);
+    let undone = apply(&mut doc, CanvasEdit::Undo, None, None);
 
     assert!(!undone.updates.is_empty());
   }

@@ -1,6 +1,5 @@
 package de.zeitgleich.teamcraft.ui.screens
 
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.foundation.horizontalScroll
@@ -38,7 +37,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import android.content.Context
 import android.text.format.DateUtils
-import android.content.Intent
 import android.graphics.Paint
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -70,7 +68,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
@@ -138,12 +135,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -2707,45 +2700,6 @@ private fun EmojiSuggestions(text: String, caret: Int, onPick: (String) -> Unit)
   }
 }
 
-/**
- * A part of the composer above the field (the reply, the mention suggestions, a hint) on a surface
- * of its own, like the field: the messages run on behind the floating composer (#1966) and its
- * scrim is nearly clear up here, so text without one would sit on top of theirs.
- */
-@Composable
-private fun ComposerPanel(content: @Composable () -> Unit) {
-  Surface(
-    shape = RoundedCornerShape(COMPOSER_PANEL_CORNER),
-    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-    content = content,
-  )
-}
-
-/** One row of the mention suggestions: a 48 dp button (A11y #2285). */
-@Composable
-private fun SuggestionRow(label: String, onClick: () -> Unit) {
-  Text(
-    label,
-    modifier = Modifier
-      .fillMaxWidth()
-      .heightIn(min = 48.dp)
-      .clickable(role = Role.Button, onClick = onClick)
-      .padding(horizontal = 16.dp, vertical = 8.dp)
-      .wrapContentHeight(Alignment.CenterVertically),
-  )
-}
-
-/**
- * Says how many suggestions the list just got, politely, as the list itself appears without a
- * sound (A11y #2285). One pixel-sized node, so the count is a live region of its own.
- */
-@Composable
-private fun SuggestionCount(count: Int) {
-  val text = pluralStringResource(R.plurals.a11y_suggestions_count, count, count)
-  Box(Modifier.size(1.dp).semantics { contentDescription = text; liveRegion = LiveRegionMode.Polite })
-}
-
 /** A picked picture in the composer: its thumbnail opens the editor, the corner button removes it. */
 @Composable
 private fun PictureAttachment(file: PickedFile, maybeUpload: DraftFileState?, onEdit: () -> Unit, onRemove: () -> Unit) {
@@ -3075,9 +3029,6 @@ private fun RunningCallBanner(viewModel: MainViewModel, conversationId: String, 
 
 /** The composer pill's corner radius: fully round at one line, a soft box when it grows. */
 private val COMPOSER_CORNER = 28.dp
-
-/** A panel above the composer pill (reply, suggestions): rounder than a card, less than the pill. */
-private val COMPOSER_PANEL_CORNER = 20.dp
 
 /** The round send button beside the composer pill. */
 private val SEND_BUTTON_SIZE = 48.dp

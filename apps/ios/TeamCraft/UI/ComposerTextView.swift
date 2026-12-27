@@ -219,25 +219,7 @@ struct ComposerTextView: UIViewRepresentable {
     }
 
     private func makePalette() -> ComposerPalette {
-      let traits = UITraitCollection(userInterfaceStyle: parent.colorScheme == .dark ? .dark : .light)
-      func color(_ color: Color) -> UIColor { UIColor(color).resolvedColor(with: traits) }
-      return ComposerPalette(
-        font: Self.baseFont(),
-        text: color(Theme.text),
-        marker: color(Theme.textMuted),
-        quote: color(Theme.textMuted),
-        link: color(Theme.accent),
-        mention: color(Theme.accent),
-        codeBackground: color(Theme.text).withAlphaComponent(0.08))
-    }
-
-    /// The body font in the chosen interface font, scaled with Dynamic Type.
-    private static func baseFont() -> UIFont {
-      let metrics = UIFontMetrics(forTextStyle: .body)
-      if let family = AppFont.current.family, let font = UIFont(name: family, size: 17) {
-        return metrics.scaledFont(for: font)
-      }
-      return UIFont.preferredFont(forTextStyle: .body)
+      .app(font: .app(.body), text: Theme.text, colorScheme: parent.colorScheme)
     }
   }
 }

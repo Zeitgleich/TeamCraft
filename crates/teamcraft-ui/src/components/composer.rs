@@ -252,28 +252,12 @@ struct BuiltInLabels {
 /// People and groups whose name starts with, or contains, what was typed after `@`.
 fn mention_suggestions(
   query: &str,
-  people: &[User],
+  people: Vec<User>,
   groups: &[MentionableGroup],
   labels: &BuiltInLabels,
 ) -> Vec<Suggestion> {
-  let needle = query.to_lowercase();
-  let rank = |names: &[&str]| -> Option<u8> {
-    names
-      .iter()
-      .map(|name| name.to_lowercase())
-      .filter_map(|name| {
-        if name.starts_with(&needle) {
-          Some(0)
-        } else if name.contains(&needle) {
-          Some(1)
-        } else {
-          None
-        }
-      })
-      .min()
-  };
   let mut ranked: Vec<(u8, Suggestion)> = Vec::new();
-  if "channel".starts_with(&needle) {
+  if "channel".starts_with(&query.to_lowercase()) {
     ranked.push((
       0,
       Suggestion {
@@ -286,30 +270,28 @@ fn mention_suggestions(
       },
     ));
   }
-  for user in people.iter().filter(|user| !user.is_bot) {
-    if let Some(score) = rank(&[&user.username, &user.display_name]) {
-      ranked.push((
-        score,
-        Suggestion {
-          insert: user.username.clone(),
-          label: user.display_name.clone(),
-          detail: match &user.maybe_organization {
-            Some(organization) => format!("@{} · {organization}", user.username),
-            None => format!("@{}", user.username),
-          },
-          person: Some(user.clone()),
-          maybe_custom: None,
-          is_exact: false,
+  for (score, user) in mention::matching_people(query, people) {
+    ranked.push((
+      score,
+      Suggestion {
+        insert: user.username.clone(),
+        label: user.display_name.clone(),
+        detail: match &user.maybe_organization {
+          Some(organization) => format!("@{} · {organization}", user.username),
+          None => format!("@{}", user.username),
         },
-      ));
-    }
+        person: Some(user),
+        maybe_custom: None,
+        is_exact: false,
+      },
+    ));
   }
   for group in groups {
     let name = match group.kind {
       MentionableGroupKind::Custom => &group.name,
       MentionableGroupKind::Admins => &labels.admins,
     };
-    if let Some(score) = rank(&[&group.handle, name]) {
+    if let Some(score) = mention::name_rank(query, &[&group.handle, name]) {
       ranked.push((
         score,
         Suggestion {
@@ -1165,7 +1147,7 @@ pub fn Composer(
           channel: i18n.t("mention-channel"),
           admins: i18n.t("mention-admins"),
         };
-        mention_suggestions(&found.query, &people, &groups, &labels)
+        mention_suggestions(&found.query, people, &groups, &labels)
       },
       TriggerKind::Channel => {
         let channels = state.read(|backend| {

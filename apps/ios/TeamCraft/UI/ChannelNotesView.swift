@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A conversation's shared notes (issue #1456, e2ee.md §4.11): the page as desktop and web show it,
 /// built by the core from the updates this device holds, and edited here as there (#2361): tap a
-/// block to type in it, Return makes the next block, the keyboard's bar changes the block's kind,
+/// block to type in it, Return makes the next block, the bar above the keyboard changes the block's kind,
 /// moves or removes it; undo, redo and the version history sit in the toolbar. Who may not post
 /// reads it. While the sheet is open the conversation's older history is read a page at a time,
 /// since the page's edits are messages in it.
@@ -25,6 +25,8 @@ struct ChannelNotesView: View {
   /// The editor of the shown page; a new one for every page.
   @State private var maybeEditor: NotesEditor?
   @State private var isShowingHistory = false
+  /// Whom the page may mention, read when typing starts.
+  @State private var members: [PeopleSnapshot.Person] = []
 
   /// `maybeStartPageId`: the page to show first (`nil`: the channel's first page).
   init(conversationId: String, maybeStartPageId: String? = nil, seeksMention: Bool = false) {
@@ -49,6 +51,7 @@ struct ChannelNotesView: View {
         }
         .onChange(of: maybePage) { _, page in scrollToMention(page, proxy: proxy) }
       }
+      .safeAreaInset(edge: .bottom, spacing: 0) { typingBar }
       .background(Theme.background)
       .navigationTitle(Text("channel_notes_title"))
       .navigationBarTitleDisplayMode(.inline)
@@ -62,6 +65,9 @@ struct ChannelNotesView: View {
       }
     }
     .task(id: maybePageId) { openEditor() }
+    .task(id: maybeEditor?.maybeFocus != nil) {
+      if maybeEditor?.maybeFocus != nil { members = await model.mentionMembers(conversationId).people }
+    }
     .task(id: ReadKey(changes: model.changeCount, pageId: maybePageId, editor: maybeEditor.map(ObjectIdentifier.init))) {
       await read()
     }
@@ -104,14 +110,14 @@ struct ChannelNotesView: View {
       }
       .accessibilityLabel(Text("channel_notes_history"))
     }
-    ToolbarItemGroup(placement: .keyboard) {
-      if let editor = maybeEditor, let focus = editor.maybeFocus,
-        let block = maybePage?.blocks.first(where: { $0.id == focus.blockId })
-      {
-        NoteBlockMenu(block: block, blocks: maybePage?.blocks ?? [], editor: editor)
-        Spacer()
-        Button("channel_notes_done") { editor.stopEditing() }
-      }
+  }
+
+  @ViewBuilder
+  private var typingBar: some View {
+    if let editor = maybeEditor, let focus = editor.maybeFocus, let page = maybePage,
+      let block = page.blocks.first(where: { $0.id == focus.blockId })
+    {
+      NoteTypingBar(block: block, blocks: page.blocks, editor: editor, members: members)
     }
   }
 
@@ -226,8 +232,8 @@ struct ChannelNotesView: View {
   /// history while there is more and the limit isn't reached.
   private func read() async {
     let read: CanvasPageItem?
-    if let editor = maybeEditor?.maybeEditor {
-      read = await model.canvasEditorPage(editor)
+    if let editing = maybeEditor, let editor = editing.maybeEditor {
+      read = await editing.refresh(editor)
     } else {
       read = await model.canvasPage(conversationId, pageId: maybePageId)
     }
@@ -409,9 +415,7 @@ struct ChannelNoteBlock: View {
 }
 
 /// A block's text where the page can be edited (#2361): `shown` until tapped, then a field the user
-/// types in. The field's text is the user's while they type; a change of the block from elsewhere
-/// (another member) is taken in once the own edits got their answer. Return splits the block (in
-/// code it is a line break).
+/// types in (`NoteTyping`).
 private struct NoteText<Shown: View>: View {
   let block: CanvasBlockItem
   let editor: NotesEditor
@@ -443,57 +447,66 @@ private struct NoteText<Shown: View>: View {
 private struct NoteField: View {
   let block: CanvasBlockItem
   let editor: NotesEditor
-  @State private var text: String
-  /// The block's text as the own edits left it: what the next one starts from.
-  @State private var synced: String
-  @FocusState private var isFocused: Bool
+  @State private var typing: NoteTyping
 
   init(block: CanvasBlockItem, editor: NotesEditor) {
     self.block = block
     self.editor = editor
-    let shown = ChannelNotes.plain(block.runs)
-    _text = State(initialValue: shown)
-    _synced = State(initialValue: shown)
+    _typing = State(
+      initialValue: NoteTyping(block: block, caret: Int(editor.maybeFocus?.caret ?? 0)) { [weak editor] in editor?.edit($0) })
   }
 
   var body: some View {
-    let shown = ChannelNotes.plain(block.runs)
-    TextField("", text: $text, axis: .vertical)
-      .focused($isFocused)
-      .onAppear { isFocused = true }
-      .onChange(of: text) { _, next in typed(next) }
-      .onChange(of: SyncKey(shown: shown, inFlight: editor.inFlight)) { _, key in
-        if key.inFlight == 0, key.shown != synced, text == synced {
-          synced = key.shown
-          text = key.shown
-        }
+    NoteTextView(typing: typing, text: typing.text, block: typing.block)
+      .onAppear { editor.maybeTyping = typing }
+      .onDisappear {
+        if editor.maybeTyping === typing { editor.maybeTyping = nil }
+      }
+      .onChange(of: FollowKey(block: block, inFlight: editor.inFlight)) { _, key in
+        typing.follow(key.block, inFlight: key.inFlight, focusCaret: Int(editor.maybeFocus?.caret ?? 0))
       }
   }
 
-  private func typed(_ next: String) {
-    guard next != synced else { return }
-    if block.kind != .code, let lineBreak = next.firstIndex(of: "\n") {
-      // Return: the first line break splits the block; further ones (a paste) become spaces.
-      let caret = next[..<lineBreak].utf16.count
-      var joined = next
-      joined.remove(at: lineBreak)
-      joined = joined.replacingOccurrences(of: "\n", with: " ")
-      editor.edit(.enter(blockId: block.id, base: synced, text: joined, caret: UInt32(caret)))
-      synced = joined
-      text = joined
-      return
-    }
-    editor.edit(.type(blockId: block.id, base: synced, text: next))
-    synced = next
-  }
-
-  private struct SyncKey: Equatable {
-    let shown: String
+  private struct FollowKey: Equatable {
+    let block: CanvasBlockItem
     let inFlight: Int
   }
 }
 
-/// The menu of the block typed in, on the keyboard's bar: its kind, moving it a place up or down,
+/// What the user needs while typing, above the keyboard: the members after an `@`, the block's menu
+/// and "Done".
+private struct NoteTypingBar: View {
+  let block: CanvasBlockItem
+  let blocks: [CanvasBlockItem]
+  let editor: NotesEditor
+  /// Whom the page may mention: the conversation's other members.
+  let members: [PeopleSnapshot.Person]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if let typing = editor.maybeTyping, typing.maybeMentionQuery != nil {
+        MentionSuggestionBar(
+          text: typing.text, caret: typing.caret, people: members, groups: [], priority: MentionHistory.recent
+        ) { username in
+          guard let person = members.first(where: { $0.username == username }) else { return }
+          MentionHistory.note(username)
+          typing.mention(person.id)
+        }
+      }
+      HStack {
+        NoteBlockMenu(block: block, blocks: blocks, editor: editor)
+        Spacer()
+        Button("channel_notes_done") { editor.stopEditing() }
+      }
+      .frame(minHeight: 44)
+    }
+    .padding(.horizontal, 16)
+    .padding(.top, 4)
+    .background(.bar)
+  }
+}
+
+/// The menu of the block typed in, on the bar above the keyboard: its kind, moving it a place up or down,
 /// removing it (undo brings it back).
 struct NoteBlockMenu: View {
   let block: CanvasBlockItem

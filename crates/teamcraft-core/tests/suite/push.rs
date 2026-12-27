@@ -607,6 +607,17 @@ async fn a_mention_in_the_notes_shows_only_to_the_member_it_names() {
     PreviewContent::Unavailable,
     "never the page's text"
   );
+  // Who mentioned them, and that it is in the notes, is said only as far as the content policy goes.
+  let sender_only = preview
+    .clone()
+    .limited_by(&PushContentMode::Sender, PreviewGap::WorkspacePolicy);
+  assert_eq!(sender_only.maybe_gap, Some(PreviewGap::WorkspacePolicy));
+  assert_eq!(sender_only.maybe_sender_name, preview.maybe_sender_name);
+  let generic = preview
+    .clone()
+    .limited_by(&PushContentMode::Generic, PreviewGap::DeviceSetting);
+  assert_eq!(generic.maybe_gap, Some(PreviewGap::DeviceSetting));
+  assert!(generic.maybe_sender_name.is_none() && generic.maybe_conversation_name.is_none());
   assert_eq!(preview.maybe_notes.and_then(|notes| notes.maybe_page), Some(page));
 
   carol.client.catch_up_for_push(channel).await.unwrap();
