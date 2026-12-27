@@ -1,18 +1,12 @@
 package de.zeitgleich.teamcraft.ui.screens
 
 import androidx.compose.material3.IconToggleButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.semantics.isTraversalGroup
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.NonCancellable
 import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
 import android.net.Uri
-import androidx.compose.ui.text.style.TextDecoration
 import de.zeitgleich.teamcraft.ui.ComposerStyleColors
 import de.zeitgleich.teamcraft.ui.ComposerStyleTransformation
 import de.zeitgleich.teamcraft.ui.activeFormats
@@ -21,7 +15,6 @@ import de.zeitgleich.teamcraft.ui.interceptKey
 import de.zeitgleich.teamcraft.ui.styledComposerText
 import uniffi.teamcraft_ffi.ComposerFormat
 import uniffi.teamcraft_ffi.composerStyleSpans
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import de.zeitgleich.teamcraft.crash.CatchUpMeasure
 import de.zeitgleich.teamcraft.crash.Perf
@@ -2477,7 +2470,7 @@ private fun ComposerField(
     LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
   }
   if (isFormatBarOpen && maybeVoiceBar == null) {
-    ComposerFormatBar(active = active, onFormat = { format -> update(value.formatted(format)) })
+    FormatBar(ComposerFormat.entries, active = active, onFormat = { format -> update(value.formatted(format)) })
   }
   Row(
     Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
@@ -2564,64 +2557,6 @@ private fun ComposerField(
     }
     SendButton(canSend, isSending, onSend, onSendOptions)
   }
-  }
-}
-
-/** The formats of the toolbar, with the glyph each button shows and its name. */
-private val FORMAT_BUTTONS = listOf(
-  Triple(ComposerFormat.BOLD, "B", R.string.composer_format_bold),
-  Triple(ComposerFormat.ITALIC, "I", R.string.composer_format_italic),
-  Triple(ComposerFormat.STRIKE, "S", R.string.composer_format_strike),
-  Triple(ComposerFormat.CODE, "<>", R.string.composer_format_code),
-  Triple(ComposerFormat.CODE_BLOCK, "{ }", R.string.composer_format_code_block),
-  Triple(ComposerFormat.QUOTE, ">", R.string.composer_format_quote),
-  Triple(ComposerFormat.BULLETED, "\u2022", R.string.composer_format_bulleted),
-  Triple(ComposerFormat.NUMBERED, "1.", R.string.composer_format_numbered),
-  Triple(ComposerFormat.LINK, "[ ]", R.string.composer_format_link),
-)
-
-/**
- * The formatting toolbar above the field (#1051): bold, italic, strikethrough, code, code block,
- * quote, lists and link, as on desktop and web. A pressed button is on at the selection; pressing it
- * again takes the format off. The buttons announce their state to screen readers.
- */
-@Composable
-private fun ComposerFormatBar(active: Set<ComposerFormat>, onFormat: (ComposerFormat) -> Unit) {
-  val on = stringResource(R.string.composer_format_state_on)
-  val off = stringResource(R.string.composer_format_state_off)
-  Row(
-    Modifier
-      .fillMaxWidth()
-      .horizontalScroll(rememberScrollState())
-      .padding(horizontal = 8.dp)
-      .semantics { isTraversalGroup = true },
-    horizontalArrangement = Arrangement.spacedBy(2.dp),
-  ) {
-    for ((format, glyph, label) in FORMAT_BUTTONS) {
-      val name = stringResource(label)
-      val isOn = format in active
-      IconToggleButton(
-        checked = isOn,
-        onCheckedChange = { onFormat(format) },
-        modifier = Modifier.semantics {
-          contentDescription = name
-          stateDescription = if (isOn) on else off
-        },
-        colors = IconButtonDefaults.iconToggleButtonColors(
-          checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-          checkedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        ),
-      ) {
-        Text(
-          glyph,
-          style = MaterialTheme.typography.titleMedium,
-          fontFamily = if (format == ComposerFormat.CODE || format == ComposerFormat.CODE_BLOCK) FontFamily.Monospace else null,
-          fontWeight = if (format == ComposerFormat.BOLD) FontWeight.Bold else null,
-          fontStyle = if (format == ComposerFormat.ITALIC) FontStyle.Italic else null,
-          textDecoration = if (format == ComposerFormat.STRIKE) TextDecoration.LineThrough else null,
-        )
-      }
-    }
   }
 }
 

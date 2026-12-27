@@ -269,18 +269,29 @@ final class PastingTextView: UITextView {
   }
 }
 
-/// The formatting toolbar above the field: bold, italic, strikethrough, code, code block, quote,
-/// lists and link, as on desktop and web. A button is selected where the caret has the format;
-/// pressing it again takes the format off. VoiceOver reads each button's name and state.
+/// The formatting toolbar above the composer: bold, italic, strikethrough, code, code block, quote,
+/// lists and link, as on desktop and web.
 struct ComposerFormatBar: View {
   @ObservedObject var controller: ComposerFormatController
 
   var body: some View {
+    FormatBar(formats: ComposerFormatting.formats, active: controller.active) { controller.apply($0) }
+  }
+}
+
+/// Formatting buttons, of the composer and the notes. A button is selected where the caret has the
+/// format; pressing it again takes the format off. VoiceOver reads each button's name and state.
+struct FormatBar: View {
+  let formats: [ComposerFormat]
+  let active: Set<ComposerFormat>
+  let onFormat: (ComposerFormat) -> Void
+
+  var body: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 2) {
-        ForEach(ComposerFormatting.formats, id: \.self) { format in
-          let isActive = controller.active.contains(format)
-          Button { controller.apply(format) } label: {
+        ForEach(formats, id: \.self) { format in
+          let isActive = active.contains(format)
+          Button { onFormat(format) } label: {
             Image(systemName: ComposerFormatting.symbol(of: format))
               .font(.app(.body))
               .foregroundStyle(isActive ? Theme.accentStrong : Theme.text)

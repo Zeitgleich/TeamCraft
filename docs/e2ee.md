@@ -5587,9 +5587,14 @@ what desktop and web send: `canvas` messages through the outbox. Nothing about t
 the server learns changes. After an `@` the phones offer the conversation's other members with the
 composer's search; the app hands the core the picked member's ID and the place of the `@`
 (`CanvasEdit::Mention`), and the core checks that they are another member, takes the name from its own
-store and puts the mention in, so what goes out is what desktop and web send. The phones don't offer
-formatting, adding or renaming pages or adding a file yet; they keep what others wrote of each (an edit next to
-formatted text leaves its formatting in place, as described above for clients that don't show it).
+store and puts the mention in, so what goes out is what desktop and web send. Bold, italic,
+strikethrough, code and links are the same attributes everywhere: the app names the selection
+(`CanvasEdit::ToggleMark`, `SetLink`, `RemoveLink`) or, with only a caret, the formatting picked for
+the text typed next (`marks` of `CanvasEdit::Type`), and the rules for both and for the link dialog are
+in `teamcraft-client-api::canvas::format`, used by the desktop and web editor too. The core refuses a
+link that isn't a web address (`http://`, `https://`) when it is set, not only when it is read. Text
+typed right behind a link isn't linked. The phones don't offer adding or renaming pages or adding a
+file yet; they keep what others wrote of each.
 
 **DMs, group DMs and meeting chats (issue #2361).** Their notes are the channel's notes in every
 respect above: the edits are hidden `canvas` messages of the conversation, encrypted with its
@@ -5602,7 +5607,7 @@ shares the first, and the second is written by machines.
 
 **Not in this step** (issue #2361): renaming the first page, dropping a deleted
 page's updates from the store, uploading a file straight into a page, the notetaker writing its summary onto the meeting's page, "Pin to page", search
-over pages, formatting and page management on the phones, a snapshot when a member joins, stopping the history read at the newest
+over pages, page management on the phones, a snapshot when a member joins, stopping the history read at the newest
 snapshot, and not waking phones for page edits: today a page edit is a message like a reaction, so
 a phone of a member whose level is "all" gets a push for it (docs/notifications.md, "Push routing").
 

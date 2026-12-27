@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -173,56 +175,63 @@ fun ChannelNotesSheet(
       )
       return@ModalBottomSheet
     }
-    LazyColumn(
-      // Full height: a page is read, and switching pages doesn't make the sheet jump.
-      Modifier.fillMaxSize().padding(horizontal = Spacing.l).padding(bottom = Spacing.xxl),
-      state = listState,
-      verticalArrangement = Arrangement.spacedBy(Spacing.s),
-    ) {
-      item {
-        NotesTitleRow(
-          canEdit = page?.canEdit == true,
-          editing = editing,
-          onHistory = {
-            editing.stopEditing()
-            isShowingHistory = true
-          },
-        )
-      }
-      presence?.takeIf { it.openBy.isNotEmpty() || it.editing.isNotEmpty() }?.let { shown ->
-        item(key = "presence") { PresenceLine(shown) }
-      }
-      if (page == null) {
-        item { PageLoadingIndicator(Modifier.padding(Spacing.l)) }
-        return@LazyColumn
-      }
-      if (page.pages.isNotEmpty()) {
-        item { PageChips(page, onPick = { maybePageId = it }) }
-      }
-      item {
-        NotesHint(stringResource(if (page.canEdit) R.string.channel_notes_shared else R.string.channel_notes_read_only))
-      }
-      notesStatus(page, serverHistory)?.let { status -> item { NotesHint(stringResource(status), isStatus = true) } }
-      if (page.isUnreadable) return@LazyColumn
-      if (page.blocks.isEmpty()) {
-        item { EmptyNotes(page.canEdit) }
-      }
-      items(page.blocks, key = { it.id }) { block ->
-        val onOpenFile: (FileInfo) -> Unit = { file -> openOrDownload(viewModel, file, context) }
-        if (page.canEdit) {
-          EditableNotesBlock(block, page.blocks, editing, files, members, maybeMeId, onOpenFile)
-        } else {
-          NotesBlock(block, files, maybeMeId, onOpenFile = onOpenFile)
+    Column(Modifier.fillMaxSize().imePadding()) {
+      LazyColumn(
+        // Full height: a page is read, and switching pages doesn't make the sheet jump.
+        Modifier.weight(1f).fillMaxWidth().padding(horizontal = Spacing.l),
+        state = listState,
+        contentPadding = PaddingValues(bottom = Spacing.xxl),
+        verticalArrangement = Arrangement.spacedBy(Spacing.s),
+      ) {
+        item {
+          NotesTitleRow(
+            canEdit = page?.canEdit == true,
+            editing = editing,
+            onHistory = {
+              editing.stopEditing()
+              isShowingHistory = true
+            },
+          )
         }
-      }
-      if (page.canEdit) {
-        item(key = "add") {
-          TextButton(onClick = { editing.edit(CanvasEdit.AddBlock(page.blocks.lastOrNull()?.id, CanvasBlockKind.PARAGRAPH)) }) {
-            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.padding(end = Spacing.xs))
-            Text(stringResource(R.string.channel_notes_add_block))
+        presence?.takeIf { it.openBy.isNotEmpty() || it.editing.isNotEmpty() }?.let { shown ->
+          item(key = "presence") { PresenceLine(shown) }
+        }
+        if (page == null) {
+          item { PageLoadingIndicator(Modifier.padding(Spacing.l)) }
+          return@LazyColumn
+        }
+        if (page.pages.isNotEmpty()) {
+          item { PageChips(page, onPick = { maybePageId = it }) }
+        }
+        item {
+          NotesHint(stringResource(if (page.canEdit) R.string.channel_notes_shared else R.string.channel_notes_read_only))
+        }
+        notesStatus(page, serverHistory)?.let { status -> item { NotesHint(stringResource(status), isStatus = true) } }
+        if (page.isUnreadable) return@LazyColumn
+        if (page.blocks.isEmpty()) {
+          item { EmptyNotes(page.canEdit) }
+        }
+        items(page.blocks, key = { it.id }) { block ->
+          val onOpenFile: (FileInfo) -> Unit = { file -> openOrDownload(viewModel, file, context) }
+          if (page.canEdit) {
+            EditableNotesBlock(block, page.blocks, editing, files, members, maybeMeId, onOpenFile)
+          } else {
+            NotesBlock(block, files, maybeMeId, onOpenFile = onOpenFile)
+          }
+        }
+        if (page.canEdit) {
+          item(key = "add") {
+            TextButton(onClick = { editing.edit(CanvasEdit.AddBlock(page.blocks.lastOrNull()?.id, CanvasBlockKind.PARAGRAPH)) }) {
+              Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.padding(end = Spacing.xs))
+              Text(stringResource(R.string.channel_notes_add_block))
+            }
           }
         }
       }
+      // Code has no formatting.
+      val maybeTyped = page?.blocks?.find { it.id == editing.maybeField?.blockId && it.kind != CanvasBlockKind.CODE }
+      val maybeField = editing.maybeField
+      if (maybeTyped != null && maybeField != null) NoteFormatBar(maybeField, maybeTyped.runs)
     }
   }
 }

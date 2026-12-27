@@ -46,6 +46,11 @@
   <string name="channel_notes_history_empty">Noch keine Versionen auf diesem Gerät.</string>
   <string name="channel_notes_history_restore">Diese Version wiederherstellen</string>
   <string name="channel_notes_history_gone">Diese Version ist nicht mehr auf diesem Gerät.</string>
+  <string name="channel_notes_link_text">Text</string>
+  <string name="channel_notes_link_address">Linkadresse</string>
+  <string name="channel_notes_link_invalid">Gib eine Adresse ein, die mit http:// oder https:// beginnt.</string>
+  <string name="channel_notes_link_remove">Link entfernen</string>
+  <string name="channel_notes_link_save">Speichern</string>
   <!-- Who else has the page open now, and who edited it lately without having it open; names joined by commas. -->
   <plurals name="channel_notes_open_by">
     <item quantity="one">%1$s hat diese Seite offen</item>

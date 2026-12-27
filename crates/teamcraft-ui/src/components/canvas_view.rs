@@ -36,7 +36,7 @@ use teamcraft_client_api::actions::FileInfo;
 use teamcraft_client_api::canvas::{
   Block, BlockKind, COMPACT_ABOVE, CanvasDoc, CanvasState, CanvasVersion, EDITING_WINDOW_MS, FLUSH_IDLE_MS,
   FileRef, InlineMark, Outgoing, PageEditor as Editor, TextStyle, Typed, byte_offset, caret_after_change,
-  compaction, editors_since, is_page_link, numbered_position, page_at, typed_range, versions,
+  compaction, editors_since, numbered_position, page_at, page_link, versions,
 };
 use teamcraft_client_api::model::CanvasPeer;
 use teamcraft_client_api::model::OlderHistory;
@@ -52,7 +52,6 @@ use crate::components::canvas_peers::{self, PeerCarets, PeersLine};
 use crate::components::canvas_toolbar::{
   CanvasAction, CanvasActive, CanvasToolbar, canvas_action_for, kind_label, kind_of, mark_of,
 };
-use crate::components::composer::with_scheme;
 use crate::components::composer_toolbar::FormatAction;
 use crate::components::empty_state::EmptyState;
 use crate::components::icons::{Icon, IconName};
@@ -596,8 +595,8 @@ fn LinkDialog(canvas: Canvas, target: BlockSelection) -> impl IntoView {
     blocks
       .iter()
       .find(|block| block.id == target.id)
-      .and_then(|block| block.link_at(target.caret.start))
-      .map(str::to_owned)
+      .and_then(|block| block.link_in(target.caret.start, target.caret.end))
+      .map(|link| link.url.to_owned())
   });
   let has_link = maybe_current.is_some();
   let url = RwSignal::new(maybe_current.unwrap_or_default());
@@ -612,11 +611,10 @@ fn LinkDialog(canvas: Canvas, target: BlockSelection) -> impl IntoView {
   let error_id = format!("canvas-link-error-{}", target.id);
   let (save_target, remove_target, close_target) = (target.clone(), target.clone(), target);
   let save = move || {
-    let address = with_scheme(url.get_untracked().trim());
-    if !is_page_link(&address) {
+    let Some(address) = page_link(&url.get_untracked()) else {
       is_invalid.set(true);
       return;
-    }
+    };
     canvas.apply_link(&save_target, &address, &label.get_untracked());
   };
   let close = move || canvas.close_link(&close_target);
@@ -641,7 +639,7 @@ fn LinkDialog(canvas: Canvas, target: BlockSelection) -> impl IntoView {
         }
       }
     >
-      {is_caret.then(|| view! {
+      {(is_caret && !has_link).then(|| view! {
         <label>
           <span>{move || i18n.t("composer-link-text")}</span>
           <input
@@ -1179,49 +1177,28 @@ impl Canvas {
   fn apply_link(self, target: &BlockSelection, url: &str, label: &str) {
     self.link_target.set(None);
     let Caret { start, end } = target.caret;
-    if start != end {
-      self.edit(|page| {
-        page
-          .set_link(&target.id, start, end, Some(url))
-          .into_iter()
-          .collect()
-      });
-      focus_block_later(target.id.clone(), target.caret);
-      return;
-    }
-    let Some(old) = self.text_of_block(&target.id) else {
-      return;
-    };
-    let inserted = if label.trim().is_empty() { url } else { label };
-    let at = byte_offset(&old, start);
-    let new = format!("{}{inserted}{}", &old[..at], &old[at..]);
-    let after = start + utf16_len(inserted);
+    let mut maybe_focus = None;
     self.edit(|page| {
-      page
-        .set_text(&target.id, &new)
-        .into_iter()
-        .chain(page.set_link(&target.id, start, after, Some(url)))
-        .collect()
+      let typed = page.apply_link(&target.id, start, end, url, label);
+      maybe_focus = typed.maybe_focus;
+      typed.updates
     });
-    focus_block_later(
-      target.id.clone(),
-      Caret {
-        start: after,
-        end: after,
-      },
-    );
+    let caret = maybe_focus.map_or(target.caret, |focus| Caret {
+      start: focus.caret,
+      end: focus.caret,
+    });
+    focus_block_later(target.id.clone(), caret);
   }
 
   /// Takes the link at the target away, all of its stretch when only a caret stands in it.
   fn remove_link(self, target: &BlockSelection) {
     self.link_target.set(None);
-    let range = self.blocks.with_untracked(|blocks| {
-      let block = blocks.iter().find(|block| block.id == target.id)?;
-      link_range(block, target.caret)
+    self.edit(|page| {
+      page
+        .remove_link(&target.id, target.caret.start, target.caret.end)
+        .into_iter()
+        .collect()
     });
-    if let Some((start, end)) = range {
-      self.edit(|page| page.set_link(&target.id, start, end, None).into_iter().collect());
-    }
     focus_block_later(target.id.clone(), target.caret);
   }
 
@@ -1286,11 +1263,7 @@ impl Canvas {
     };
     self.edit(|page| {
       let mut updates: Vec<Vec<u8>> = page.set_text(&id, &value).into_iter().collect();
-      if let Some((start, end)) = typed_range(&old, &value) {
-        for (mark, is_on) in pending {
-          updates.extend(page.set_mark(&id, start, end, mark, is_on));
-        }
-      }
+      updates.extend(page.mark_typed(&id, &old, &pending));
       updates
     });
   }
@@ -2094,22 +2067,6 @@ fn change_after(before: &[Block], after: &[Block]) -> Option<(String, u32)> {
     .map(|block| (block.id.clone(), utf16_len(&block.text)))
 }
 
-/// The UTF-16 range the link at `caret` covers, or the selection if it has one.
-fn link_range(block: &Block, caret: Caret) -> Option<(u32, u32)> {
-  if caret.start != caret.end {
-    return Some((caret.start, caret.end));
-  }
-  let at = byte_offset(&block.text, caret.start);
-  let span = block
-    .spans
-    .iter()
-    .find(|span| span.style.maybe_link.is_some() && (span.start..=span.end).contains(&at))?;
-  Some((
-    utf16_len(&block.text[..span.start]),
-    utf16_len(&block.text[..span.end]),
-  ))
-}
-
 /// The block text field with the caret, if any.
 fn focused_block_field() -> Option<web_sys::HtmlElement> {
   let active = web_sys::window()?.document()?.active_element()?;
@@ -2230,22 +2187,5 @@ mod tests {
       Some(("a".to_owned(), 3))
     );
     assert_eq!(change_after(&before, &before), None);
-  }
-
-  #[test]
-  fn the_link_at_a_caret_is_found_at_both_of_its_ends() {
-    let mut linked = block("a", "see docs now");
-    linked.spans = vec![teamcraft_client_api::canvas::TextSpan {
-      start: 4,
-      end: 8,
-      style: TextStyle {
-        maybe_link: Some("https://example.com".to_owned()),
-        ..TextStyle::default()
-      },
-    }];
-    assert_eq!(link_range(&linked, Caret { start: 6, end: 6 }), Some((4, 8)));
-    assert_eq!(link_range(&linked, Caret { start: 8, end: 8 }), Some((4, 8)));
-    assert_eq!(link_range(&linked, Caret { start: 2, end: 2 }), None);
-    assert_eq!(link_range(&linked, Caret { start: 1, end: 2 }), Some((1, 2)));
   }
 }

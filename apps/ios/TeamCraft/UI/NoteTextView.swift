@@ -2,13 +2,15 @@ import SwiftUI
 import UIKit
 
 /// The text field of a block of the notes (#2361): a `UITextView`, since a `TextField` doesn't say
-/// where its caret is, which the mention picker needs. It shows the block's formatting while the user
+/// where its caret is, which the mention picker and the formatting need. It shows the block's formatting while the user
 /// types, as attributes only (`ComposerStyler`), and grows with its text.
 struct NoteTextView: UIViewRepresentable {
   let typing: NoteTyping
   /// `typing`'s text and block, passed so that a change of them updates the view.
   let text: String
   let block: CanvasBlockItem
+  /// `typing.focusRequests`: one more brings the keyboard back.
+  let focusRequests: Int
 
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -30,7 +32,8 @@ struct NoteTextView: UIViewRepresentable {
     view.accessibilityLabel = String(localized: "channel_notes_edit_block")
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.text = typing.text
-    view.selectedRange = NSRange(location: typing.caret, length: 0)
+    view.selectedRange = NSRange(typing.selection)
+    context.coordinator.focusRequests = focusRequests
     restyle(view)
     DispatchQueue.main.async { view.becomeFirstResponder() }
     return view
@@ -38,12 +41,16 @@ struct NoteTextView: UIViewRepresentable {
 
   func updateUIView(_ view: UITextView, context: Context) {
     context.coordinator.parent = self
+    if context.coordinator.focusRequests != focusRequests {
+      context.coordinator.focusRequests = focusRequests
+      DispatchQueue.main.async { view.becomeFirstResponder() }
+    }
     // Not while the keyboard composes: that text is the keyboard's.
     guard view.markedTextRange == nil else { return }
     if !(view.text as NSString).isEqual(to: text) {
-      let caret = typing.caret
+      let selection = typing.selection
       view.text = text
-      view.selectedRange = NSRange(location: caret, length: 0)
+      view.selectedRange = NSRange(selection)
     }
     restyle(view)
   }
@@ -84,22 +91,19 @@ struct NoteTextView: UIViewRepresentable {
   @MainActor
   final class Coordinator: NSObject, UITextViewDelegate {
     var parent: NoteTextView
+    var focusRequests = 0
 
     init(_ parent: NoteTextView) { self.parent = parent }
 
     func textViewDidChange(_ view: UITextView) {
       parent.typing.isComposing = view.markedTextRange != nil
-      parent.typing.typed(view.text, caret: end(of: view))
+      parent.typing.typed(view.text, caret: NSMaxRange(view.selectedRange))
     }
 
     func textViewDidChangeSelection(_ view: UITextView) {
       // While typing the selection moves before the text is reported.
       guard (view.text as NSString).isEqual(to: parent.typing.text) else { return }
-      parent.typing.moved(caret: end(of: view))
-    }
-
-    private func end(of view: UITextView) -> Int {
-      view.selectedRange.location + view.selectedRange.length
+      parent.typing.moved(to: view.selectedRange.location..<NSMaxRange(view.selectedRange))
     }
   }
 }
