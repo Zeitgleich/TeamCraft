@@ -4,7 +4,8 @@
 //!
 //! - copied files (Dolphin, GNOME Files: `text/uri-list`) become a drop the page reads like dropped
 //!   files (dropped_files.rs), so the page never names a path;
-//! - a picture (a screenshot tool, "Copy image" in a browser, GIMP) comes back as PNG.
+//! - a picture (a screenshot tool, "Copy image" in a browser, GIMP) comes back as PNG;
+//! - text, for "paste without formatting" where the webview fires no `paste` event for it.
 //!
 //! Linux reads the GTK clipboard (X11 and Wayland); macOS and Windows have no copied-files list
 //! here and read pictures through the clipboard plugin.
