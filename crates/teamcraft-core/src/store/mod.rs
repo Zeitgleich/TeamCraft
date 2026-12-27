@@ -24,6 +24,11 @@ mod decoded_rows;
 ))]
 mod fixtures;
 mod footprint;
+#[cfg(any(
+  all(test, feature = "sqlcipher", not(target_arch = "wasm32")),
+  all(feature = "web-sqlite", target_arch = "wasm32")
+))]
+mod inline_purge;
 mod key_source;
 #[cfg(any(
   all(

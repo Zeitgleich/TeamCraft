@@ -32,7 +32,7 @@ pub(crate) const LOG_PRAGMAS: &str = "PRAGMA journal_mode = WAL; PRAGMA synchron
 /// exclusively (`locking_mode = EXCLUSIVE`, set before the key, `sqlite::BEFORE_KEY_PRAGMAS`) and
 /// keeps the log's index in its own memory; it also keeps its page cache between transactions. The
 /// worker has no thread for the purge: the connection truncates the log itself
-/// (`sqlite::InlinePurge`).
+/// (`inline_purge`).
 #[cfg(target_arch = "wasm32")]
 pub(crate) const LOG_PRAGMAS: &str =
   "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;";
