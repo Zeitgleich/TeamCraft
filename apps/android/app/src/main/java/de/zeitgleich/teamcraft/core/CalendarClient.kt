@@ -39,11 +39,13 @@ class CalendarClient(private val core: suspend () -> TeamCraft) {
     return WireJson.decodePayload(CalendarRange.serializer(), core().calendarRangeJson(query.toString()))
   }
 
+  /** Colleagues' calendars over [fromMs]..[toMs] in [zone] (§6.3): never waits; `isLoading` until the server answered (the mark moves then). */
   suspend fun colleagues(fromMs: Long, toMs: Long, zone: String): ColleagueCalendars {
     val query = CalendarCommands.colleaguesQuery(fromMs, toMs, zone)
     return WireJson.decodePayload(ColleagueCalendars.serializer(), core().colleagueCalendarsJson(query.toString()))
   }
 
+  /** Every task of the shown calendars, for the Tasks list. */
   suspend fun tasks(): List<Occurrence> = WireJson.decodePayload(ListSerializer(Occurrence.serializer()), core().calendarTasksJson())
 
   /** The editor's view of an entry; `null` when it is gone. */
@@ -253,6 +255,7 @@ object CalendarCommands {
     put("from_ms", fromMs)
     put("to_ms", toMs)
     put("zone", zone)
+    // The language e-mail reminders are written in (§8.2).
     put("language", language)
     put("layout", layout)
   }
