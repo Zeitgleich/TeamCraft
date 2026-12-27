@@ -1850,7 +1850,6 @@ impl CallEngine {
       .ok()
   }
 
-  /// Group-wide code for the current epoch, to compare out of band.
   /// The call and the other device while this device is joined to a call of exactly two devices
   /// (#127): the pair a direct path may connect. `None` otherwise. While the SFU connection is
   /// re-established, the pair stays as long as the DAVE group held across the loss may still be
@@ -2139,6 +2138,7 @@ impl CallEngine {
     }
   }
 
+  /// Group-wide code for the current epoch, to compare out of band.
   pub fn privacy_code(&self) -> Option<String> {
     self.maybe_dave.as_ref()?.maybe_privacy_code().map(str::to_owned)
   }
@@ -5845,7 +5845,6 @@ impl OwnPublication {
   }
 }
 
-/// DAVE's codec for a video codec (it leaves codec headers such as AV1 OBU headers readable).
 impl AudioRtpState {
   fn new() -> Self {
     Self {
@@ -5861,7 +5860,6 @@ impl AudioRtpState {
   }
 }
 
-/// Measured loss as a whole percentage.
 /// The own tracks as the uplink allocation sees them.
 fn own_track_views<'a>(
   own_tracks: &'a HashMap<StreamId, VideoTrack>,
@@ -5887,11 +5885,13 @@ fn probe_stats(measurement: LinkMeasurement) -> teamcraft_client_api::video_stat
   }
 }
 
+/// Measured loss as a whole percentage.
 fn loss_percent(ratio: f64) -> u8 {
   // Invariant: clamped to 0..=100 first, so the cast is lossless.
   (ratio * 100.0).round().clamp(0.0, 100.0) as u8
 }
 
+/// DAVE's codec for a video codec (it leaves codec headers such as AV1 OBU headers readable).
 fn frame_codec(codec: &VideoCodec) -> FrameCodec {
   match codec {
     VideoCodec::Av1 => FrameCodec::Av1,
@@ -11233,8 +11233,6 @@ pub(crate) mod tests {
     }
   }
 
-  /// Alice and Bob in one DAVE group, as the SFU's coordinator would set it up, with call key
-  /// bindings verified on both sides.
   /// Two seconds of an uplink that loses every other datagram, with feedback events from `seq`
   /// on; returns everything the engine put out meanwhile.
   fn degrade_uplink(engine: &mut CallEngine, seq: &mut u64, now: Instant) -> Vec<EngineOutput> {
@@ -12373,6 +12371,8 @@ pub(crate) mod tests {
     paired_in(&gateway, authenticators, now, maybe_transition_id, Vec::new())
   }
 
+  /// Alice and Bob in one DAVE group, as the SFU's coordinator would set it up, with call key
+  /// bindings verified on both sides.
   /// [`paired_with`] under `gateway`, with `extra_welcome_bindings` slipped into Bob's welcome.
   /// Alice has seen events 1 to 5, Bob 1 to 3.
   fn paired_in(
@@ -12436,8 +12436,6 @@ pub(crate) mod tests {
     (alice, bob)
   }
 
-  /// The device key signs elsewhere (a browser whose core runs in a worker, #2397): the key
-  /// package waits for its binding, which the host hands in later.
   /// The steps of a join into the call's encryption, for the drivers' telemetry (#2419): the
   /// founder commits the joiner's proposal, the joiner processes the welcome, both are secured.
   mod join_steps {
@@ -12562,6 +12560,8 @@ pub(crate) mod tests {
     }
   }
 
+  /// The device key signs elsewhere (a browser whose core runs in a worker, #2397): the key
+  /// package waits for its binding, which the host hands in later.
   mod key_binding_signed_later {
     use super::*;
 
