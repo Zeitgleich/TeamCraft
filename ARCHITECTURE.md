@@ -19,7 +19,7 @@ limit – see §1.1 for scale targets.
   ([docs/calendar.md](docs/calendar.md))
 - Login via OIDC (reference setup: Keycloak); optional local accounts
 - External guests who only see the spaces/channels they were invited to and cannot search the directory
-- Clients: macOS, Linux, web, iOS, Android
+- Clients: Windows, macOS, Linux, web, iOS, Android
 - Optional: AI phone hotline on SIP trunks with handover to staff (docs/telephony.md)
 
 ### 1.1 Scale targets
@@ -1542,30 +1542,41 @@ and iOS still hold one account.
 ## 8. Repository layout
 
 Monorepo. Deployment configuration lives in a separate private `teamcraft-deploy` repository.
-Crates that exist today: `proto`, `crypto`, `media`, `core`, `server`, `sfu`. The others are added
-when their milestone starts.
+Third-party code patched into the dependency graph is in `crates/vendor/`. Planned, not built yet:
+`teamcraft-vault` (optional trusted vault node: compliance archive, file text extraction) and
+`teamcraft-pbx` (telephony and AI hotline, [docs/telephony.md](docs/telephony.md)).
 
-| Path                           | Kind   | WASM | Purpose                                                                                                                                       |
-|--------------------------------|--------|------|-----------------------------------------------------------------------------------------------------------------------------------------------|
-| `crates/teamcraft-proto`       | lib    | yes  | API, gateway and SFU signaling types (serde)                                                                                                  |
-| `crates/teamcraft-crypto`      | lib    | yes  | MLS (openmls), identity/device keys, content keys, key bag, rendezvous, attachment crypto                                                     |
-| `crates/teamcraft-media`       | lib    | yes  | RTP packetization, jitter buffer, DAVE (davey), simulcast layer logic                                                                         |
-| `crates/teamcraft-db`          | lib    | no   | Postgres access (sqlx, compile-time checked queries), migrations                                                                              |
-| `crates/teamcraft-ops`         | lib    | no   | Helpers of the server binaries: container health probe (`healthcheck` subcommand), graceful shutdown signal                                   |
-| `crates/teamcraft-core`        | lib    | yes  | Client state, sync, local store (SQLCipher), search (tantivy + shared encrypted segments), notification rules                                 |
-| `crates/teamcraft-ffi`         | lib    | no   | UniFFI bindings of `teamcraft-core` for Swift and Kotlin                                                                                      |
-| `crates/teamcraft-server`      | bin    | no   | REST API, gateway, auth, permissions, presence, MLS delivery, push, calendars, CalDAV, SMTP                                                    |
-| `crates/teamcraft-sfu`         | bin    | no   | WebTransport SFU                                                                                                                              |
-| `crates/teamcraft-vault`       | bin    | no   | Optional trusted vault node: compliance archive, file text extraction                                                                         |
-| `crates/teamcraft-bridge`      | bin    | no   | Integration bridge: local webhooks/log ingestion → E2EE messages, builds index segments                                                       |
-| `crates/teamcraft-notetaker`   | bin    | no   | AI notetaker: a call participant that transcribes through OpenRouter and posts a summary ([docs/e2ee.md](docs/e2ee.md) §8.2)                  |
-| `crates/teamcraft-recorder`    | bin    | no   | Recorder bot: a call participant that records its conversations' calls ([docs/e2ee.md](docs/e2ee.md) §8.3)                                    |
-| `crates/teamcraft-bot-runtime` | lib    | no   | What the bots share: configuration, enrollment, join tickets, gateway, liveness, texts                                                        |
-| `crates/teamcraft-pbx`         | bin    | no   | Telephony + AI hotline: provider-agnostic SIP trunks, voice agent adapters, queues, DAVE participant ([docs/telephony.md](docs/telephony.md)) |
-| `crates/teamcraft-ui`          | lib    | yes  | Leptos UI (desktop + web)                                                                                                                     |
-| `apps/desktop`                 | Tauri  | no   | macOS + Linux shell, native audio                                                                                                             |
-| `apps/ios`                     | Xcode  | no   | App + Notification Service Extension                                                                                                          |
-| `apps/android`                 | Gradle | no   | App                                                                                                                                           |
+| Path                                | Kind   | WASM | Purpose                                                                                                                                      |
+|-------------------------------------|--------|------|----------------------------------------------------------------------------------------------------------------------------------------------|
+| `crates/teamcraft-proto`            | lib    | yes  | API, gateway and SFU signaling types (serde)                                                                                                 |
+| `crates/teamcraft-client-api`       | lib    | yes  | The shared model and rules of all apps: view models, backend traits and pure rules on them (grouping, notices, links); the core builds on it |
+| `crates/teamcraft-crypto`           | lib    | yes  | MLS (openmls), identity/device keys, content keys, key bag, rendezvous, attachment crypto                                                    |
+| `crates/teamcraft-media`            | lib    | yes  | RTP packetization, jitter buffer, DAVE (davey), simulcast layer logic                                                                        |
+| `crates/teamcraft-net`              | lib    | yes  | Network helpers of clients and server: the retry policy, Happy Eyeballs, DSCP marking                                                        |
+| `crates/teamcraft-db`               | lib    | no   | Postgres access (sqlx, compile-time checked queries), migrations                                                                             |
+| `crates/teamcraft-ops`              | lib    | no   | Helpers of the server binaries: container health probe (`healthcheck` subcommand), graceful shutdown signal                                  |
+| `crates/teamcraft-core`             | lib    | yes  | Client state, sync, local store (SQLCipher), search (tantivy + shared encrypted segments), notification rules                                |
+| `crates/teamcraft-ffi`              | lib    | no   | UniFFI bindings of `teamcraft-core` for Swift and Kotlin                                                                                     |
+| `crates/teamcraft-uniffi-bindgen`   | bin    | no   | Generates the Kotlin and Swift bindings from the built `teamcraft-ffi`                                                                       |
+| `crates/teamcraft-desktop-native`   | lib    | no   | The desktop shell's native OS calls that need `unsafe`, behind a safe API                                                                    |
+| `crates/teamcraft-server`           | bin    | no   | REST API, gateway, auth, permissions, presence, MLS delivery, push, calendars, CalDAV, SMTP                                                  |
+| `crates/teamcraft-sfu`              | bin    | no   | WebTransport SFU                                                                                                                             |
+| `crates/teamcraft-bridge`           | bin    | no   | Integration bridge: local webhooks/log ingestion → E2EE messages, builds index segments                                                      |
+| `crates/teamcraft-import`           | bin    | no   | Imports the history of another chat system, end-to-end encrypted ([docs/import-slack.md](docs/import-slack.md) and siblings)                 |
+| `crates/teamcraft-notetaker`        | bin    | no   | AI notetaker: a call participant that transcribes through OpenRouter and posts a summary ([docs/e2ee.md](docs/e2ee.md) §8.2)                 |
+| `crates/teamcraft-recorder`         | bin    | no   | Recorder bot: a call participant that records its conversations' calls ([docs/e2ee.md](docs/e2ee.md) §8.3)                                   |
+| `crates/teamcraft-bot-runtime`      | lib    | no   | What the bots share: configuration, enrollment, join tickets, gateway, liveness, texts                                                       |
+| `crates/teamcraft-ui`               | lib    | yes  | Leptos UI (desktop + web)                                                                                                                    |
+| `crates/teamcraft-web-bundle`       | bin    | no   | Build step of the web client: splits the app's wasm into lazily loaded chunks                                                                |
+| `crates/teamcraft-web-calls`        | lib    | yes  | The web client's calls, a module loaded after sign-in                                                                                        |
+| `crates/teamcraft-web-voice`        | lib    | yes  | Browser voice decoder with Opus FEC, in a worker                                                                                             |
+| `crates/teamcraft-web-segmentation` | lib    | yes  | Browser person segmentation for background effects, in a worker                                                                              |
+| `crates/teamcraft-web-sqlite`       | lib    | yes  | SQLite for the browser store: the crates `teamcraft-core` uses on wasm32                                                                     |
+| `crates/teamcraft-web-sw`           | lib    | yes  | The Rust half of the web client's service worker (Web Push)                                                                                  |
+| `crates/teamcraft-push-sql`         | lib    | yes  | The service worker's push code with SQLite, loaded for a store that moved to SQLite                                                          |
+| `apps/desktop`                      | Tauri  | no   | Windows, macOS + Linux shell, native audio                                                                                                   |
+| `apps/ios`                          | Xcode  | no   | App + Notification Service Extension                                                                                                         |
+| `apps/android`                      | Gradle | no   | App                                                                                                                                          |
 
 ## 9. Milestones
 
@@ -1579,7 +1590,7 @@ Decided:
 - License AGPL-3.0-or-later (as CalCraft and Fluxer); reuse of AGPL code (e.g. Threema's
   AGPL-3.0-only rendezvous protocol) is allowed
 - S3-compatible storage for blobs; Postgres for metadata and ciphertext
-- Desktop for macOS + Linux only; iOS and Android are part of v1
+- Desktop for Windows, macOS and Linux; iOS and Android are part of v1
 - Search via encrypted shared index segments (e2ee.md §10)
 - OIDC provider on a separate server attests identity keys (e2ee.md §3.1)
 - Telephony directly on SIP trunks of any provider; no Asterisk, no Twilio

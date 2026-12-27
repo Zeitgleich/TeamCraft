@@ -866,8 +866,9 @@ docs/performance.md, "Guests in the page".
 
 S7 for members as built (2026-12-06): a member's core in the page (the default while the worker
 is opt-in, #2407) runs on the same SQL store in the page; its sealed IndexedDB store moves in on the
-first start (`store_move`, `SqlPlace::Page`). Nothing but the move reads the sealed store any more;
-S8 deletes it. A member's store lives in one place (`store_home`, e2ee.md §9.1 "One home"): the
+first start (`store_move`, `SqlPlace::Page`). Only the move reads the sealed store any more, and the
+service worker for the push of a store that hasn't moved yet (`open_push_store`); S8 deletes it.
+A member's store lives in one place (`store_home`, e2ee.md §9.1 "One home"): the
 page's mirror while it holds the database, else OPFS's files make it the worker's. A core in the
 worker that finds the store in the mirror moves it into its pool (the same encrypted bytes,
 flushed and opened before the mirror is emptied; a move cut short is made again from the mirror);
