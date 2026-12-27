@@ -39,7 +39,10 @@ async fn a_calendar_is_shared_changed_and_withdrawn_while_offline() {
   else {
     return;
   };
-  let (Some(owners), Some(readers)) = (BrowserSession::launch().await, BrowserSession::launch().await) else {
+  let (Some(owners), Some(readers)) = (
+    BrowserSession::launch_with_pointer(&[]).await,
+    BrowserSession::launch_with_pointer(&[]).await,
+  ) else {
     return;
   };
   let alice = {
@@ -60,6 +63,9 @@ async fn a_calendar_is_shared_changed_and_withdrawn_while_offline() {
     sign_in_and_unlock(page, WEB_ORIGIN, user).await;
     page.goto(format!("{WEB_ORIGIN}/calendar")).await.unwrap();
     wait_for_element(page, ".cal-list-more").await;
+    // The agenda starts today, whatever day of the week the test runs on.
+    click_selector(page, ".cal-view-btn").await;
+    click_text(page, "Agenda").await;
   }
   let stack_ref = &mut stack;
   let bob_ref = &bob;
@@ -80,18 +86,27 @@ async fn a_calendar_is_shared_changed_and_withdrawn_while_offline() {
 async fn run(stack: &mut Stack, alice: &Page, bob: &Page) {
   add_entry(alice, "Dentist", None).await;
   open_share_dialog(alice).await;
+  // The dialog has faded in.
+  sleep(Duration::from_millis(500)).await;
   shot(alice, "calendar-share-empty").await;
 
   // Read: Bob sees the calendar and the entry from before, and can't change it.
   share_with(alice, "bob").await;
   wait_for_element(alice, LEVEL_OF_PERSON).await;
+  wait_for_text(alice, "Bob Admin").await;
+  assert!(!body_text(alice).await.contains("Someone"));
   wait_for_text_gone(alice, "Sharing existing entries").await;
   shot(alice, "calendar-share-read").await;
   wait_for_element(bob, SHARED_SECTION).await;
   wait_for_text(bob, "Dentist").await;
   shot(bob, "calendar-shared-with-me").await;
-  click_text_in(bob, ".cal-event-focus, .cal-event", "Dentist").await;
+  click_text_in(bob, ".cal-agenda-open", "Dentist").await;
   wait_for_text(bob, "You can see this entry but not change it.").await;
+  wait_for_script(
+    bob,
+    "document.querySelector('#cal-calendar').selectedOptions[0].text.includes('Alice')",
+  )
+  .await;
   shot(bob, "calendar-shared-read-only").await;
   click_text(bob, "Cancel").await;
 
@@ -128,7 +143,7 @@ async fn run(stack: &mut Stack, alice: &Page, bob: &Page) {
 
 async fn open_share_dialog(page: &Page) {
   click_selector(page, "[aria-labelledby=cal-list-personal] .cal-list-more").await;
-  click_text(page, "Share\u{2026}").await;
+  click_text_in(page, ".menu-item", "Share\u{2026}").await;
   wait_for_element(page, "#people-picker-filter").await;
 }
 
