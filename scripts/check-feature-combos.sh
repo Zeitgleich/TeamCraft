@@ -32,6 +32,8 @@ combos=(
   "teamcraft-core|all|--no-default-features --features ui,sealed-sqlite"
   "teamcraft-core|all|--no-default-features --features ui,sqlcipher,sealed-sqlite"
   "teamcraft-core|all|--features ui"
+  # As the apps ship it: without the tests, whose `test-support` hides what only they use.
+  "teamcraft-core|lib|--features ui"
   # The AVIF decoder, as the apps (teamcraft-ffi, the desktop app) build it.
   "teamcraft-core|all|--features ui,avif"
   # The other crates, each with the feature sets its own Cargo.toml picks for its dependencies.
@@ -44,6 +46,7 @@ combos=(
   # The server's integration tests need the `integration` feature (and skip without a database).
   "teamcraft-server|lib|"
   "teamcraft-server|all|--features integration"
+  "teamcraft-client-api|all|"
   "teamcraft-media|all|"
   # What the voice worker (teamcraft-web-voice, #2140) builds it with.
   "teamcraft-media|all|--no-default-features --features voice-fec"

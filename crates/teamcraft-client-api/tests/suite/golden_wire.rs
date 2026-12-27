@@ -96,18 +96,16 @@ fn check_all(directory: &str, check_one: impl Fn(&str, &Path) -> Result<(), Stri
     .join(directory);
   let mut paths: Vec<PathBuf> = fs::read_dir(&directory)
     .unwrap_or_else(|error| panic!("{}: {error}", directory.display()))
-    .map(|entry| entry.expect("a directory entry").path())
-    .collect();
+    .map(|entry| entry.map(|entry| entry.path()))
+    .collect::<Result<_, _>>()
+    .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
   paths.sort();
   assert!(!paths.is_empty(), "{} has no files", directory.display());
   let failures: Vec<String> = paths
     .iter()
     .filter_map(|path| {
-      let name = path
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .expect("a file name");
-      check_one(name, path)
+      let name = path.file_stem().unwrap_or_default().to_string_lossy();
+      check_one(&name, path)
         .err()
         .map(|error| format!("{}: {error}", path.display()))
     })

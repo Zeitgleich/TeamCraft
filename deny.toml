@@ -54,6 +54,13 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "merged into zbus 6; via keyring/tauri zbus 5" },
   { id = "RUSTSEC-2026-0371", reason = "merged into zbus 6; via keyring/tauri zbus 5" },
   { id = "RUSTSEC-2026-0372", reason = "merged into zbus 6; via keyring/tauri zbus 5" },
+  # zbus 5 stops reading from a D-Bus connection at a message with an unknown header field. Availability
+  # only, on Linux: whoever can send to the desktop app on the user's session bus, or another local
+  # user on the system bus, can end its notifications or its lock and sleep signals until it restarts.
+  # The zbus 6 in the tree is updated to the patched 6.9.0; there is no patched 5.x, which the keyring
+  # and Tauri's plugins need. Remove with #163.
+  # https://rustsec.org/advisories/RUSTSEC-2026-0724
+  { id = "RUSTSEC-2026-0724", reason = "availability only; no patched zbus 5 (keyring, Tauri), 6.x updated to 6.9.0, tracked in #163" },
 ]
 
 [licenses]
