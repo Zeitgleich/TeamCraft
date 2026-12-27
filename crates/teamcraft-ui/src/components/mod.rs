@@ -63,6 +63,7 @@ pub mod calendar_mini_month;
 pub mod calendar_month;
 pub mod calendar_peek;
 pub mod calendar_reminder_rows;
+pub mod calendar_share;
 pub mod calendar_sidebar;
 pub mod calendar_view;
 pub mod call_announcer;

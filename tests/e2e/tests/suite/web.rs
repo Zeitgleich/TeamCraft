@@ -796,7 +796,7 @@ async fn composer_text(page: &Page) -> String {
     .unwrap_or_default()
 }
 
-async fn click_selector(page: &Page, selector: &str) {
+pub(crate) async fn click_selector(page: &Page, selector: &str) {
   let script = format!(
     "(() => {{ const el = document.querySelector({selector:?}); if (!el) return false; el.click(); return true; }})()"
   );
@@ -810,7 +810,7 @@ async fn click_selector(page: &Page, selector: &str) {
 }
 
 /// Sets an input's value the way a user edit would (the app listens for `change`).
-async fn set_value(page: &Page, selector: &str, value: &str) {
+pub(crate) async fn set_value(page: &Page, selector: &str, value: &str) {
   let script = format!(
     "(() => {{ const el = document.querySelector({selector:?}); if (!el) return false; el.value = {value:?}; el.dispatchEvent(new Event('input', {{bubbles: true}})); el.dispatchEvent(new Event('change', {{bubbles: true}})); return true; }})()"
   );

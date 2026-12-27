@@ -442,3 +442,36 @@ calendar-quick-title-placeholder = Titel hinzufügen
 calendar-quick-due-at = Fällig { $when }
 calendar-quick-meeting-hint = Mit Videoanruf und Chat. Teilnehmende im nächsten Schritt einladen.
 calendar-quick-continue = Weiter
+
+## Freigabe für Personen (docs/calendar.md §5.4)
+calendar-list-shared = Für mich freigegeben
+calendar-shared-label = { $name } ({ $owner })
+calendar-shared-with = { $count ->
+    [one] Für 1 Person freigegeben
+   *[other] Für { $count } Personen freigegeben
+}
+calendar-people-open = Freigeben …
+calendar-people-title = „{ $name }“ freigeben
+calendar-people-chosen = Freigeben für
+calendar-people-already = Hat Zugriff
+calendar-people-level = Berechtigung
+calendar-people-level-of = Berechtigung von { $name }
+calendar-people-level-read = Alle Details
+calendar-people-level-edit = Bearbeiten
+calendar-people-share = Freigeben
+calendar-people-hint = Alle mit Zugriff sehen sämtliche Einträge, auch vergangene. Einmal freigegeben, lässt sich der Kalender nicht mehr in anderen Apps nutzen.
+calendar-people-access = Personen mit Zugriff
+calendar-people-remove = Zugriff von { $name } entfernen
+calendar-people-no-device = Erhält Zugriff nach der nächsten Anmeldung.
+calendar-people-granting = Noch nicht freigegeben. Öffne TeamCraft auf einem deiner anderen Geräte.
+calendar-people-withdrawing = Der Zugriff wird entfernt, sobald der Server erreichbar ist.
+calendar-people-sealing = Bestehende Einträge werden freigegeben …
+calendar-people-entries-wait = Einige bestehende Einträge sind noch nicht freigegeben. TeamCraft versucht es weiter.
+calendar-people-in-apps = Dieser Kalender ist für andere Apps freigegeben. Beende das zuerst, um ihn für Personen freizugeben.
+calendar-people-gone = Dieser Kalender existiert nicht mehr.
+calendar-connect-shared-with-people = Kalender, die für Personen freigegeben sind oder waren, lassen sich nicht in anderen Apps nutzen.
+calendar-leave = Kalender entfernen
+calendar-leave-question = Diesen Kalender entfernen?
+calendar-leave-consequences = Du verlierst den Zugriff, bis er wieder für dich freigegeben wird.
+calendar-status-waiting-owner = Wartet auf Freischaltung durch ein Gerät der Person, der er gehört
+calendar-status-waiting-own-device = Wartet auf eines deiner anderen Geräte

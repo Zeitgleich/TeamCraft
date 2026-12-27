@@ -216,3 +216,38 @@
     outline: 1px solid var(--border-strong);
   }
 }
+
+/* ---- Sharing a calendar with people (docs/calendar.md §5.4) ---- */
+
+.cal-share-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+}
+
+/* As wide as its words, so the button stays on the line at phone width. */
+.cal-share-line select,
+.settings-member .cal-share-name ~ select {
+  width: auto;
+  min-width: 0;
+}
+
+/* A long name gives way to the level and the button beside it. */
+.settings-member .cal-share-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cal-share-heading {
+  margin: var(--space-4) 0 var(--space-1);
+  font-size: var(--text-md);
+}
+
+.cal-share-line .btn:disabled {
+  opacity: 0.45;
+}

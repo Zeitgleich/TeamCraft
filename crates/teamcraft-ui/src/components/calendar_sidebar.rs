@@ -1,5 +1,6 @@
-//! The calendar list in the sidebar's place (docs/calendar.md §10.1): the personal calendars, then
-//! the team calendars of each space, each with its colour and a check box to show or hide it.
+//! The calendar list in the sidebar's place (docs/calendar.md §10.1): the personal calendars, those
+//! others share with the user (§5.4), then the team calendars of each space, each with its colour and
+//! a check box to show or hide it.
 //! Calendars are end-to-end encrypted unless marked: one usable in other apps carries a badge
 //! (§5.1). Who may manage a calendar sees its menu (rename, archive, delete, stop using it in other
 //! apps); a section's + makes a calendar there, for those allowed to (space admins for their
@@ -12,8 +13,8 @@ use leptos::html;
 use leptos::prelude::*;
 use teamcraft_client_api::calendar::settings::{CalendarLook, CalendarSettings};
 use teamcraft_client_api::calendar::view::{
-  CalendarChanges, CalendarCommand, CalendarScope, CalendarSyncState, CalendarView, ColorChange,
-  ProtectionView,
+  CalendarChanges, CalendarCommand, CalendarScope, CalendarSharingView, CalendarSyncState, CalendarView,
+  ColorChange, ProtectionView,
 };
 use teamcraft_proto::{CalendarEditRule, CalendarId, Role};
 
@@ -44,6 +45,8 @@ enum RowStep {
   Color,
   ConfirmEncrypted,
   ConfirmDelete,
+  /// Giving up a calendar somebody shares with the user.
+  ConfirmLeave,
 }
 
 /// A row's open menu and the step it asks or edits in place. The sidebar keeps them per calendar:
@@ -113,7 +116,16 @@ pub fn CalendarSidebar() -> impl IntoView {
     calendars.with(|calendars| {
       calendars
         .iter()
-        .filter(|calendar| calendar.scope == CalendarScope::Personal)
+        .filter(|calendar| calendar.scope == CalendarScope::Personal && !calendar.is_shared_with_me())
+        .cloned()
+        .collect::<Vec<_>>()
+    })
+  });
+  let shared_with_me = Memo::new(move |_| {
+    calendars.with(|calendars| {
+      calendars
+        .iter()
+        .filter(|calendar| calendar.is_shared_with_me())
         .cloned()
         .collect::<Vec<_>>()
     })
@@ -170,6 +182,18 @@ pub fn CalendarSidebar() -> impl IntoView {
             <NewCalendarRow target=NewCalendarIn::Personal is_open=new_personal />
           </ul>
         </section>
+        <Show when=move || !shared_with_me.with(Vec::is_empty)>
+          <section class="cal-list-section" aria-labelledby="cal-list-shared">
+            <SectionHead id="cal-list-shared" maybe_add=None>
+              {move || i18n.t("calendar-list-shared")}
+            </SectionHead>
+            <ul class="cal-list">
+              <For each=move || shared_with_me.get() key=|calendar| format!("{calendar:?}") let:calendar>
+                <CalendarRow calendar=calendar settings=settings />
+              </For>
+            </ul>
+          </section>
+        </Show>
         <Show when=move || !is_guest(state) && (!whole_team.with(Vec::is_empty) || can_make_whole_team())>
           <section class="cal-list-section" aria-labelledby="cal-list-whole-team">
             // Creating whole-team calendars is for workspace owners and admins: permission-gated.
@@ -287,6 +311,21 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
   let is_hidden = calendar.is_hidden;
   let checkbox_id = format!("cal-show-{id}");
   let protection = calendar.protection;
+  let shared_with = match &calendar.maybe_sharing {
+    Some(CalendarSharingView::Mine { people, .. }) => people.len(),
+    _ => 0,
+  };
+  // Whose it is, unless its name says so.
+  let maybe_owner = {
+    let maybe_sharer = calendar.maybe_sharer();
+    let name = calendar.name.clone();
+    Memo::new(move |_| {
+      maybe_sharer
+        .and_then(|owner| state.read(|backend| backend.user(owner)))
+        .map(|owner| owner.display_name)
+        .filter(|owner| *owner != name)
+    })
+  };
   let status = calendar_status(&calendar);
   let can_manage = calendar.can_manage;
   let failed_writes = calendar.failed_writes;
@@ -351,8 +390,18 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
             <span class="visually-hidden">{move || i18n.t("calendar-protection-readable")}</span>
           </span>
         })}
+        {(shared_with > 0).then(|| {
+          let label = move || i18n.t_count("calendar-shared-with", shared_with);
+          view! {
+            <span class="cal-badge" title=label>
+              <Icon name=IconName::Users />
+              <span class="visually-hidden">{label}</span>
+            </span>
+          }
+        })}
         <RowMenu calendar=calendar step=step is_open=is_menu_open settings=settings />
       </div>
+      {move || maybe_owner.get().map(|owner| view! { <p class="cal-list-status muted-text small" translate="no">{owner}</p> })}
       {status.map(|key| view! { <p class="cal-list-status muted-text small">{move || i18n.t(key)}</p> })}
       {(failed_writes > 0).then(|| view! {
         <p class="cal-list-status is-error small" role="status">
@@ -396,6 +445,15 @@ fn CalendarRow(calendar: CalendarView, settings: Memo<CalendarSettings>) -> impl
           />
         }
         .into_any(),
+        RowStep::ConfirmLeave => view! {
+          <Confirm
+            step=step
+            text_keys=&["calendar-leave-question", "calendar-leave-consequences"]
+            confirm_key="calendar-leave"
+            command=CalendarCommand::LeaveCalendar { calendar: id }
+          />
+        }
+        .into_any(),
       }}
     </li>
   }
@@ -406,7 +464,11 @@ fn calendar_status(calendar: &CalendarView) -> Option<&'static str> {
   // A team calendar whose members group hasn't let this device in yet (e2ee.md §4.15): it can't
   // be written to until a member's device does.
   if calendar.is_waiting_for_access {
-    return Some("calendar-status-waiting");
+    return Some(match calendar.maybe_sharing {
+      Some(CalendarSharingView::Mine { .. }) => "calendar-status-waiting-own-device",
+      Some(CalendarSharingView::WithMe { .. }) => "calendar-status-waiting-owner",
+      _ => "calendar-status-waiting",
+    });
   }
   match calendar.sync {
     CalendarSyncState::Synced if calendar.pending_writes > 0 => Some("calendar-status-pending"),
@@ -441,6 +503,12 @@ fn RowMenu(
     });
   let state = use_app_state();
   let id = calendar.with_value(|calendar| calendar.id);
+  // Somebody else's stays out of the user's busy times and apps: it is the owner's to share.
+  let is_shared_with_me = calendar.with_value(CalendarView::is_shared_with_me);
+  let can_share = can_manage && scope == CalendarScope::Personal && !is_guest(state);
+  // Others can write to it, so there may be changes to tell about (§8).
+  let has_others =
+    scope != CalendarScope::Personal || calendar.with_value(|calendar| calendar.maybe_sharing.is_some());
   // Who made a team calendar readable may encrypt it again, besides its managers (§7.2).
   let me = state.me().id;
   let is_switcher = calendar.with_value(|calendar| {
@@ -537,35 +605,51 @@ fn RowMenu(
           on:keydown=move |ev| menu_keydown(ev, menu, is_open, trigger)
         >
           {item(IconName::Sun, "calendar-color", RowStep::Color)}
-          <button
-            type="button"
-            class="menu-item"
-            role="menuitemcheckbox"
-            aria-checked=move || is_private().to_string()
-            title=move || i18n.t("calendar-keep-private-hint")
-            on:click=move |_| {
-              is_open.set(false);
-              let is_on = !is_private();
-              change_look(state, settings, id, move |look| look.is_free_busy_excluded = is_on);
-            }
-          >
-            <span class="menu-check">{move || is_private().then(|| view! { <Icon name=IconName::Check /> })}</span>
-            <span class="menu-label">{move || i18n.t("calendar-keep-private")}</span>
-          </button>
-          // "Use in another app…" (docs/calendar.md §7.2): the connect dialog for this calendar.
-          <button
-            type="button"
-            class="menu-item"
-            role="menuitem"
-            on:click=move |_| {
-              is_open.set(false);
-              state.overlay.set(Overlay::CalendarConnect(Some(id)));
-            }
-          >
-            <Icon name=IconName::Link />
-            <span class="menu-label">{move || i18n.t("calendar-use-in-app")}</span>
-          </button>
-          {(scope != CalendarScope::Personal).then(|| view! {
+          {can_share.then(|| view! {
+            <button
+              type="button"
+              class="menu-item"
+              role="menuitem"
+              on:click=move |_| {
+                is_open.set(false);
+                state.overlay.set(Overlay::CalendarShare(id));
+              }
+            >
+              <Icon name=IconName::Users />
+              <span class="menu-label">{move || i18n.t("calendar-people-open")}</span>
+            </button>
+          })}
+          {(!is_shared_with_me).then(|| view! {
+            <button
+              type="button"
+              class="menu-item"
+              role="menuitemcheckbox"
+              aria-checked=move || is_private().to_string()
+              title=move || i18n.t("calendar-keep-private-hint")
+              on:click=move |_| {
+                is_open.set(false);
+                let is_on = !is_private();
+                change_look(state, settings, id, move |look| look.is_free_busy_excluded = is_on);
+              }
+            >
+              <span class="menu-check">{move || is_private().then(|| view! { <Icon name=IconName::Check /> })}</span>
+              <span class="menu-label">{move || i18n.t("calendar-keep-private")}</span>
+            </button>
+            // "Use in another app…" (docs/calendar.md §7.2): the connect dialog for this calendar.
+            <button
+              type="button"
+              class="menu-item"
+              role="menuitem"
+              on:click=move |_| {
+                is_open.set(false);
+                state.overlay.set(Overlay::CalendarConnect(Some(id)));
+              }
+            >
+              <Icon name=IconName::Link />
+              <span class="menu-label">{move || i18n.t("calendar-use-in-app")}</span>
+            </button>
+          })}
+          {has_others.then(|| view! {
             <button
               type="button"
               class="menu-item"
@@ -606,6 +690,7 @@ fn RowMenu(
             })}
             {(!is_default).then(|| item(IconName::Trash, "calendar-delete-calendar", RowStep::ConfirmDelete))}
           })}
+          {is_shared_with_me.then(|| item(IconName::Leave, "calendar-leave", RowStep::ConfirmLeave))}
           {(!can_manage && is_switcher).then(|| item(IconName::Lock, "calendar-make-encrypted", RowStep::ConfirmEncrypted))}
         </div>
       </Show>

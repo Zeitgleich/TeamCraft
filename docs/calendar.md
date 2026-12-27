@@ -454,6 +454,27 @@ then the commits. The owner's device keeps what it is about to do in its own sto
 so, and never fills in the list from the server's copy: a server that adds a name there gives nobody a
 key.
 
+**In the app** (desktop and web; phones follow). "Share…" in the menu of an own calendar opens the
+dialog: people of the team, "All details" or "Edit", and below it who has access. It shows what the owner
+signed, with this device's open decisions over it:
+
+| Shown                                   | Meaning                                                                                  |
+|-----------------------------------------|------------------------------------------------------------------------------------------|
+| Gets access after the next sign-in      | The list names the person, but they have no device in the group                          |
+| Not shared yet                          | This device waits for another of the owner's devices to let it into the group            |
+| Access is removed once …                | The withdrawal is kept on this device until the server can be reached                    |
+| Sharing existing entries                | The history is being sealed                                                              |
+| Some existing entries aren't shared yet | Two tries left something this device can't open; it goes on trying, more and more rarely |
+
+The last one has no end the server couldn't put off: it can hold a key or a writer's certificate back, and
+then nobody but the server knows. The owner sees it, everything else is shared meanwhile. An entry that can
+never be sealed again is one the owner doesn't see either (a changed occurrence of a deleted series, an
+entry every check refused), so nothing is missing for the others that the owner has.
+
+Giving access and changing it need the server and fail in the dialog without it; only taking access away
+is kept for later. Calendars of others are listed under "Shared with me" with the owner's name, stay out
+of the user's own busy times and apps, and are given up there.
+
 **What the server learns** beyond §5.3: that the calendar is shared, with whom, at which level and since
 when, and which person's device wrote each object. Not the name, colour, titles, places, times or what an
 entry says. Whoever holds `manage_users` can ask it who is in the group, as for a members group (§9.3): that

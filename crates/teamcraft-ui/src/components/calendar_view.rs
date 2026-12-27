@@ -1113,6 +1113,16 @@ pub fn calendar_label(state: AppState, i18n: I18n, calendar: &CalendarView) -> S
   } else {
     calendar.name.clone()
   };
+  if let Some(owner) = calendar
+    .maybe_sharer()
+    .and_then(|owner| state.read(|backend| backend.user(owner)))
+    .filter(|owner| owner.display_name != name)
+  {
+    return i18n.t_with(
+      "calendar-shared-label",
+      &[("name", &name), ("owner", &owner.display_name)],
+    );
+  }
   match calendar.scope {
     CalendarScope::Personal => name,
     CalendarScope::Workspace => i18n.t_with("calendar-workspace-label", &[("name", &name)]),

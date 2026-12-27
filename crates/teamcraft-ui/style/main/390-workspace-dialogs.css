@@ -100,3 +100,5 @@
 .strict-list { margin-bottom: var(--space-2); }
 .strict-list .muted-text { margin-left: var(--space-2); }
 .strict-notice .inline-actions { flex-wrap: wrap; }
+/* Small avatars overlap by default (stacks); a row's own stands at its edge. */
+.settings-member .avatar-sm { margin-left: 0; }

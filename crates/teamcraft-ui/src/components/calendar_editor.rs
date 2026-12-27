@@ -241,7 +241,6 @@ fn EditorBody(
   let is_more_open = RwSignal::new(false);
   let is_new = maybe_entry.is_none();
   let maybe_entry = StoredValue::new(maybe_entry);
-  let can_meet = is_new && maybe_hub.is_some() && !is_guest(state);
   // Read through `with`: the form is there while this body is.
   let get = move |read: fn(&EditorForm) -> bool| form.with(|form| form.as_ref().is_some_and(read));
   let edit = move |change: &dyn Fn(&mut EditorForm)| {
@@ -251,15 +250,21 @@ fn EditorBody(
       }
     })
   };
+  let is_member = !is_guest(state);
   let can_edit = Memo::new(move |_| match maybe_entry.get_value() {
     None => true,
     Some(_) => details.with(|details| details.as_ref().is_some_and(|details| details.can_edit)),
   });
-  let writable = Memo::new(move |_| {
+  // Where a new entry can go; an entry stays in its calendar, which may be one to read only.
+  let offered = Memo::new(move |_| {
+    let maybe_home = maybe_entry.with_value(|entry| entry.as_ref().map(|entry| entry.calendar_id));
     ctx.calendars.with(|calendars| {
       calendars
         .iter()
-        .filter(|calendar| calendar.can_write && !calendar.is_archived && !calendar.is_waiting_for_access)
+        .filter(|calendar| match maybe_home {
+          Some(home) => calendar.id == home,
+          None => calendar.can_write && !calendar.is_archived && !calendar.is_waiting_for_access,
+        })
         .cloned()
         .collect::<Vec<_>>()
     })
@@ -269,6 +274,20 @@ fn EditorBody(
   Effect::new(move |_| {
     let calendar = chosen_calendar.get();
     edit(&|form| form.maybe_calendar = calendar);
+  });
+  // Nobody invites people in the name of the owner of a calendar shared with them (docs/calendar.md
+  // §5.4): a new entry there is no meeting.
+  let is_somebody_elses = Memo::new(move |_| {
+    chosen_calendar
+      .get()
+      .and_then(|id| ctx.calendar(id))
+      .is_some_and(|calendar| calendar.is_shared_with_me())
+  });
+  let can_meet = Memo::new(move |_| is_new && maybe_hub.is_some() && is_member && !is_somebody_elses.get());
+  Effect::new(move |_| {
+    if is_somebody_elses.get() {
+      edit(&|form| form.is_meeting = false);
+    }
   });
   // What the reminder rows may hold (the policy, and whether the server sends e-mail to the user).
   let rules = Memo::new(move |_| {
@@ -644,11 +663,11 @@ fn EditorBody(
             <span class="cal-swatch" style:--cal-color=move || chosen_calendar.get().map(|id| ctx.calendar_color(id)).unwrap_or_default() aria-hidden="true"></span>
             <div class="field grow">
               <label class="visually-hidden" for=CALENDAR_ID>{move || i18n.t("calendar-field-calendar")}</label>
-              <CalendarSelect calendars=writable chosen=chosen_calendar id=CALENDAR_ID is_disabled=!is_new />
+              <CalendarSelect calendars=offered chosen=chosen_calendar id=CALENDAR_ID is_disabled=!is_new />
               <FieldError errors=errors field=CALENDAR_ID />
             </div>
           </div>
-          <Show when=move || !is_task() && is_new && (is_meeting() || !invitees.with(Vec::is_empty) || chosen_space.with(Option::is_some)) fallback=|| ()>
+          <Show when=move || !is_task() && is_new && !is_somebody_elses.get() && (is_meeting() || !invitees.with(Vec::is_empty) || chosen_space.with(Option::is_some)) fallback=|| ()>
             <div class="cal-row">
               <Icon name=IconName::UserPlus />
               <div class="field grow" id=INVITEES_ID tabindex="-1" aria-invalid=errors.invalid(INVITEES_ID) aria-describedby=errors.described(INVITEES_ID)>
@@ -722,7 +741,7 @@ fn EditorBody(
             />
           </Show>
           <RepeatRow form=form errors=errors />
-          <Show when=move || can_meet && !is_task() fallback=|| ()>
+          <Show when=move || can_meet.get() && !is_task() fallback=|| ()>
             <label class="cal-row cal-switch-row">
               <Icon name=IconName::Video />
               <span class="grow">{move || i18n.t("calendar-online-meeting")}</span>
@@ -1449,7 +1468,7 @@ fn MoreOptions(
   form: RwSignal<Option<EditorForm>>,
   invitees: RwSignal<Vec<User>>,
   is_team: Memo<bool>,
-  can_meet: bool,
+  can_meet: Memo<bool>,
   errors: FormErrors,
   rules: Memo<ReminderRules>,
   is_encrypted: Memo<bool>,
@@ -1538,7 +1557,7 @@ fn MoreOptions(
           e_mail_note=is_encrypted
         />
       </fieldset>
-      <Show when=move || can_meet && get(|form| form.is_meeting) fallback=|| ()>
+      <Show when=move || can_meet.get() && get(|form| form.is_meeting) fallback=|| ()>
         <label class="checkbox">
           <input type="checkbox" prop:checked=move || get(|form| form.has_lobby) on:change=move |ev| {
             let is_on = event_target_checked(&ev);

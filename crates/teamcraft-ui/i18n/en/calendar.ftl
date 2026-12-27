@@ -448,3 +448,36 @@ calendar-quick-title-placeholder = Add a title
 calendar-quick-due-at = Due { $when }
 calendar-quick-meeting-hint = With video call and chat. Invite people in the next step.
 calendar-quick-continue = Continue
+
+## Sharing with people (docs/calendar.md §5.4)
+calendar-list-shared = Shared with me
+calendar-shared-label = { $name } ({ $owner })
+calendar-shared-with = { $count ->
+    [one] Shared with 1 person
+   *[other] Shared with { $count } people
+}
+calendar-people-open = Share…
+calendar-people-title = Share “{ $name }”
+calendar-people-chosen = People to share with
+calendar-people-already = Has access
+calendar-people-level = Permission
+calendar-people-level-of = Permission of { $name }
+calendar-people-level-read = All details
+calendar-people-level-edit = Edit
+calendar-people-share = Share
+calendar-people-hint = Everyone with access sees all entries, including past ones. Once shared, the calendar can't be used in other apps.
+calendar-people-access = People with access
+calendar-people-remove = Remove access for { $name }
+calendar-people-no-device = Gets access after the next sign-in.
+calendar-people-granting = Not shared yet. Open TeamCraft on one of your other devices.
+calendar-people-withdrawing = Access is removed once the server can be reached.
+calendar-people-sealing = Sharing existing entries…
+calendar-people-entries-wait = Some existing entries aren't shared yet. TeamCraft keeps trying.
+calendar-people-in-apps = This calendar is shared with other apps. Stop that first to share it with people.
+calendar-people-gone = This calendar no longer exists.
+calendar-connect-shared-with-people = Calendars that are or were shared with people can't be used in other apps.
+calendar-leave = Remove calendar
+calendar-leave-question = Remove this calendar?
+calendar-leave-consequences = You lose access until the owner shares it with you again.
+calendar-status-waiting-owner = Waiting for the owner's device to grant access
+calendar-status-waiting-own-device = Waiting for one of your other devices
