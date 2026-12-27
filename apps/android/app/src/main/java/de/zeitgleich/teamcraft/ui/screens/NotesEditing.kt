@@ -63,7 +63,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -90,7 +89,6 @@ import uniffi.teamcraft_ffi.CanvasPageEditor
 import uniffi.teamcraft_ffi.CanvasPageItem
 import uniffi.teamcraft_ffi.CanvasVersionItem
 import uniffi.teamcraft_ffi.CanvasVersionKey
-import uniffi.teamcraft_ffi.canvasCaretAfter
 
 /** The kinds a block can be turned into from its menu, in the menu's order; a file block is made from a file. */
 private val TYPED_KINDS = listOf(
@@ -131,12 +129,20 @@ class NotesEditing internal constructor(
   var inFlight by mutableIntStateOf(0)
     private set
 
+  /** Edits made so far: tells a page read for drawing from one an edit has overtaken since. */
+  var editCount by mutableIntStateOf(0)
+    private set
+
+  /** The open field, while it is shown: what the formatting bar works on. */
+  internal var maybeField by mutableStateOf<NoteField?>(null)
+
   private val lock = Mutex()
   private var maybeFlush: Job? = null
 
   fun edit(edit: CanvasEdit) {
     val editor = maybeEditor ?: return
     inFlight += 1
+    editCount += 1
     viewModel.viewModelScope.launch {
       lock.withLock {
         val maybeOutcome = viewModel.canvasEdit(editor, edit)
@@ -319,10 +325,8 @@ private fun EditableBlockText(
 }
 
 /**
- * The field of the block the user types in. Its text is the user's while they type; a change of the
- * block from elsewhere (another member) is taken in once the own edits got their answer, the caret
- * kept where it was ([canvasCaretAfter]). Enter splits the block (in code it is a line break),
- * Backspace at the start joins it with the one above. After an `@` the members to mention show below
+ * The field of the block the user types in ([NoteField]). A change of the block from elsewhere
+ * (another member) is taken in once the own edits got their answer. Backspace at the start joins it with the one above. After an `@` the members to mention show below
  * it, as in the composer; the core puts the picked one in and says where the caret goes ([caret]).
  */
 @Composable
@@ -336,74 +340,42 @@ private fun BlockTextField(
 ) {
   val shown = block.runs.joinToString("") { it.text }
   val isCode = block.kind == CanvasBlockKind.CODE
-  var value by remember(block.id) { mutableStateOf(TextFieldValue(shown, TextRange(caret.coerceIn(0, shown.length)))) }
-  // The block's text as the own edits left it: what the next one starts from.
-  var synced by remember(block.id) { mutableStateOf(shown) }
-  // A picked mention isn't in the page yet: its answer says where the caret goes.
-  var isMentioning by remember(block.id) { mutableStateOf(false) }
-  // Read with the block it belongs to: a count read later, in the effect, may be of a newer page.
-  val inFlight = editing.inFlight
-  LaunchedEffect(shown, inFlight) {
-    if (inFlight > 0) return@LaunchedEffect
-    if (shown != synced && value.text == synced) {
-      val moved = if (isMentioning) caret else canvasCaretAfter(synced, shown, value.selection.start.toUInt()).toInt()
-      value = TextFieldValue(shown, TextRange(moved.coerceIn(0, shown.length)))
-      synced = shown
-    }
-    isMentioning = false
+  val field = remember(editing, block.id) { NoteField(block.id, shown, caret, editing::edit) }
+  DisposableEffect(field) {
+    editing.maybeField = field
+    onDispose { if (editing.maybeField === field) editing.maybeField = null }
   }
+  // Read with the block they belong to. The effect runs a little later: after a key typed in between,
+  // this text is older than the field's and the answer to that key brings the next one.
+  val inFlight = editing.inFlight
+  val editCount = editing.editCount
+  LaunchedEffect(shown, inFlight, editCount) {
+    if (inFlight == 0 && editCount == editing.editCount) field.follow(shown, caret)
+  }
+  val value = field.value
   val requester = remember { FocusRequester() }
   LaunchedEffect(block.id) { requester.requestFocus() }
   val color = style.color.takeOrElse { LocalContentColor.current }
   val runs = remember(block.runs, value.text) { placedRuns(block.runs, value.text) }
   val styles = rememberRunStyles()
   val styling = remember(runs, value.text, styles) { ComposerStyleTransformation(styledTyping(value.text, runs, styles)) }
-  val maybeQuery = if (isCode || isMentioning || !value.selection.collapsed) null else mentionQuery(value.text, value.selection.start, runs)
+  val maybeQuery = if (isCode || field.awaitsCaret || !value.selection.collapsed) null else mentionQuery(value.text, value.selection.start, runs)
   Column(modifier) {
     BasicTextField(
       value = value,
-      onValueChange = { next ->
-        if (next.text == value.text) {
-          value = next
-          return@BasicTextField
-        }
-        isMentioning = false
-        val lineBreak = if (isCode) -1 else next.text.indexOf('\n')
-        if (lineBreak >= 0) {
-          // Enter: the first line break splits the block; further ones (a paste) become spaces.
-          val text = next.text.removeRange(lineBreak, lineBreak + 1).replace('\n', ' ')
-          editing.edit(CanvasEdit.Enter(block.id, synced, text, lineBreak.toUInt()))
-          synced = text
-          value = TextFieldValue(text, TextRange(lineBreak))
-        } else {
-          editing.edit(CanvasEdit.Type(block.id, synced, next.text))
-          synced = next.text
-          value = next
-        }
-      },
+      onValueChange = { next -> field.change(next, isCode) },
       textStyle = style.copy(color = color),
       visualTransformation = styling,
       cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
       modifier = Modifier.fillMaxWidth().focusRequester(requester).onPreviewKeyEvent { event ->
-        val isBackspaceAtStart = event.type == KeyEventType.KeyDown && event.key == Key.Backspace && value.selection == TextRange(0)
+        val isBackspaceAtStart = event.type == KeyEventType.KeyDown && event.key == Key.Backspace && field.value.selection == TextRange(0)
         if (isBackspaceAtStart) editing.edit(CanvasEdit.BackspaceAtStart(block.id))
         isBackspaceAtStart
       },
     )
     if (maybeQuery != null) {
       MentionSuggestions(maybeQuery, members) { user ->
-        val at = value.selection.start
-        isMentioning = true
-        editing.edit(
-          CanvasEdit.Mention(
-            blockId = block.id,
-            base = synced,
-            text = value.text,
-            start = mentionStart(at, maybeQuery).toUInt(),
-            caret = at.toUInt(),
-            userId = user.id,
-          ),
-        )
+        field.mention(user.id, mentionStart(field.value.selection.start, maybeQuery))
       }
     }
   }
