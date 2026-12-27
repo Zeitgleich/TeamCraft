@@ -12,6 +12,8 @@ final class NotesEditor {
   let maybeEditor: CanvasPageEditor?
   /// The block the user types in, and where the caret goes when it opens; `nil` while nobody types.
   private(set) var maybeFocus: CanvasFocusItem?
+  /// The field of that block while it shows: what the bar above the keyboard offers mentions for.
+  var maybeTyping: NoteTyping?
   private(set) var canUndo = false
   private(set) var canRedo = false
   /// Edits handed to the core whose answer hasn't come: a page read meanwhile may not have them yet.
@@ -106,6 +108,89 @@ final class NotesEditor {
       await previous?.value
       await work()
     }
+  }
+}
+
+/// The text of the block the user types in. It is the user's while they type; a change of the block
+/// from elsewhere (another member) is taken in once the own edits got their answer.
+@MainActor
+@Observable
+final class NoteTyping {
+  private(set) var block: CanvasBlockItem
+  private(set) var text: String
+  /// Where the caret is in `text` (UTF-16 units).
+  private(set) var caret: Int
+  /// While the keyboard composes (Japanese, Chinese, Korean) its text isn't replaced.
+  @ObservationIgnored var isComposing = false
+
+  /// The block's text as the own edits left it: what the next one starts from.
+  @ObservationIgnored private var synced: String
+  /// A picked mention isn't in the page yet: its answer says where the caret goes.
+  private var isMentioning = false
+  @ObservationIgnored private let send: (CanvasEdit) -> Void
+
+  init(block: CanvasBlockItem, caret: Int, send: @escaping (CanvasEdit) -> Void) {
+    self.block = block
+    let shown = ChannelNotes.plain(block.runs)
+    text = shown
+    synced = shown
+    self.caret = min(max(caret, 0), shown.utf16.count)
+    self.send = send
+  }
+
+  /// The name being typed after an `@`, and where the `@` is.
+  var maybeMentionQuery: (query: String, start: UInt32)? {
+    guard block.kind != .code, !isMentioning else { return nil }
+    return ChannelNotes.mentionQuery(text, caret: caret, runs: block.runs)
+  }
+
+  func moved(caret: Int) {
+    if self.caret != caret { self.caret = caret }
+  }
+
+  /// The user typed: Return splits the block (in code it is a line break).
+  func typed(_ next: String, caret: Int) {
+    self.caret = caret
+    text = next
+    guard next != synced else { return }
+    isMentioning = false
+    if block.kind != .code, let lineBreak = next.firstIndex(where: \.isNewline) {
+      // The first line break splits the block; further ones (a paste) become spaces.
+      let split = next[..<lineBreak].utf16.count
+      var joined = next
+      joined.remove(at: lineBreak)
+      joined = String(joined.map { $0.isNewline ? " " : $0 })
+      send(.enter(blockId: block.id, base: synced, text: joined, caret: UInt32(split)))
+      synced = joined
+      text = joined
+      self.caret = split
+      return
+    }
+    send(.type(blockId: block.id, base: synced, text: next))
+    synced = next
+  }
+
+  /// The user picked a member for the `@` they type.
+  func mention(_ userId: String) {
+    guard let typed = maybeMentionQuery else { return }
+    isMentioning = true
+    send(
+      .mention(
+        blockId: block.id, base: synced, text: text, start: typed.start, caret: UInt32(caret), userId: userId))
+  }
+
+  /// The page's block now; `focusCaret` is where the core's last edit put the caret.
+  func follow(_ block: CanvasBlockItem, inFlight: Int, focusCaret: Int) {
+    self.block = block
+    guard inFlight == 0, !isComposing else { return }
+    let shown = ChannelNotes.plain(block.runs)
+    if shown != synced, text == synced {
+      let moved = isMentioning ? focusCaret : Int(canvasCaretAfter(old: synced, new: shown, caret: UInt32(caret)))
+      synced = shown
+      text = shown
+      caret = min(max(moved, 0), shown.utf16.count)
+    }
+    isMentioning = false
   }
 }
 
