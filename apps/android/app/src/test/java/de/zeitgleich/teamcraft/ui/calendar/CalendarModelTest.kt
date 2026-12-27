@@ -8,6 +8,7 @@ import de.zeitgleich.teamcraft.core.DraftTiming
 import de.zeitgleich.teamcraft.core.EntryDraft
 import de.zeitgleich.teamcraft.core.EntryRef
 import de.zeitgleich.teamcraft.core.Occurrence
+import de.zeitgleich.teamcraft.core.TeamShare
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -35,7 +36,9 @@ class CalendarModelTest {
     val others = CalendarInfo("8", maybeSharing = CalendarSharing(CalendarSharing.WITH_ME, maybeOwner = "3"))
     assertEquals(listOf(false, true), listOf(own.isSharedWithMe, others.isSharedWithMe))
     assertEquals(null, others.maybeOwnSharing)
-    assertEquals(listOf(true, true, false), listOf(own, others, CalendarInfo("6")).map { it.hasOthers })
+    // Shared once, with nobody now: nobody else writes to it.
+    val offered = own.copy(maybeSharing = CalendarSharing(CalendarSharing.MINE, maybeTeam = TeamShare(CalendarSharing.LEVEL_EDIT)))
+    assertEquals(listOf(false, true, true, false), listOf(own, offered, others, CalendarInfo("6")).map { it.hasOthers })
   }
 
   @Test

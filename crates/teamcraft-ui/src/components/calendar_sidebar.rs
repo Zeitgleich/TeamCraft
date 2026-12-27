@@ -523,8 +523,7 @@ fn RowMenu(
   let is_shared_with_me = calendar.with_value(CalendarView::is_shared_with_me);
   let can_share = can_manage && scope == CalendarScope::Personal && !is_guest(state);
   // Others can write to it, so there may be changes to tell about (§8).
-  let has_others =
-    scope != CalendarScope::Personal || calendar.with_value(|calendar| calendar.maybe_sharing.is_some());
+  let has_others = calendar.with_value(|calendar| calendar.has_others());
   // Who made a team calendar readable may encrypt it again, besides its managers (§7.2).
   let me = state.me().id;
   let is_switcher = calendar.with_value(|calendar| {

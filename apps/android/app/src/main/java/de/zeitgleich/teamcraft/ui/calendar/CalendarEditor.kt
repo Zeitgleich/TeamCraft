@@ -198,14 +198,14 @@ fun CalendarEditorSheet(
         if (maybeFirst != null) focus[maybeFirst]?.requestFocus() else reminderFocusRequest++
         return@launch
       }
-      val isTeam = calendars.firstOrNull { it.id == calendarId }?.isShared == true
+      val hasOwnReminders = calendars.firstOrNull { it.id == calendarId }?.hasOwnReminders == true
       val initialReminders = maybeInitial?.reminders.orEmpty()
-      // On a team calendar the reminders are the user's own choice, not a change of the shared entry (§8).
-      val shared = if (isTeam && details != null) maybeDraft.copy(reminders = details.draft.reminders) else maybeDraft
+      // In a calendar others share the reminders are the user's own choice, not a change of the shared entry (§8).
+      val shared = if (hasOwnReminders && details != null) maybeDraft.copy(reminders = details.draft.reminders) else maybeDraft
       val draft = shared.copy(maybeMeeting = maybeMeetingId ?: details?.draft?.maybeMeeting)
       val entry = details?.entry?.takeIf { it.calendarId == calendarId } ?: EntryRef(calendarId, details?.entry?.eventId ?: UUID.randomUUID().toString())
       val isQueued = viewModel.calendarCommand(CalendarCommands.save(entry, if (isOccurrence) scopeName else CalendarCommands.SCOPE_SERIES, draft))
-      if (isQueued && isTeam && current.reminders != initialReminders) {
+      if (isQueued && hasOwnReminders && current.reminders != initialReminders) {
         viewModel.calendarCommand(CalendarCommands.setEntryReminders(entry, current.reminders))
       }
       isSaving = false

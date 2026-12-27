@@ -81,6 +81,23 @@ impl CalendarView {
     self.maybe_sharer().is_some()
   }
 
+  /// Whether the user's reminders are their own (`SetEntryReminders`) and not those in the entry,
+  /// which belong to somebody else (docs/calendar.md §8).
+  pub fn has_own_reminders(&self) -> bool {
+    !matches!(self.scope, CalendarScope::Personal) || self.is_shared_with_me()
+  }
+
+  /// Whether anybody else may write to it, so there can be changes to tell about.
+  pub fn has_others(&self) -> bool {
+    match &self.maybe_sharing {
+      Some(CalendarSharingView::Mine {
+        people, maybe_team, ..
+      }) => !people.is_empty() || maybe_team.is_some(),
+      Some(_) => true,
+      None => !matches!(self.scope, CalendarScope::Personal),
+    }
+  }
+
   /// Who shares the calendar with the user.
   pub fn maybe_sharer(&self) -> Option<UserId> {
     match self.maybe_sharing {
@@ -1303,6 +1320,32 @@ mod tests {
   use crate::calendar::ical::Property;
 
   #[test]
+  fn others_and_own_reminders_follow_the_sharing() {
+    let space = serde_json::json!({ "kind": "team", "space_id": "7" });
+    let personal = serde_json::json!({ "kind": "personal" });
+    let nobody = serde_json::json!({ "kind": "mine", "people": [], "entries": "all" });
+    let offered =
+      serde_json::json!({ "kind": "mine", "people": [], "entries": "all", "team": { "level": "read" } });
+    let with_me = serde_json::json!({ "kind": "with_me", "owner": "9" });
+    // (scope, sharing, has others, has own reminders)
+    for (scope, maybe_sharing, has_others, has_own_reminders) in [
+      (&space, None, true, true),
+      (&personal, None, false, false),
+      (&personal, Some(&nobody), false, false),
+      (&personal, Some(&offered), true, false),
+      (&personal, Some(&with_me), true, true),
+    ] {
+      let calendar = calendar_view(scope, maybe_sharing);
+      assert_eq!(calendar.has_others(), has_others, "{maybe_sharing:?}");
+      assert_eq!(
+        calendar.has_own_reminders(),
+        has_own_reminders,
+        "{maybe_sharing:?}"
+      );
+    }
+  }
+
+  #[test]
   fn reminder_rows_are_checked_with_the_rules() {
     let mut draft = timed_draft("Dentist");
     draft.reminders = vec![
@@ -1455,5 +1498,14 @@ mod tests {
 
   fn now() -> Timestamp {
     "2026-12-03T08:00:00Z".parse().unwrap()
+  }
+
+  fn calendar_view(scope: &serde_json::Value, maybe_sharing: Option<&serde_json::Value>) -> CalendarView {
+    serde_json::from_value(serde_json::json!({
+      "id": "1", "scope": scope, "name": "Calendar A", "protection": "encrypted", "is_default": false,
+      "is_archived": false, "is_hidden": false, "can_manage": false, "can_write": true, "sync": "synced",
+      "pending_writes": 0, "failed_writes": 0, "sharing": maybe_sharing,
+    }))
+    .unwrap()
   }
 }

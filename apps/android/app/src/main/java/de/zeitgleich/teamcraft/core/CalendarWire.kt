@@ -53,7 +53,10 @@ data class CalendarInfo(
   val maybeOwnSharing: CalendarSharing? get() = maybeSharing?.takeIf { it.kind == CalendarSharing.MINE }
 
   /** Other people can write to it, so there may be changes to tell about. */
-  val hasOthers: Boolean get() = isShared || maybeSharing != null
+  val hasOthers: Boolean get() = isShared || isSharedWithMe || maybeOwnSharing?.let { it.people.isNotEmpty() || it.maybeTeam != null } == true
+
+  /** The entries' reminders are somebody else's: the user's are their own choice (§8). */
+  val hasOwnReminders: Boolean get() = isShared || isSharedWithMe
 
   companion object {
     const val SCOPE_TEAM = "team"
