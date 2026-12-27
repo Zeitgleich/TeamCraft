@@ -2,6 +2,7 @@ package de.zeitgleich.teamcraft.core
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.JsonObject
 
 /*
@@ -30,6 +31,10 @@ data class CalendarInfo(
   @SerialName("is_waiting_for_access") val isWaitingForAccess: Boolean = false,
   /** The last protection switch another device or member made, shown as one quiet line (§5.1). */
   @SerialName("protection_notice") val maybeProtectionNotice: ProtectionNotice? = null,
+  /** Personal calendars only: with whom the user shares it, or whose it is (docs/calendar.md §5.4). */
+  @SerialName("sharing") val maybeSharing: CalendarSharing? = null,
+  /** The name of who shares it with the user, filled in by the screen. */
+  @Transient val maybeOwnerName: String? = null,
 ) {
   val isTeam: Boolean get() = scope.kind == SCOPE_TEAM
 
@@ -38,6 +43,17 @@ data class CalendarInfo(
 
   /** Shared with others (a space's or the whole team's): change notices, the edit rule. */
   val isShared: Boolean get() = isTeam || isWorkspace
+
+  /** Who shares it with the user; `null` for the user's own and for team calendars. */
+  val maybeOwnerId: String? get() = maybeSharing?.takeIf { it.kind == CalendarSharing.WITH_ME }?.maybeOwner
+
+  val isSharedWithMe: Boolean get() = maybeOwnerId != null
+
+  /** The user's own that is or was shared with people; `null` for one never shared. */
+  val maybeOwnSharing: CalendarSharing? get() = maybeSharing?.takeIf { it.kind == CalendarSharing.MINE }
+
+  /** Other people can write to it, so there may be changes to tell about. */
+  val hasOthers: Boolean get() = isShared || maybeSharing != null
 
   companion object {
     const val SCOPE_TEAM = "team"
@@ -50,6 +66,71 @@ data class CalendarInfo(
     const val SYNC_FAILED = "failed"
   }
 }
+
+/** A personal calendar shared with people: the user's own with everybody who has access, or somebody else's. */
+@Serializable
+data class CalendarSharing(
+  val kind: String = "",
+  @SerialName("owner") val maybeOwner: String? = null,
+  val people: List<SharedPerson> = emptyList(),
+  /** Whether they can read the entries from before the first share. */
+  val entries: String = ENTRIES_ALL,
+  /** Everyone in the team may add the calendar. */
+  @SerialName("team") val maybeTeam: TeamShare? = null,
+) {
+  companion object {
+    const val MINE = "mine"
+    const val WITH_ME = "with_me"
+    const val ENTRIES_ALL = "all"
+    const val ENTRIES_SEALING = "sealing"
+    const val ENTRIES_WAITING = "waiting"
+    const val LEVEL_READ = "read"
+    const val LEVEL_EDIT = "edit"
+  }
+}
+
+@Serializable
+data class SharedPerson(
+  @SerialName("user_id") val userId: String,
+  val level: String = CalendarSharing.LEVEL_READ,
+  val state: String = ACTIVE,
+  /** They added a calendar offered to everyone in the team: their level is the offer's. */
+  @SerialName("is_through_team") val isThroughTeam: Boolean = false,
+) {
+  companion object {
+    const val ACTIVE = "active"
+    const val NO_DEVICE = "no_device"
+    const val GRANTING = "granting"
+    const val WITHDRAWING = "withdrawing"
+  }
+}
+
+@Serializable
+data class TeamShare(
+  val level: String = CalendarSharing.LEVEL_READ,
+  /** Decided, and nobody can add the calendar yet. */
+  @SerialName("is_pending") val isPending: Boolean = false,
+)
+
+/** A page of the calendars offered to everyone in the team (`GET /calendar-offers`). */
+@Serializable
+data class CalendarOffers(
+  val offers: List<CalendarOffer> = emptyList(),
+  @SerialName("next_after") val maybeNextAfter: String? = null,
+)
+
+/** Shown by its owner: its name is sealed for the people who have it. */
+@Serializable
+data class CalendarOffer(
+  @SerialName("calendar_id") val calendarId: String,
+  val owner: OfferOwner,
+  val level: String = CalendarSharing.LEVEL_READ,
+  /** The user asked for it and waits for one of the owner's devices. */
+  @SerialName("is_requested") val isRequested: Boolean = false,
+)
+
+@Serializable
+data class OfferOwner(val id: String, @SerialName("display_name") val displayName: String)
 
 /** Who switched a calendar's protection and to what; no `changedBy` means another of the user's own devices. */
 @Serializable

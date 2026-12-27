@@ -162,7 +162,9 @@ internal fun EditorRows(
     RepeatRow(form, maybeSettings, errors[EditorField.Repeat], focus.getValue(EditorField.Repeat), isEnabled, change)
   }
   if (!form.isTask && (canChangeKind || isMeeting)) {
-    SwitchRow(stringResource(R.string.calendar_editor_online), isMeeting, isEnabled && canChangeKind) { onMakeMeeting(it) }
+    // Nobody invites people in the name of the owner of a calendar shared with them (§5.4).
+    val isSomebodyElses = calendars.firstOrNull { it.id == form.calendarId }?.isSharedWithMe == true
+    SwitchRow(stringResource(R.string.calendar_editor_online), isMeeting, isEnabled && canChangeKind && !isSomebodyElses) { onMakeMeeting(it) }
   }
   if (!isMeeting) {
     OutlinedTextField(
@@ -256,7 +258,7 @@ private fun CalendarPicker(
   var isOpen by remember { mutableStateOf(false) }
   val selected = calendars.firstOrNull { it.id == form.calendarId }
   fun label(calendar: CalendarInfo): String {
-    val name = calendarName(calendar, defaultName)
+    val name = calendarLabel(calendar, defaultName)
     val space = calendar.scope.maybeSpaceId?.let { spaceNames[it] }
     return if (space != null) "$name · $space" else name
   }

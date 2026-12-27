@@ -107,6 +107,12 @@ fun occurrenceColor(occurrence: Occurrence, calendars: Map<String, CalendarInfo>
 fun calendarName(calendar: CalendarInfo?, defaultName: String): String =
   calendar?.name?.takeIf { it.isNotBlank() } ?: defaultName
 
+/** [calendarName] where it stands alone: somebody else's says whose it is, unless its name does. */
+fun calendarLabel(calendar: CalendarInfo?, defaultName: String): String {
+  val name = calendarName(calendar, defaultName)
+  return calendar?.maybeOwnerName?.takeIf { it != name }?.let { "$name ($it)" } ?: name
+}
+
 /** The colours a calendar can take in the drawer, as `#rrggbb` (readable in light and dark). */
 val CALENDAR_COLORS = listOf("#1a73e8", "#0b8043", "#d50000", "#f4511e", "#f6bf26", "#8e24aa", "#039be5", "#616161")
 

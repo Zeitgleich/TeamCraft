@@ -54,8 +54,18 @@
           "level": "edit",
           "state": "withdrawing",
           "user_id": "3"
+        },
+        {
+          "is_through_team": true,
+          "level": "read",
+          "state": "no_device",
+          "user_id": "4"
         }
-      ]
+      ],
+      "team": {
+        "is_pending": true,
+        "level": "read"
+      }
     },
     "sync": "failed"
   },

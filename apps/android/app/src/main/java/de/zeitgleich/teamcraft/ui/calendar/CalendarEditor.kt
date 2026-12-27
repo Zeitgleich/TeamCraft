@@ -310,7 +310,8 @@ fun CalendarEditorSheet(
             change = change,
             errors = shownErrors,
             focus = focus,
-            calendars = if (details == null) writable else writable.filter { it.id == form.calendarId }.ifEmpty { calendars.filter { it.id == form.calendarId } },
+            // A calendar somebody else shares takes no meetings: it is theirs to invite for (§5.4).
+            calendars = if (details == null) writable.filterNot { isMeeting && it.isSharedWithMe } else writable.filter { it.id == form.calendarId }.ifEmpty { calendars.filter { it.id == form.calendarId } },
             spaceNames = spaceNames,
             maybeSettings = settings,
             isMeeting = isMeeting,

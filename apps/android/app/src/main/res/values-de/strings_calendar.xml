@@ -415,4 +415,57 @@
     <item quantity="one">Entferne Erinnerungen, sodass höchstens %1$d bleibt.</item>
     <item quantity="other">Entferne Erinnerungen, sodass höchstens %1$d bleiben.</item>
   </plurals>
+  <!-- Sharing with people (docs/calendar.md §5.4) -->
+  <string name="calendar_list_shared">Für mich freigegeben</string>
+  <plurals name="calendar_shared_with">
+    <item quantity="one">Für 1 Person freigegeben</item>
+    <item quantity="other">Für %1$d Personen freigegeben</item>
+  </plurals>
+  <string name="calendar_shared_with_team">Für alle im Team freigegeben</string>
+  <string name="calendar_people_open">Freigeben…</string>
+  <string name="calendar_people_title">„%1$s“ freigeben</string>
+  <string name="calendar_people_level">Berechtigung</string>
+  <string name="calendar_people_level_of">Berechtigung von %1$s</string>
+  <string name="calendar_people_level_read">Alle Details</string>
+  <string name="calendar_people_level_edit">Bearbeiten</string>
+  <string name="calendar_people_share">Freigeben</string>
+  <string name="calendar_people_hint">Alle mit Zugriff sehen sämtliche Einträge, auch vergangene. Einmal freigegeben, lässt sich der Kalender nicht mehr in anderen Apps nutzen.</string>
+  <string name="calendar_people_team">Alle im Team</string>
+  <string name="calendar_people_level_none">Kein Zugriff</string>
+  <string name="calendar_people_team_hint">Teammitglieder können diesen Kalender selbst hinzufügen. Gäste nicht.</string>
+  <string name="calendar_people_team_waiting">Noch nicht verfügbar. TeamCraft versucht es weiter.</string>
+  <plurals name="calendar_people_team_end_question">
+    <item quantity="one">1 Person, die diesen Kalender hinzugefügt hat, verliert den Zugriff.</item>
+    <item quantity="other">%1$d Personen, die diesen Kalender hinzugefügt haben, verlieren den Zugriff.</item>
+  </plurals>
+  <string name="calendar_people_team_end">Zugriff entfernen</string>
+  <string name="calendar_people_through_team">Über „Alle im Team“ hinzugefügt</string>
+  <string name="calendar_people_access">Personen mit Zugriff</string>
+  <string name="calendar_people_no_device">Erhält Zugriff nach der nächsten Anmeldung.</string>
+  <string name="calendar_people_granting">Noch nicht freigegeben. Öffne TeamCraft auf einem deiner anderen Geräte.</string>
+  <string name="calendar_people_withdrawing">Der Zugriff wird entfernt, sobald der Server erreichbar ist.</string>
+  <string name="calendar_people_sealing">Bestehende Einträge werden freigegeben…</string>
+  <string name="calendar_people_entries_wait">Einige bestehende Einträge sind noch nicht freigegeben. TeamCraft versucht es weiter.</string>
+  <string name="calendar_people_in_apps">Dieser Kalender ist für andere Apps freigegeben. Beende das zuerst, um ihn für Personen freizugeben.</string>
+  <string name="calendar_people_gone">Dieser Kalender existiert nicht mehr.</string>
+  <string name="calendar_connect_shared_with_people">Kalender, die für Personen freigegeben sind oder waren, lassen sich nicht in anderen Apps nutzen.</string>
+  <string name="calendar_offers_title">Freigegebenen Kalender hinzufügen</string>
+  <string name="calendar_offers_hint">Kalender, die andere für alle im Team freigeben.</string>
+  <string name="calendar_offers_failed">Die Kalender konnten nicht geladen werden.</string>
+  <string name="calendar_offers_empty">Keine Kalender zum Hinzufügen.</string>
+  <string name="calendar_offers_more">Mehr anzeigen</string>
+  <string name="calendar_offers_add">Hinzufügen</string>
+  <string name="calendar_offers_add_of">Kalender von %1$s hinzufügen</string>
+  <string name="calendar_offers_cancel_of">Anfrage an %1$s abbrechen</string>
+  <string name="calendar_offers_requested">Angefragt. Erscheint, sobald die Person online ist.</string>
+  <string name="calendar_offers_added">Hinzugefügt</string>
+  <string name="calendar_leave">Kalender entfernen</string>
+  <string name="calendar_leave_question">Diesen Kalender entfernen?</string>
+  <string name="calendar_leave_consequences">Du verlierst den Zugriff, bis er wieder für dich freigegeben wird.</string>
+  <string name="calendar_status_waiting_owner">Wartet auf Freischaltung durch ein Gerät der Person, der er gehört</string>
+  <string name="calendar_status_waiting_own_device">Wartet auf eines deiner anderen Geräte</string>
+  <string name="calendar_people_team_end_title">Freigabe für alle im Team beenden?</string>
+  <string name="calendar_offers_open">Freigegebenen Kalender hinzufügen…</string>
+  <string name="calendar_leave_open">Kalender entfernen…</string>
+  <string name="calendar_sharing_running">Wird ausgeführt</string>
 </resources>

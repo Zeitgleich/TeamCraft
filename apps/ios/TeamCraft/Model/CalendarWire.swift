@@ -51,14 +51,24 @@ struct CalendarInfo: Decodable, Equatable, Identifiable, Sendable {
   var isWaitingForAccess: Bool?
   /// The last protection switch another device or member made, shown as one quiet line (§5.1).
   var maybeProtectionNotice: ProtectionNotice?
+  /// Personal calendars only: with whom the user shares it, or whose it is (docs/calendar.md §5.4).
+  var maybeSharing: CalendarSharing?
 
   enum CodingKeys: String, CodingKey {
     case id, scope, name, protection, isDefault, isArchived, isHidden, canManage, canWrite, sync
     case pendingWrites, failedWrites, isWaitingForAccess
     case maybeColor = "color"
     case maybeProtectionNotice = "protectionNotice"
+    case maybeSharing = "sharing"
   }
 
+  /// Who shares it with the user; nil for the user's own and for team calendars.
+  var maybeOwnerId: String? { maybeSharing?.kind == "with_me" ? maybeSharing?.maybeOwner : nil }
+  var isSharedWithMe: Bool { maybeOwnerId != nil }
+  /// The user's own that is or was shared with people; nil for one never shared.
+  var maybeOwnSharing: CalendarSharing? { maybeSharing?.kind == "mine" ? maybeSharing : nil }
+  /// Other people can write to it, so there may be changes to tell about.
+  var hasOthers: Bool { isShared || maybeSharing != nil }
   var isTeam: Bool { scope.kind == "team" }
   /// A whole-team calendar of the workspace (docs/calendar.md §4.2a).
   var isWorkspace: Bool { scope.kind == "workspace" }
@@ -69,6 +79,73 @@ struct CalendarInfo: Decodable, Equatable, Identifiable, Sendable {
   var isWaiting: Bool { isWaitingForAccess == true }
   /// New entries can go in: writable, not archived, not waiting for access.
   var takesEntries: Bool { canWrite && !isArchived && !isWaiting }
+}
+
+/// A personal calendar shared with people: the user's own (`mine`) with everybody who has access, or
+/// somebody else's (`with_me`).
+struct CalendarSharing: Decodable, Equatable, Sendable {
+  let kind: String
+  var maybeOwner: String?
+  var maybePeople: [SharedPerson]?
+  /// Whether they can read the entries from before the first share: `all`, `sealing` or `waiting`.
+  var maybeEntries: String?
+  /// Everyone in the team may add the calendar.
+  var maybeTeam: TeamShare?
+
+  enum CodingKeys: String, CodingKey {
+    case kind
+    case maybeOwner = "owner"
+    case maybePeople = "people"
+    case maybeEntries = "entries"
+    case maybeTeam = "team"
+  }
+
+  var people: [SharedPerson] { maybePeople ?? [] }
+}
+
+struct SharedPerson: Decodable, Equatable, Identifiable, Sendable {
+  let userId: String
+  /// `read` or `edit`.
+  let level: String
+  /// `active`, `no_device`, `granting` or `withdrawing`.
+  let state: String
+  /// They added a calendar offered to everyone in the team: their level is the offer's.
+  var isThroughTeam: Bool?
+
+  var id: String { userId }
+}
+
+struct TeamShare: Decodable, Equatable, Sendable {
+  let level: String
+  /// Decided, and nobody can add the calendar yet.
+  var isPending: Bool?
+}
+
+/// A page of the calendars offered to everyone in the team (`GET /calendar-offers`).
+struct CalendarOffers: Decodable, Equatable, Sendable {
+  let offers: [CalendarOffer]
+  var maybeNextAfter: String?
+
+  enum CodingKeys: String, CodingKey {
+    case offers
+    case maybeNextAfter = "nextAfter"
+  }
+}
+
+/// Shown by its owner: its name is sealed for the people who have it.
+struct CalendarOffer: Decodable, Equatable, Identifiable, Sendable {
+  let calendarId: String
+  let owner: OfferOwner
+  let level: String
+  /// The user asked for it and waits for one of the owner's devices.
+  var isRequested: Bool?
+
+  var id: String { calendarId }
+}
+
+struct OfferOwner: Decodable, Equatable, Sendable {
+  let id: String
+  let displayName: String
 }
 
 /// Who switched a calendar's protection and to what; no `maybeChangedBy` means another of the

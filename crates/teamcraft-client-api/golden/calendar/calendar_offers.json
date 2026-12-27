@@ -1,0 +1,17 @@
+{
+  "next_after": "9",
+  "offers": [
+    {
+      "calendar_id": "9",
+      "is_requested": true,
+      "level": "edit",
+      "offered_at": 1767225600000,
+      "owner": {
+        "display_name": "Bob Example",
+        "id": "3",
+        "kind": "member",
+        "username": "bob"
+      }
+    }
+  ]
+}

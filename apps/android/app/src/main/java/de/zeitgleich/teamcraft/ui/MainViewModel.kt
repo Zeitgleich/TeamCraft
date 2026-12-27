@@ -19,6 +19,7 @@ import java.io.OutputStream
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -1526,6 +1527,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       showFailure(R.string.error_signed_out)
       false
     }
+
+  /**
+   * Runs calendar commands and waits for them, for a dialog that shows the failure where the change
+   * was made: its text, or `null` when all went through. They run on when the dialog is closed; what
+   * fails then is shown like any other failure.
+   */
+  suspend fun runCalendarCommands(vararg commands: kotlinx.serialization.json.JsonObject): Int? {
+    val run = viewModelScope.async(Dispatchers.Default) {
+      try {
+        calendar.run(commands.asList())?.let(::commandFailureText)
+      } catch (failure: TeamCraftException) {
+        errorText(failure)
+      } catch (failure: CancellationException) {
+        throw failure
+      } catch (failure: IllegalStateException) {
+        R.string.error_signed_out
+      }
+    }
+    try {
+      return run.await()
+    } catch (closed: CancellationException) {
+      viewModelScope.launch { run.await()?.let(::showFailure) }
+      throw closed
+    }
+  }
 
   fun pickedKey(conversation: String, maybeThread: String?) = "$conversation/${maybeThread.orEmpty()}"
 

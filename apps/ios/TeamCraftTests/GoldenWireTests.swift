@@ -33,6 +33,7 @@ final class GoldenWireTests: XCTestCase {
 
   func testEveryCalendarAnswerIsReadFieldByField() throws {
     let readers: [String: Reader] = [
+      "calendar_offers": Self.calendar(CalendarOffers.self),
       "calendars": Self.calendar([CalendarInfo].self),
       "change_notices": Self.calendar([CalendarChangeNotice].self),
       "colleague_calendars": Self.calendar(ColleagueCalendars.self),
@@ -334,6 +335,11 @@ final class GoldenWireTests: XCTestCase {
       "retry_writes": .retryWrites(maybeCalendarId: "6"),
       "discard_write": .discardWrite(entry),
       "confirm_readable": .confirmReadable(calendarId: "6"),
+      "share_calendar": .share(calendarId: "6", userId: "2", level: "edit"),
+      "withdraw_share": .withdrawShare(calendarId: "6", userId: "2"),
+      "offer_to_team": .offerToTeam(calendarId: "6", level: "read"),
+      "end_team_offer": .endTeamOffer(calendarId: "6"),
+      "leave_calendar": .leave(calendarId: "6"),
       "set_settings": .setSettings(settings),
       "set_protection": .setProtection(calendarId: "6", isReadable: true, maybeSharedName: "Mine"),
       "set_entry_reminders": .setEntryReminders(entry, reminders: reminders),
@@ -560,7 +566,9 @@ final class GoldenWireTests: XCTestCase {
   private static let unreadCalendar: Set<String> = [
     "[].edit_rule",
     "[].losing",
-    "[].sharing",
+    "offers[].offered_at",
+    "offers[].owner.kind",
+    "offers[].owner.username",
     "setup_uri",
   ]
 }

@@ -74,6 +74,7 @@ data class CaldavStanding(
   val isIncluded: Boolean get() = standing == "included"
   val isEncrypted: Boolean get() = standing == "encrypted"
   val isNotAllowed: Boolean get() = standing == "not_allowed"
+  val isSharedWithPeople: Boolean get() = standing == "shared_with_people"
 }
 
 /** The core's answer to a filled form: the request body, or the problems at their fields. */
@@ -198,6 +199,19 @@ class CalendarAccessClient(private val core: suspend () -> TeamCraft) {
   suspend fun hasAppConnection(): Boolean = calendarHasAppConnection(listJson())
 
   private suspend fun listJson(): String = core().apiRequest("GET", ACCESS_PATH, null)
+
+  /** The calendars colleagues offer to everyone in the team, after [maybeAfter] (§5.4). */
+  suspend fun offers(maybeAfter: String?): CalendarOffers =
+    WireJson.decodePayload(CalendarOffers.serializer(), core().apiRequest("GET", "/calendar-offers" + maybeAfter?.let { "?after=$it" }.orEmpty(), null))
+
+  /** Asks the owner's devices for an offered calendar; asking again changes nothing. */
+  suspend fun requestOffered(calendarId: String) {
+    core().apiRequest("PUT", "/calendars/$calendarId/share-request", null)
+  }
+
+  suspend fun cancelRequest(calendarId: String) {
+    core().apiRequest("DELETE", "/calendars/$calendarId/share-request", null)
+  }
 
   suspend fun createAppPassword(body: String): CreatedCalendarAccess =
     WireJson.decodePayload(CreatedCalendarAccess.serializer(), core().apiRequest("POST", "$ACCESS_PATH/app-passwords", body))

@@ -38,8 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.User
-import de.zeitgleich.teamcraft.ui.UserAvatar
-import de.zeitgleich.teamcraft.ui.avatarColorOfHue
+import de.zeitgleich.teamcraft.ui.PersonAvatar
 import de.zeitgleich.teamcraft.ui.presenceLabel
 import de.zeitgleich.teamcraft.ui.presenceOf
 import de.zeitgleich.teamcraft.ui.theme.Spacing
@@ -133,11 +132,7 @@ private fun PersonRow(user: User, isPicked: Boolean, mode: PickMode, modifier: M
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Box(Modifier.clearAndSetSemantics {}) {
-      UserAvatar(user.id, Modifier.size(40.dp)) {
-        Box(Modifier.size(40.dp).background(avatarColorOfHue(user.avatarHue), CircleShape), contentAlignment = Alignment.Center) {
-          Text(user.displayName.firstOrNull()?.uppercase().orEmpty(), color = Color.White, style = MaterialTheme.typography.titleMedium)
-        }
-      }
+      PersonAvatar(user.id, user.displayName, user.avatarHue)
       Box(
         Modifier.align(Alignment.BottomEnd).size(14.dp).background(MaterialTheme.colorScheme.background, CircleShape),
         contentAlignment = Alignment.Center,

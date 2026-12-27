@@ -295,6 +295,11 @@ class GoldenWireTest {
       "confirm_readable" to CalendarCommands.confirmReadable("6"),
       "set_settings" to CalendarCommands.setSettings(CalendarSettings(command("set_settings").getValue("settings") as JsonObject)),
       "set_protection" to CalendarCommands.setProtection("6", true, "Mine"),
+      "share_calendar" to CalendarCommands.shareCalendar("6", "2", CalendarSharing.LEVEL_EDIT),
+      "withdraw_share" to CalendarCommands.withdrawShare("6", "2"),
+      "offer_to_team" to CalendarCommands.offerToTeam("6", CalendarSharing.LEVEL_READ),
+      "end_team_offer" to CalendarCommands.endTeamOffer("6"),
+      "leave_calendar" to CalendarCommands.leaveCalendar("6"),
       "set_entry_reminders" to CalendarCommands.setEntryReminders(entry, reminders),
       "dismiss_change_notice" to CalendarCommands.dismissChangeNotice(8),
       "dismiss_conflict" to CalendarCommands.dismissConflict(7),
@@ -321,6 +326,7 @@ class GoldenWireTest {
     val ACTIONS_OF_OTHER_APPS = setOf("set_activity")
 
     val CALENDAR_ANSWERS: Map<String, KSerializer<*>> = mapOf(
+      "calendar_offers" to CalendarOffers.serializer(),
       "calendars" to ListSerializer(CalendarInfo.serializer()),
       "change_notices" to ListSerializer(CalendarChangeNotice.serializer()),
       "colleague_calendars" to ColleagueCalendars.serializer(),
@@ -405,7 +411,9 @@ class GoldenWireTest {
     val UNREAD_CALENDAR = setOf(
       "[].edit_rule",
       "[].losing",
-      "[].sharing",
+      "offers[].offered_at",
+      "offers[].owner.kind",
+      "offers[].owner.username",
       "setup_uri",
     )
   }
