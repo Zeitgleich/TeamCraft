@@ -26,13 +26,10 @@ import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.core.content.LocusIdCompat
-import androidx.core.content.pm.ShortcutInfoCompat
-import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.ui.BubbleActivity
 import de.zeitgleich.teamcraft.ui.MainActivity
-import de.zeitgleich.teamcraft.ui.ShareShortcuts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,6 +61,7 @@ class MessageNotifier(
   private val channelPictures: VersionedPictureCache,
   /** Integration sources' pictures, from this device's store (#1956). */
   private val sourcePictures: SourcePictureIcons,
+  private val shortcuts: ConversationShortcuts,
   private val store: NotificationStore = NotificationStore(context),
   /** Whether the phone projects to a car now (Android Auto). */
   private val isInCar: () -> Boolean = { false },
@@ -670,7 +668,7 @@ class MessageNotifier(
       pictures.clear()
       avatars.clear()
       sourcePictures.clear()
-      runCatching { ShortcutManagerCompat.removeAllDynamicShortcuts(context) }
+      shortcuts.clear()
     }
   }
 
@@ -1089,42 +1087,8 @@ class MessageNotifier(
 
   /** A long-lived shortcut per conversation: what makes Android treat the notification as one. */
   private fun pushShortcut(spec: ShortcutSpec) {
-    val label = spec.label.ifBlank { context.getString(R.string.app_name) }
-    val shortcut = ShortcutInfoCompat.Builder(context, spec.id)
-      .setShortLabel(label)
-      .setLongLived(true)
-      .setLocusId(LocusIdCompat(spec.id))
-      // Also a direct share target, so this push doesn't drop the share sheet's entry (#829).
-      .setCategories(setOf(ShareShortcuts.CATEGORY))
-      .setIcon(shortcutIcon(spec, label))
-      .setIntent(
-        Intent(context, MainActivity::class.java)
-          .putExtra(MainActivity.EXTRA_CONVERSATION_ID, spec.id)
-          .putExtra(MainActivity.EXTRA_LAUNCH_TOKEN, LaunchToken.of(context))
-          .setAction(Intent.ACTION_VIEW),
-      )
-      .apply { spec.maybePerson?.let { setPerson(person(it, spec.id)) } }
-      .build()
-    try {
-      ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
-    } catch (failure: Exception) {
-      // Rate-limited or refused by the launcher: the notification still shows, just not as a conversation.
-      Log.w(TAG, "conversation shortcut not pushed: ${failure.javaClass.simpleName}")
-    }
-  }
-
-  /**
-   * A person's picture for a one-to-one chat, the channel's own picture for a channel (#1956), else
-   * the generated avatar of the conversation.
-   */
-  private fun shortcutIcon(spec: ShortcutSpec, label: String): IconCompat {
-    val maybeSender = spec.maybePerson
-    val maybeChannel = spec.maybeChannelImageVersion
-      ?.let { version -> channelPictures.maybeBitmap(spec.id, version) }
-      ?.let { IconCompat.createWithBitmap(AvatarCache.circle(it)) }
-    return maybeSender?.let { avatars.maybeIcon(it.key) }
-      ?: maybeChannel
-      ?: PersonIcons.of(maybeSender?.key ?: spec.id, label)
+    val shortcut = ConversationShortcut(spec.id, spec.label, spec.maybePerson?.key, spec.maybeChannelImageVersion)
+    shortcuts.push(shortcut, maybePerson = spec.maybePerson?.let { person(it, spec.id) })
   }
 
   private fun postSafely(maybeTag: String?, id: Int, notification: Notification) {

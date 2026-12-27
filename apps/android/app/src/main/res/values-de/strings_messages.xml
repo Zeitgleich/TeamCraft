@@ -117,4 +117,6 @@
   <string name="message_show_less">Weniger anzeigen</string>
   <string name="shortcut_new_message">Neue Nachricht</string>
   <string name="shortcut_search">Suchen</string>
+  <!-- The launcher says this for a pinned conversation shortcut that was switched off. -->
+  <string name="shortcut_conversation_unavailable">Diese Unterhaltung ist gerade nicht verfügbar.</string>
 </resources>

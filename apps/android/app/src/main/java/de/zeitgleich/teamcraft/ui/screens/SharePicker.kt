@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.TeamCraftApplication
+import de.zeitgleich.teamcraft.notifications.ConversationShortcut
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.SectionTitle
 import de.zeitgleich.teamcraft.ui.ShareShortcuts
@@ -113,7 +114,7 @@ fun SharePickerScreen(
       targets = ShareTargets.Loaded(maybeTargets)
       if (!hasPublished) {
         hasPublished = true
-        ShareShortcuts.publish(context, shortcutTargets(maybeTargets, notesTitle))
+        TeamCraftApplication.graph(context).shortcuts.offer(shortcutTargets(maybeTargets, notesTitle))
       }
     }
   }
@@ -259,10 +260,10 @@ private fun ShareTargetRow(conversation: ConversationItem, name: String, onClick
 }
 
 /** The notes and the most recent conversations, in the core's order, for the share sheet. */
-private fun shortcutTargets(targets: List<ConversationItem>, notesTitle: String): List<ShareShortcuts.Target> =
+private fun shortcutTargets(targets: List<ConversationItem>, notesTitle: String): List<ConversationShortcut> =
   targets
     .filter { it.isNotesToSelf || it.maybeLastActivityMs != null }
-    .map { ShareShortcuts.Target(it.id, it.listName(notesTitle)) }
+    .map { ConversationShortcut.of(it, notesTitle) }
 
 @Composable
 private fun shareSummary(content: StagedShare): String = when {

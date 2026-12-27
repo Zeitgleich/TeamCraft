@@ -12,6 +12,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.unit.Dp
+import de.zeitgleich.teamcraft.TeamCraftApplication
+import de.zeitgleich.teamcraft.notifications.ConversationShortcut
 import de.zeitgleich.teamcraft.ui.rememberMotionReduced
 import de.zeitgleich.teamcraft.ui.theme.popOnChange
 import de.zeitgleich.teamcraft.ui.theme.LocalMotion
@@ -344,18 +346,18 @@ fun ChatListScreen(
   // The most recent conversations, as the app icon's menu offers them (#2061): names only.
   val notesTitle = stringResource(R.string.notes_title)
   // Worked out after the frame and off the main thread: the menu is not on screen (#2627).
-  val publishedRecent = remember { arrayOfNulls<List<ShareShortcuts.Target>>(1) }
+  val publishedRecent = remember { arrayOfNulls<List<ConversationShortcut>>(1) }
   LaunchedEffect(loaded, lastActivity, notesTitle) {
     val items = loaded ?: return@LaunchedEffect
     val launcherRecent = withContext(Dispatchers.Default) {
       recentActivitySection(items, lastActivity, isShowingAll = false)
         .conversations.take(ShareShortcuts.MAX_LAUNCHER)
-        .map { ShareShortcuts.Target(it.id, it.listName(notesTitle)) }
+        .map { ConversationShortcut.of(it, notesTitle) }
     }
     // Published again only when it changed, not with every read of the list.
     if (launcherRecent.isEmpty() || launcherRecent == publishedRecent[0]) return@LaunchedEffect
     publishedRecent[0] = launcherRecent
-    ShareShortcuts.publish(context, launcherRecent)
+    TeamCraftApplication.graph(context).shortcuts.offer(launcherRecent)
   }
   // The read the attention banner made already: its counts feed the Scheduled card too (#1466).
   val maybeScheduled = rememberScheduledOverview(viewModel)

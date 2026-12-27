@@ -27,6 +27,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import de.zeitgleich.teamcraft.notifications.AvatarCache
+import de.zeitgleich.teamcraft.notifications.ConversationShortcuts
 import de.zeitgleich.teamcraft.notifications.HoldEnd
 import de.zeitgleich.teamcraft.notifications.MessageNotifier
 import de.zeitgleich.teamcraft.notifications.NotificationChannels
@@ -430,12 +431,15 @@ class NotificationsOnDeviceTest {
 internal fun testNotifier(context: Context, contentPrefs: NotificationContentPrefs, isInCar: Boolean = false): MessageNotifier {
   val retries = PictureRetries(CoroutineScope(Dispatchers.Default), MutableStateFlow(true), CoreRetryRounds())
   val noCore: suspend () -> TeamCraft = { error("no core in this test") }
+  val avatars = AvatarCache(context, noCore, retries)
+  val channelPictures = VersionedPictureCache.channels(context, noCore, retries)
   return MessageNotifier(
     context,
     contentPrefs,
-    AvatarCache(context, noCore, retries),
-    VersionedPictureCache.channels(context, noCore, retries),
+    avatars,
+    channelPictures,
     SourcePictureIcons(noCore),
+    ConversationShortcuts(context, contentPrefs, avatars, channelPictures, { noCore().conversationItems(it) }, CoroutineScope(Dispatchers.Default)),
     isInCar = { isInCar },
   )
 }
