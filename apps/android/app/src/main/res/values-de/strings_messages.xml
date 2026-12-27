@@ -32,6 +32,7 @@
   <string name="message_placeholder_waiting">Warte auf diese Nachricht</string>
   <string name="message_placeholder_not_available">Auf diesem Gerät nicht verfügbar</string>
   <string name="message_placeholder_failed">Diese Nachricht konnte nicht entschlüsselt werden</string>
+  <string name="message_placeholder_empty">Nachricht ohne Inhalt</string>
   <string name="forwarded_from">Weitergeleitet von %1$s</string>
   <string name="replying_to">Antwort an %1$s</string>
   <string name="source_sender">Bot · %1$s</string>
@@ -42,6 +43,12 @@
   <string name="history_gap_loading">Nachrichten werden geladen …</string>
   <string name="history_gap_failed">Nachrichten konnten nicht geladen werden.</string>
   <string name="file_failed">Die Datei konnte nicht gesendet oder geladen werden.</string>
+  <string name="file_upload_too_large_limit">Die Datei ist zu groß. Das Limit ist %1$s.</string>
+  <string name="file_upload_too_large">Die Datei ist zu groß.</string>
+  <string name="file_upload_unreadable">Die Datei ließ sich nicht mehr lesen. Hänge sie erneut an.</string>
+  <string name="file_upload_missing">Diese Datei ist nicht mehr auf dem Server.</string>
+  <string name="file_upload_failed">Hochladen fehlgeschlagen</string>
+  <string name="file_upload_failed_named">%1$s: %2$s</string>
   <string name="file_cancel_upload">Hochladen abbrechen</string>
   <string name="file_upload_processing">Wird vorbereitet …</string>
   <string name="file_upload_progress">%1$s / %2$s</string>

@@ -101,6 +101,7 @@ message-deleted = This message was deleted
 message-placeholder-waiting = Waiting for this message
 message-placeholder-not-available = Not available on this device
 message-placeholder-failed = This message couldn't be decrypted
+message-placeholder-empty = Message without content
 action-quote = Quote reply
 action-forward = Forward
 action-pin = Pin to conversation

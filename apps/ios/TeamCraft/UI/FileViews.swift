@@ -435,12 +435,29 @@ struct FileStateLine: View {
         if let progress = file.transfer.maybeProgress { ProgressView(value: progress) } else { ProgressView() }
         Text("file_downloading").font(.app(.caption2)).foregroundStyle(Theme.textMuted)
       }
-    case "failed", "upload_failed":
+    case "failed":
       Text("file_failed").font(.app(.caption2)).foregroundStyle(Theme.danger)
+    case "upload_failed":
+      uploadFailure.font(.app(.caption2)).foregroundStyle(Theme.danger)
     case "remote":
       Text("file_tap_to_download").font(.app(.caption2)).foregroundStyle(Theme.textMuted)
     default:
       EmptyView()
+    }
+  }
+
+  /// Why an own file did not go up; one over the limit names it.
+  private var uploadFailure: Text {
+    switch file.transfer.reason {
+    case "too_large":
+      if let limit = file.transfer.limitBytes {
+        Text("file_upload_too_large_limit \(FileSizeText.format(limit))")
+      } else {
+        Text("file_upload_too_large")
+      }
+    case "local_file": Text("file_upload_unreadable")
+    case "missing": Text("file_upload_missing")
+    default: Text("file_upload_failed")
     }
   }
 }

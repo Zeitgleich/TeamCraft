@@ -492,9 +492,13 @@ pub enum FileTransfer {
   UploadStalled {
     reason: FileFailure,
   },
-  /// An upload that failed for good (too large, unreadable); the message went out without it.
+  /// An upload that failed for good (too large, unreadable); the message went out without it, or
+  /// stays unsent ([`MessageExtras::is_send_failed`]) if it has nothing else.
   UploadFailed {
     reason: FileFailure,
+    /// The largest file allowed, for one that is over it.
+    #[serde(rename = "limit_bytes", default, skip_serializing_if = "Option::is_none")]
+    maybe_limit_bytes: Option<u64>,
   },
 }
 

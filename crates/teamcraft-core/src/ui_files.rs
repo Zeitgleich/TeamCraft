@@ -65,7 +65,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
             .maybe_thumbnail
             .as_ref()
             .map(|thumbnail| thumbnail_shelf::shelve(thumbnail.as_slice())),
-          transfer: upload_transfer(file, self.transfers()),
+          transfer: self.upload_transfer(file),
           maybe_sender,
           maybe_sent_at,
           maybe_imported_author: maybe_imported_author.clone(),
@@ -96,9 +96,11 @@ impl<S: LocalStore> CoreChatBackend<S> {
         media_type: file.media_type,
         size_bytes: file.size_bytes,
         maybe_thumbnail: None,
-        transfer: FileTransfer::UploadFailed {
-          reason: failure_view(file.maybe_failure.unwrap_or(TransferFailure::Network)),
-        },
+        transfer: self.upload_failed(
+          file.size_bytes,
+          file.role,
+          file.maybe_failure.unwrap_or(TransferFailure::Network),
+        ),
         maybe_sender,
         maybe_sent_at,
         maybe_imported_author: maybe_imported_author.clone(),
@@ -140,6 +142,22 @@ impl<S: LocalStore> CoreChatBackend<S> {
       .collect()
   }
 
+  /// The names of the files of an own message without text that aren't in it (yet): still going up,
+  /// or failed. `None` if there are none.
+  pub(crate) fn own_upload_names(&self, stored: &StoredMessage) -> Option<String> {
+    let (conversation, message) = (stored.conversation_id, stored.client_message_id);
+    let files = match self.read(pending_upload(self.store_ref(), conversation, message)) {
+      Some(upload) => upload.files,
+      None => self.read(failed_uploads(self.store_ref(), conversation, message)),
+    };
+    let names: Vec<String> = files
+      .into_iter()
+      .filter(|file| file.role.is_attachment())
+      .map(|file| file.file_name)
+      .collect();
+    (!names.is_empty()).then(|| names.join(" "))
+  }
+
   /// The files of a sent message as a search ranks them (issue #2513): read from the message alone,
   /// without where their bytes are or their thumbnails, so a search over thousands of files reads
   /// nothing else per file. The page the search shows reads its files in full.
@@ -175,6 +193,30 @@ impl<S: LocalStore> CoreChatBackend<S> {
         maybe_motion: None,
       })
       .collect()
+  }
+
+  /// Progress of one file of an upload: the bytes sent while it goes up, all once it is up.
+  fn upload_transfer(&self, file: &PendingFile) -> FileTransfer {
+    match file.maybe_failure {
+      Some(reason) => self.upload_failed(file.size_bytes, file.role, reason),
+      None => running_upload(file, self.transfers()),
+    }
+  }
+
+  /// Why an own file did not go up; one that is too large names the limit it is over. A limit
+  /// raised since then isn't named: the file fits now.
+  fn upload_failed(&self, size_bytes: u64, role: FileRole, failure: TransferFailure) -> FileTransfer {
+    let maybe_limit = match (failure, role) {
+      (TransferFailure::TooLarge, FileRole::Attachment) => self.ui_max_upload_bytes(),
+      (TransferFailure::TooLarge, FileRole::Motion) => {
+        Some(crate::client::stored_motion_limits(self.store_ref()).max_bytes)
+      },
+      _ => None,
+    };
+    FileTransfer::UploadFailed {
+      reason: failure_view(failure),
+      maybe_limit_bytes: maybe_limit.filter(|limit| size_bytes > *limit),
+    }
   }
 
   /// A picture's motion part as the UI sees it (issue #2181).
@@ -234,14 +276,16 @@ impl<S: LocalStore> CoreChatBackend<S> {
       return None;
     }
     let content = self.text_mentioning(conversation, body, meta);
-    let id = self.enqueue_as(conversation, maybe_thread, content, maybe_id)?;
+    let id = maybe_id.unwrap_or_else(ClientMessageId::random);
     // Files of the draft (#1220) are up or going up already; the rest are read now.
     let data = self.read(crate::client::stored_account_data(self.store_ref()));
     let mut taken = Vec::new();
     let mut pending = Vec::with_capacity(files.len());
+    let mut gone = Vec::new();
     for mut file in files {
       let maybe_motion = file.maybe_motion.take();
       let before = pending.len();
+      let (file_name, media_type) = (file.file_name.clone(), file.media_type.clone());
       self.take_outgoing_file(&data, conversation, maybe_thread, file, &mut pending, &mut taken);
       // The motion goes up beside its picture (issue #2181), also when the picture is a draft's
       // file that is up already: a draft holds no motion, the app hands it over as it sends.
@@ -249,6 +293,13 @@ impl<S: LocalStore> CoreChatBackend<S> {
         let maybe_part = self.motion_part(picture, motion);
         pending.extend(maybe_part);
       }
+      if pending.len() == before {
+        gone.push(gone_draft_file(file_name, media_type));
+      }
+    }
+    // Nothing is left to send: the message stays unsent and names what is gone (#2820).
+    if pending.is_empty() && content.is_blank() {
+      pending = gone;
     }
     let upload = PendingUpload {
       conversation_id: conversation,
@@ -256,10 +307,18 @@ impl<S: LocalStore> CoreChatBackend<S> {
       files: pending,
       purpose: UploadPurpose::Message,
     };
-    if let Err(error) = save_pending_upload(self.store_ref(), &upload) {
-      tracing::error!(%error, "could not store the files to upload");
-      return None;
-    }
+    // Together, and the files first: a message in the outbox without them would go out empty.
+    let stored = crate::store::write_group(self.store_ref(), || {
+      save_pending_upload(self.store_ref(), &upload)?;
+      Ok::<_, CoreError>(self.enqueue_as(conversation, maybe_thread, content, Some(id)))
+    });
+    match stored {
+      Ok(maybe_stored) => maybe_stored?,
+      Err(error) => {
+        tracing::error!(%error, "could not store the files to upload");
+        return None;
+      },
+    };
     if !taken.is_empty() {
       self.command(CoreCommand::TakeDraftFiles { ids: taken });
     }
@@ -815,6 +874,29 @@ pub(crate) fn pending_file(file: OutgoingFile) -> Option<PendingFile> {
   })
 }
 
+/// A draft's file that is no longer there to send, as a file of the message that failed.
+fn gone_draft_file(file_name: String, media_type: String) -> PendingFile {
+  PendingFile {
+    file_name,
+    media_type,
+    source: UploadSource::Bytes {
+      bytes: Base64Bytes::new(Vec::new()),
+    },
+    size_bytes: 0,
+    maybe_done: None,
+    maybe_failure: Some(TransferFailure::Missing),
+    maybe_slot: None,
+    maybe_parts: None,
+    retry: UploadRetry::default(),
+    maybe_thumbnail: None,
+    maybe_dimensions: None,
+    maybe_duration_ms: None,
+    maybe_waveform: None,
+    is_held: false,
+    role: FileRole::Attachment,
+  }
+}
+
 /// The motion part's name: the picture's, with the video's extension (`IMG_0001.HEIC` →
 /// `IMG_0001.mp4`), so a saved pair sorts together.
 fn motion_file_name(picture: &str, media_type: &str) -> String {
@@ -837,13 +919,8 @@ fn file_size(_path: &str) -> u64 {
   0
 }
 
-/// Progress of one file of an upload: the bytes sent while it goes up, all once it is up.
-fn upload_transfer(file: &PendingFile, transfers: &Transfers) -> FileTransfer {
-  if let Some(reason) = file.maybe_failure {
-    return FileTransfer::UploadFailed {
-      reason: failure_view(reason),
-    };
-  }
+/// Progress of one file that hasn't failed for good: going up, stalled, or up.
+fn running_upload(file: &PendingFile, transfers: &Transfers) -> FileTransfer {
   if file.maybe_done.is_none()
     && let Some(cause) = file.retry.stall_cause()
   {

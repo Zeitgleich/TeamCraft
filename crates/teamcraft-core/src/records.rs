@@ -704,7 +704,10 @@ pub fn discard_failed(
     return Ok(());
   }
   write_group(store, || {
-    store.delete(Table::Outbox, &outbox_key(conversation, client_message_id))?;
+    let key = outbox_key(conversation, client_message_id);
+    store.delete(Table::Outbox, &key)?;
+    // The files of a message none of whose files went up (#2820).
+    store.delete(Table::PendingUploads, &key)?;
     // Never sent: nobody else has it, so nothing of it is left in the conversation.
     store.delete_message(conversation, client_message_id)?;
     Ok(())

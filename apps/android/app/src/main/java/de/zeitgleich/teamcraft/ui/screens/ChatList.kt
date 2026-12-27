@@ -1895,6 +1895,7 @@ private fun previewText(preview: ChatPreview): String {
       when (content.state) {
         "waiting" -> R.string.message_placeholder_waiting
         "failed" -> R.string.message_placeholder_failed
+        "empty" -> R.string.message_placeholder_empty
         else -> R.string.message_placeholder_not_available
       },
     )

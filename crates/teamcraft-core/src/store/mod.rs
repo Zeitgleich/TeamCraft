@@ -2385,6 +2385,25 @@ impl MessageContent {
       meta: MessageMeta::default(),
     }
   }
+
+  /// A text message with nothing in it: no text, files, forward, poll, sticker or preview. Not
+  /// sent any more (#2820); older versions sent a message without text whose files all failed like
+  /// this. A quoted message alone doesn't count as content.
+  pub fn is_blank(&self) -> bool {
+    match self {
+      Self::Text { body, meta, .. } => {
+        body.trim().is_empty()
+          && meta.attachments.is_empty()
+          && meta.maybe_forwarded.is_none()
+          && meta.maybe_link_preview.is_none()
+          && meta.maybe_imported.is_none()
+          && meta.maybe_poll.is_none()
+          && meta.maybe_anonymous_poll.is_none()
+          && meta.maybe_sticker.is_none()
+      },
+      _ => false,
+    }
+  }
 }
 
 impl ConversationEvent {

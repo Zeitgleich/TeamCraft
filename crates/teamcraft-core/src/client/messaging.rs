@@ -306,6 +306,20 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         report.pending += 1;
         continue;
       }
+      // Nobody could tell an empty message from a deleted one (#2820). Its files failed before
+      // they were kept for a retry, or were never stored.
+      if self
+        .store
+        .message(entry.conversation_id, entry.client_message_id)?
+        .is_some_and(|stored| stored.content.is_blank())
+      {
+        tracing::warn!(conversation_id = %entry.conversation_id, "a message without content is not sent");
+        entry.maybe_last_error = Some("the message has no content".to_owned());
+        let key = records::outbox_key(entry.conversation_id, entry.client_message_id);
+        records::put_json(&self.store, Table::Outbox, &key, &entry)?;
+        report.failed += 1;
+        continue;
+      }
       // Never send under a key a member removed meanwhile still holds: catch up the group first
       // (e2ee.md §4.6).
       match self.ensure_mls_current(entry.conversation_id).await {

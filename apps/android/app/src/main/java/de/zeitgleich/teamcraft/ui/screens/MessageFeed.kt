@@ -1635,9 +1635,11 @@ private fun Bubble(
           maybeExtras?.maybeLinkPreview?.let { LinkPreviewCard(it, colors) }
         }
         if (!hasMedia) maybeUpload?.let { UploadControl(viewModel, files, it, colors, isOnMedia = false, Modifier.padding(top = 4.dp)) }
-        // A file that failed for good: the message went out without it.
-        if (!isDeleted && files.any { it.transfer.state == "upload_failed" }) {
-          Text(stringResource(R.string.file_failed), color = colors.content, style = MaterialTheme.typography.labelSmall)
+        // A file that failed for good: the message went out without it, or waits unsent (#2820).
+        if (!isDeleted) {
+          files.filter { it.transfer.state == "upload_failed" }.forEach { file ->
+            Text(uploadFailureText(file, isNamed = files.size > 1), color = colors.content, style = MaterialTheme.typography.labelSmall)
+          }
         }
         when {
           // The time is next to the name; only markers and the own message's state are left.
@@ -1647,6 +1649,21 @@ private fun Bubble(
       }
     }
   }
+}
+
+/** Why an own file did not go up; one over the limit names it. [isNamed]: which of several files it is. */
+@Composable
+private fun uploadFailureText(file: FileInfo, isNamed: Boolean): String {
+  val maybeLimit = file.transfer.maybeLimitBytes
+  val reason = when (file.transfer.reason) {
+    "too_large" ->
+      if (maybeLimit == null) stringResource(R.string.file_upload_too_large)
+      else stringResource(R.string.file_upload_too_large_limit, Formatter.formatShortFileSize(LocalContext.current, maybeLimit))
+    "local_file" -> stringResource(R.string.file_upload_unreadable)
+    "missing" -> stringResource(R.string.file_upload_missing)
+    else -> stringResource(R.string.file_upload_failed)
+  }
+  return if (isNamed) stringResource(R.string.file_upload_failed_named, file.fileName, reason) else reason
 }
 
 /**
@@ -1769,18 +1786,19 @@ private val STICKER_MAX = 160.dp
 
 /**
  * What a placeholder bubble says (issue #888): waiting with a clock, not available with a lock,
- * failed with a warning. The clock is still: a row may wait for days, and nothing animates while
+ * failed with a warning, or that it has no content (#2820). The clock is still: a row may wait for days, and nothing animates while
  * the app idles.
  */
 @Composable
 private fun PlaceholderLine(placeholder: String, colors: BubbleColors) {
-  val (text, icon) = when (placeholder) {
+  val (text, maybeIcon) = when (placeholder) {
     "waiting" -> stringResource(R.string.message_placeholder_waiting) to painterResource(R.drawable.ic_schedule)
     "failed" -> stringResource(R.string.message_placeholder_failed) to painterResource(R.drawable.ic_warning)
+    "empty" -> stringResource(R.string.message_placeholder_empty) to null
     else -> stringResource(R.string.message_placeholder_not_available) to rememberVectorPainter(Icons.Outlined.Lock)
   }
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-    Icon(icon, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp))
+    maybeIcon?.let { Icon(it, contentDescription = null, tint = colors.muted, modifier = Modifier.size(16.dp)) }
     Text(text, style = MaterialTheme.typography.bodyLarge, fontStyle = FontStyle.Italic, color = colors.muted)
   }
 }

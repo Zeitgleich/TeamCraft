@@ -48,6 +48,7 @@ mod draft_files;
 mod email_reminders;
 mod encryption_reset;
 mod enrollment;
+mod failed_uploads;
 mod files;
 mod files_search_budget;
 mod first_add_back;

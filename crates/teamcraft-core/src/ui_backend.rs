@@ -2615,6 +2615,12 @@ impl<S: LocalStore> CoreChatBackend<S> {
         .map(|attachment| attachment.file_name.clone())
         .collect::<Vec<_>>()
         .join(" "),
+      // Its files are still going up, or failed: only the sender's device knows them.
+      content @ MessageContent::Text { body, .. }
+        if content.is_blank() && stored.sender_user_id == self.me =>
+      {
+        self.own_upload_names(stored).unwrap_or_else(|| body.clone())
+      },
       MessageContent::Text { body, .. } => body.clone(),
       // The UI recognizes files by their name in the body (search filter `has:file`).
       MessageContent::File { attachment } => attachment.file_name.clone(),
@@ -2652,6 +2658,12 @@ impl<S: LocalStore> CoreChatBackend<S> {
     let reply_count = stored.maybe_server_id.map_or(0, |server_id| {
       relations.reply_count(ThreadId::from_snowflake(server_id.snowflake()))
     });
+    // Sent without its files by an older version (#2820): neither deleted nor a change.
+    let is_empty = stored.content.is_blank() && stored.maybe_server_id.is_some() && body.trim().is_empty();
+    let maybe_placeholder = stored
+      .maybe_unreadable
+      .map(placeholder_view)
+      .or(is_empty.then_some(Placeholder::Empty));
     Message {
       id,
       conversation: stored.conversation_id,
@@ -2673,7 +2685,7 @@ impl<S: LocalStore> CoreChatBackend<S> {
       maybe_thread: stored.maybe_thread_id,
       maybe_imported,
       maybe_source,
-      maybe_placeholder: stored.maybe_unreadable.map(placeholder_view),
+      maybe_placeholder,
       group_mentions: crate::group_mentions::shown_group_mentions(&stored.content),
       custom_emoji: shown_custom_emoji(&stored.content),
       mentions_me: matches!(&stored.content, MessageContent::Text { mentions, .. } if mentions.contains(&self.me)),

@@ -52,6 +52,8 @@ struct FileTransfer: Decodable, Equatable, Sendable {
   /// Where the decrypted file is, once `local`.
   let path: String?
   let reason: String?
+  /// The largest file allowed, for an upload that failed because it is over it.
+  var limitBytes: Int64?
 
   var isInProgress: Bool { state == "uploading" || state == "downloading" }
 
@@ -547,6 +549,8 @@ struct Message: Decodable, Equatable, Identifiable, Sendable {
     case notAvailable = "not_available"
     /// "This message couldn't be decrypted".
     case failed
+    /// "Message without content": its files failed, sent by a version that didn't keep it back (#2820).
+    case empty
 
     init(from decoder: Decoder) throws {
       self = Placeholder(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .notAvailable

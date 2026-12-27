@@ -394,6 +394,7 @@ struct PlaceholderLine: View {
     case .waiting: "message_placeholder_waiting"
     case .notAvailable: "message_placeholder_not_available"
     case .failed: "message_placeholder_failed"
+    case .empty: "message_placeholder_empty"
     }
   }
 
@@ -402,6 +403,7 @@ struct PlaceholderLine: View {
     case .waiting: "clock"
     case .notAvailable: "lock"
     case .failed: "exclamationmark.triangle"
+    case .empty: "text.bubble"
     }
   }
 }

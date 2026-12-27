@@ -61,6 +61,7 @@ file-download-intercepted = Das Netzwerk hat den Download blockiert: Eine Anmeld
 file-download-corrupted = Die Datei kam beschädigt an und wurde nicht gespeichert.
 file-save-unwritable = Die Datei konnte dort nicht geschrieben werden. Wähle einen anderen Ordner oder prüfe, ob TeamCraft dort schreiben darf.
 file-too-large = Datei ist zu groß
+file-too-large-limit = Datei ist zu groß. Das Limit ist { $limit }.
 file-retry = Erneut versuchen
 file-upload-stalled = Hochladen fehlgeschlagen. Es wird alle paar Minuten erneut versucht, und die Nachricht wartet, bis die Datei gesendet ist.
 file-cancel-upload = Hochladen abbrechen
