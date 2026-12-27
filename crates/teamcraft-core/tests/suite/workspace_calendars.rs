@@ -5,13 +5,17 @@
 // Test helpers outside `#[test]` functions panic on failure like the tests themselves.
 #![allow(clippy::unwrap_used)]
 
+use std::time::Duration;
+
 use teamcraft_client_api::calendar::view::{
   CalendarChanges, CalendarScope, ColorChange, DraftTiming, EditScope, EntryDraft, EntryKindView, EntryRef,
   ShowAsView,
 };
 use teamcraft_core::api::ServerApi as _;
 use teamcraft_core::api::fake::FakeServer;
+use teamcraft_core::calendar_store::StoredCalendar;
 use teamcraft_core::client::MembersScope;
+use teamcraft_core::upkeep::Upkeep;
 use teamcraft_core::workspace::RosterRole;
 use teamcraft_proto::{CalendarEditRule, CalendarEventId, CalendarId, WorkspacePolicy};
 
@@ -258,6 +262,12 @@ async fn join(peers: &mut [&mut Peer]) {
   }
 }
 
+fn stored(peer: &Peer, calendar: CalendarId) -> StoredCalendar {
+  teamcraft_core::calendar_store::calendar(&peer.store, calendar)
+    .unwrap()
+    .unwrap()
+}
+
 async fn write(peer: &mut Peer, calendar: CalendarId, title: &str) -> CalendarEventId {
   let event = CalendarEventId::random();
   peer
@@ -345,6 +355,50 @@ async fn a_joiner_reads_what_a_team_calendar_held_before() {
     bob.client.sync_calendars(true).await.unwrap();
   }
   assert_eq!(title_of(&bob, calendar, event), Some("Before".into()));
+}
+
+/// The server lists a group calendar before the joiner's device is in its group: a list read in
+/// between waits for access, and joining the group ends that by itself, without a new connection.
+#[tokio::test]
+async fn a_list_read_before_the_group_is_read_again_after_joining() {
+  for is_of_a_space in [false, true] {
+    let (_server, mut alice, mut bob, _carol) = workspace_of_three().await;
+    let scope = match is_of_a_space {
+      true => MembersScope::Space(alice.space().await),
+      false => MembersScope::Workspace,
+    };
+    let calendar = alice
+      .client
+      .create_group_calendar(scope, "T", None, CalendarEditRule::Everyone)
+      .await
+      .unwrap();
+    let event = write(&mut alice, calendar, "Before").await;
+    // The round of a new connection reads everything; the later ones only what is due.
+    let mut upkeep = Upkeep::new(Duration::from_secs(60));
+    bob.client.sync_calendars(true).await.unwrap();
+    upkeep.run_calendar_round(&mut bob.client).await;
+    assert!(
+      stored(&bob, calendar).is_waiting_for_access,
+      "space: {is_of_a_space}"
+    );
+
+    for _ in 0..3 {
+      bob.client.full_sync().await.unwrap();
+      settle(&mut [&mut alice, &mut bob]).await;
+      upkeep.run_calendar_round(&mut bob.client).await;
+    }
+    let group = alice.client.members_group(scope).unwrap().unwrap();
+    assert!(bob.client.has_group(group).unwrap());
+    assert!(
+      !stored(&bob, calendar).is_waiting_for_access,
+      "space: {is_of_a_space}"
+    );
+    assert_eq!(
+      title_of(&bob, calendar, event),
+      Some("Before".into()),
+      "space: {is_of_a_space}"
+    );
+  }
 }
 
 /// docs/calendar.md §5.1: every member sees who made a group calendar readable and when, from the

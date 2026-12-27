@@ -91,6 +91,7 @@ import de.zeitgleich.teamcraft.ui.copyText
 import de.zeitgleich.teamcraft.ui.screens.SettingsContentRow
 import de.zeitgleich.teamcraft.ui.screens.SettingsGroup
 import de.zeitgleich.teamcraft.ui.screens.SettingsLinkRow
+import de.zeitgleich.teamcraft.ui.theme.DialogSystemBars
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -255,6 +256,7 @@ fun CalendarConnectDialog(viewModel: MainViewModel, maybeCalendarId: String?, de
 
   val step = maybeStep
   Dialog(onDismissRequest = onDone, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    DialogSystemBars()
     BackHandler(onBack = onDone)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
       Scaffold(
@@ -300,6 +302,7 @@ fun CalendarConnectDialog(viewModel: MainViewModel, maybeCalendarId: String?, de
               stringResource(
                 when {
                   plan.isCaldavForbidden -> R.string.calendar_connect_forbidden
+                  maybeTarget?.standing?.isSharedWithPeople == true -> R.string.calendar_connect_shared_with_people
                   maybeTarget?.standing?.isNotAllowed == true -> R.string.calendar_share_not_allowed
                   maybeTarget?.standing?.isEncrypted == true -> R.string.calendar_share_not_yours
                   else -> R.string.calendar_connect_unavailable
@@ -743,8 +746,8 @@ internal fun FindTimeSection(viewModel: MainViewModel, day: LocalDate, zone: Str
 /** The start on the half hour nearest to [minute]. */
 private fun snapped(minute: Int): Int = ((minute + 15) / 30 * 30).coerceIn(0, 24 * 60 - 30)
 
-/** A call of the connect dialog off the main thread; a failure as a result, a cancellation goes on. */
-private suspend fun <T> MainViewModel.access(block: suspend CalendarAccessClient.() -> T): Result<T> =
+/** A call of the calendar dialogs off the main thread; a failure as a result, a cancellation goes on. */
+internal suspend fun <T> MainViewModel.access(block: suspend CalendarAccessClient.() -> T): Result<T> =
   try {
     Result.success(withContext(Dispatchers.Default) { calendarAccess.block() })
   } catch (failure: CancellationException) {

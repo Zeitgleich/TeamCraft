@@ -1,11 +1,14 @@
 package de.zeitgleich.teamcraft.ui.calendar
 
 import de.zeitgleich.teamcraft.R
+import de.zeitgleich.teamcraft.core.CalendarInfo
+import de.zeitgleich.teamcraft.core.CalendarSharing
 import de.zeitgleich.teamcraft.core.DraftProblem
 import de.zeitgleich.teamcraft.core.DraftTiming
 import de.zeitgleich.teamcraft.core.EntryDraft
 import de.zeitgleich.teamcraft.core.EntryRef
 import de.zeitgleich.teamcraft.core.Occurrence
+import de.zeitgleich.teamcraft.core.TeamShare
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -18,6 +21,25 @@ import java.time.ZoneId
 class CalendarModelTest {
   private val zone = ZoneId.of("Europe/Berlin")
   private val today = LocalDate.of(2026, 12, 3)
+
+  @Test
+  fun somebodyElsesCalendarSaysWhoseItIs() {
+    val shared = CalendarInfo("8", name = "Work", maybeSharing = CalendarSharing(CalendarSharing.WITH_ME, maybeOwner = "3"), maybeOwnerName = "Bob Example")
+    assertEquals("Work (Bob Example)", calendarLabel(shared, "Calendar"))
+    assertEquals("Bob Example", calendarLabel(shared.copy(name = "Bob Example"), "Calendar"))
+    assertEquals("Calendar", calendarLabel(CalendarInfo("6"), "Calendar"))
+  }
+
+  @Test
+  fun onlyTheUsersOwnCalendarHasTheirSharing() {
+    val own = CalendarInfo("7", maybeSharing = CalendarSharing(CalendarSharing.MINE))
+    val others = CalendarInfo("8", maybeSharing = CalendarSharing(CalendarSharing.WITH_ME, maybeOwner = "3"))
+    assertEquals(listOf(false, true), listOf(own.isSharedWithMe, others.isSharedWithMe))
+    assertEquals(null, others.maybeOwnSharing)
+    // Shared once, with nobody now: nobody else writes to it.
+    val offered = own.copy(maybeSharing = CalendarSharing(CalendarSharing.MINE, maybeTeam = TeamShare(CalendarSharing.LEVEL_EDIT)))
+    assertEquals(listOf(false, true, true, false), listOf(own, offered, others, CalendarInfo("6")).map { it.hasOthers })
+  }
 
   @Test
   fun aWeekStartsOnTheChosenDay() {

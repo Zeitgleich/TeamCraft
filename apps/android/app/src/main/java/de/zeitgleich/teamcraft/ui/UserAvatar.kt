@@ -1,8 +1,12 @@
 package de.zeitgleich.teamcraft.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -17,6 +21,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.TeamCraftApplication
 import kotlinx.coroutines.flow.collectLatest
 
@@ -49,6 +55,16 @@ fun UserAvatar(maybeUserId: String?, modifier: Modifier = Modifier, placeholder:
   } else {
     Box(modifier, contentAlignment = Alignment.Center) {
       Image(picture, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize().clip(CircleShape))
+    }
+  }
+}
+
+/** A person's picture at [size], with their initial on their colour ([maybeHue], else by their ID) without one. */
+@Composable
+fun PersonAvatar(userId: String, name: String, maybeHue: Int?, size: Dp = 40.dp) {
+  UserAvatar(userId, Modifier.size(size)) {
+    Box(Modifier.size(size).background(maybeHue?.let(::avatarColorOfHue) ?: avatarColor(userId, name), CircleShape), contentAlignment = Alignment.Center) {
+      Text(name.firstOrNull()?.uppercase().orEmpty(), color = Color.White, style = MaterialTheme.typography.titleMedium)
     }
   }
 }

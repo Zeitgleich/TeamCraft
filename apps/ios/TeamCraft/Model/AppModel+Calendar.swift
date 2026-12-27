@@ -290,6 +290,15 @@ enum CalendarCommand: Equatable {
   /// Readable by the server for calendar apps, or end-to-end encrypted again (§5.1, §7.2). Sharing a
   /// personal calendar passes the name calendar apps show for it (its own is sealed).
   case setProtection(calendarId: String, isReadable: Bool, maybeSharedName: String? = nil)
+  /// Gives a person of the team access to a personal calendar, or changes their level (§5.4).
+  case share(calendarId: String, userId: String, level: String)
+  case withdrawShare(calendarId: String, userId: String)
+  /// Lets everyone in the team add a personal calendar themselves, or changes at which level.
+  case offerToTeam(calendarId: String, level: String)
+  /// Takes the offer back; whoever added the calendar through it loses access.
+  case endTeamOffer(calendarId: String)
+  /// Gives up access to somebody else's calendar.
+  case leave(calendarId: String)
   case setSettings(CalendarSettings)
   /// The user's own reminders of an entry (a team calendar's: account data, not the shared entry).
   case setEntryReminders(EntryRef, reminders: [ReminderDraft])
@@ -323,6 +332,19 @@ enum CalendarCommand: Equatable {
     case .setProtection(let calendarId, let isReadable, let maybeSharedName):
       fields = ["command": .string("set_protection"), "calendar": .string(calendarId), "is_readable": .bool(isReadable)]
       if let sharedName = maybeSharedName { fields["shared_name"] = .string(sharedName) }
+    case .share(let calendarId, let userId, let level):
+      fields = [
+        "command": .string("share_calendar"), "calendar": .string(calendarId), "user": .string(userId),
+        "level": .string(level),
+      ]
+    case .withdrawShare(let calendarId, let userId):
+      fields = ["command": .string("withdraw_share"), "calendar": .string(calendarId), "user": .string(userId)]
+    case .offerToTeam(let calendarId, let level):
+      fields = ["command": .string("offer_to_team"), "calendar": .string(calendarId), "level": .string(level)]
+    case .endTeamOffer(let calendarId):
+      fields = ["command": .string("end_team_offer"), "calendar": .string(calendarId)]
+    case .leave(let calendarId):
+      fields = ["command": .string("leave_calendar"), "calendar": .string(calendarId)]
     case .setSettings(let settings):
       fields = ["command": .string("set_settings"), "settings": settings.json]
     case .setEntryReminders(let entry, let reminders):

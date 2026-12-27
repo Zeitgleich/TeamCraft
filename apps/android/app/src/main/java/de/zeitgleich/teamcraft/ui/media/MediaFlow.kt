@@ -16,7 +16,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,13 +25,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
+import de.zeitgleich.teamcraft.ui.theme.DialogSystemBars
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -173,7 +170,7 @@ fun MediaFlow(
     onDismissRequest = ::back,
     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
   ) {
-    SystemBars(isDark = draft?.stage != MediaStage.Gallery || MaterialTheme.colorScheme.background.luminance() < 0.5f)
+    DialogSystemBars(isDark = draft?.stage != MediaStage.Gallery || MaterialTheme.colorScheme.background.luminance() < 0.5f)
     Box(Modifier.fillMaxSize()) {
       if (draft == null) return@Box
       when (draft.stage) {
@@ -250,20 +247,6 @@ fun MediaFlow(
         },
         dismissButton = { TextButton(onClick = { isConfirmingDiscard = false }) { Text(stringResource(R.string.cancel)) } },
       )
-    }
-  }
-}
-
-/** Light symbols on the dark camera, review and editors; the gallery follows the app's theme. */
-@Composable
-private fun SystemBars(isDark: Boolean) {
-  val view = LocalView.current
-  val maybeWindow = (view.parent as? DialogWindowProvider)?.window
-  SideEffect {
-    val window = maybeWindow ?: return@SideEffect
-    WindowCompat.getInsetsController(window, view).apply {
-      isAppearanceLightStatusBars = !isDark
-      isAppearanceLightNavigationBars = !isDark
     }
   }
 }

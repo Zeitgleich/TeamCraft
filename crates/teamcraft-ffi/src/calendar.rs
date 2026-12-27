@@ -18,10 +18,13 @@ use teamcraft_client_api::calendar::view::{
   CalendarCommand, EntryDraft, EntryKindView, EntryRef, RangeQuery, ReminderView, check_draft_with,
 };
 
+use teamcraft_core::ui_backend::CoreCommand;
 use teamcraft_proto::UserId;
 
 use crate::TeamCraft;
 use crate::bridge::{from_json, to_json};
+use crate::command_failures::CommandFailure;
+use crate::engine::CoreClient;
 use crate::error::TeamCraftError;
 
 /// The marks that move when the calendar changed (`calendars`: read the screens again) and when the
@@ -206,6 +209,26 @@ impl TeamCraft {
       .await
   }
 
+  /// Runs calendar commands (a JSON array of `CalendarCommand`) one after the other and waits for
+  /// them, for a dialog that shows the result where the change was made (sharing, docs/calendar.md
+  /// §5.4). A failed one doesn't stop the others; the first failure is returned, and not reported
+  /// as a command failure as well.
+  pub async fn run_calendar_commands(
+    &self,
+    commands_json: String,
+  ) -> Result<Option<CommandFailure>, TeamCraftError> {
+    let commands: Vec<CalendarCommand> = from_json(&commands_json)?;
+    self
+      .call(move |engine| {
+        Box::pin(async move {
+          engine
+            .with_client(move |client| Box::pin(async move { Ok(run_all(client, commands).await) }))
+            .await
+        })
+      })
+      .await
+  }
+
   /// The next reminders to schedule, soonest first, at most `max` (iOS: 50 of its 64). Reminders
   /// due since `missed_since_ms` come too, marked missed. `zone`: the device's IANA zone.
   pub async fn next_calendar_reminders(
@@ -332,6 +355,19 @@ impl From<ReminderView> for CalendarReminder {
       assignee_ids: view.assignees.iter().map(ToString::to_string).collect(),
     }
   }
+}
+
+/// Runs `commands` in order; the first failure of them.
+async fn run_all(client: &mut CoreClient, commands: Vec<CalendarCommand>) -> Option<CommandFailure> {
+  let mut maybe_failure = None;
+  for command in commands {
+    let command = CoreCommand::Calendar(Box::new(command));
+    if let Err(error) = client.run_calendar_part_command(command).await {
+      tracing::warn!(%error, "calendar command failed");
+      maybe_failure.get_or_insert_with(|| error.to_failure().into());
+    }
+  }
+  maybe_failure
 }
 
 #[cfg(test)]

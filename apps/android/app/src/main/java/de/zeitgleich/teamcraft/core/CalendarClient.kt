@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import uniffi.teamcraft_ffi.CalendarMarks
 import uniffi.teamcraft_ffi.CalendarReminder
+import uniffi.teamcraft_ffi.CommandFailure
 import uniffi.teamcraft_ffi.TeamCraft
 import uniffi.teamcraft_ffi.calendarCustomRule
 import uniffi.teamcraft_ffi.calendarPresetRule
@@ -78,6 +79,9 @@ class CalendarClient(private val core: suspend () -> TeamCraft) {
 
   /** Queues a command built by [CalendarCommands]. */
   suspend fun command(command: JsonObject) = core().calendarCommand(command.toString())
+
+  /** Runs [commands] and waits for them; the first failure, or `null` when all went through. */
+  suspend fun run(commands: List<JsonObject>): CommandFailure? = core().runCalendarCommands(JsonArray(commands).toString())
 
   suspend fun nextReminders(nowMs: Long, maybeMissedSinceMs: Long?, zone: String, max: Int): List<CalendarReminder> =
     core().nextCalendarReminders(nowMs, maybeMissedSinceMs, zone, max.toUInt())
@@ -219,6 +223,30 @@ object CalendarCommands {
     put("is_readable", isReadable)
     maybeSharedName?.let { put("shared_name", it) }
   }
+
+  /** Gives a person of the team access to a personal calendar, or changes their level (§5.4). */
+  fun shareCalendar(calendar: String, user: String, level: String) = command("share_calendar") {
+    put("calendar", calendar)
+    put("user", user)
+    put("level", level)
+  }
+
+  fun withdrawShare(calendar: String, user: String) = command("withdraw_share") {
+    put("calendar", calendar)
+    put("user", user)
+  }
+
+  /** Lets everyone in the team add a personal calendar themselves, or changes at which level. */
+  fun offerToTeam(calendar: String, level: String) = command("offer_to_team") {
+    put("calendar", calendar)
+    put("level", level)
+  }
+
+  /** Takes the offer back; whoever added the calendar through it loses access. */
+  fun endTeamOffer(calendar: String) = command("end_team_offer") { put("calendar", calendar) }
+
+  /** Gives up access to somebody else's calendar. */
+  fun leaveCalendar(calendar: String) = command("leave_calendar") { put("calendar", calendar) }
 
   /** The user's own reminders of an entry (on a team calendar: account data, not the shared entry). */
   fun setEntryReminders(entry: EntryRef, reminders: List<ReminderDraft>) = command("set_entry_reminders") {

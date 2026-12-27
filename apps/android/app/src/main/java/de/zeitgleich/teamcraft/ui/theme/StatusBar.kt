@@ -3,6 +3,7 @@ package de.zeitgleich.teamcraft.ui.theme
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -14,6 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.findRootCoordinates
@@ -21,6 +23,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 
 /** How far (px) a bar may sit from the window's edge and still count as touching it. */
@@ -57,6 +60,23 @@ internal fun StatusBarIcons(isDarkTheme: Boolean, backdrop: StatusBarBackdrop) {
   SideEffect {
     val window = view.context.findActivity()?.window ?: return@SideEffect
     WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = isLightBackground
+  }
+}
+
+/**
+ * Readable status and navigation bar icons in a full-screen dialog: it has a window of its own,
+ * which doesn't take over the activity's. Follows the theme unless the dialog is always dark.
+ */
+@Composable
+fun DialogSystemBars(isDark: Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f) {
+  val view = LocalView.current
+  val maybeWindow = (view.parent as? DialogWindowProvider)?.window
+  SideEffect {
+    val window = maybeWindow ?: return@SideEffect
+    WindowCompat.getInsetsController(window, view).apply {
+      isAppearanceLightStatusBars = !isDark
+      isAppearanceLightNavigationBars = !isDark
+    }
   }
 }
 

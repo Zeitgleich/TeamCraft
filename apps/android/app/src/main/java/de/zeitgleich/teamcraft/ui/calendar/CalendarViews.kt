@@ -231,7 +231,7 @@ private fun EmptyHint(text: String) {
 fun OccurrenceRow(occurrence: Occurrence, calendars: Map<String, CalendarInfo>, defaultName: String, zone: ZoneId, actions: CalendarActions) {
   val color = colorOf(occurrenceColor(occurrence, calendars))
   val time = timeText(occurrence, zone)
-  val calendar = calendarName(calendars[occurrence.entry.calendarId], defaultName)
+  val calendar = calendarLabel(calendars[occurrence.entry.calendarId], defaultName)
   val marks = markTexts(occurrence)
   Row(
     Modifier

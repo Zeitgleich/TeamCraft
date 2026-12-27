@@ -64,6 +64,7 @@ import de.zeitgleich.teamcraft.ui.screens.field
 import de.zeitgleich.teamcraft.ui.screens.startingAt
 import de.zeitgleich.teamcraft.ui.screens.text
 import de.zeitgleich.teamcraft.ui.screens.utcOffsetMinutesAt
+import de.zeitgleich.teamcraft.ui.theme.DialogSystemBars
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.launch
 import uniffi.teamcraft_ffi.MeetingForm
@@ -197,14 +198,14 @@ fun CalendarEditorSheet(
         if (maybeFirst != null) focus[maybeFirst]?.requestFocus() else reminderFocusRequest++
         return@launch
       }
-      val isTeam = calendars.firstOrNull { it.id == calendarId }?.isShared == true
+      val hasOwnReminders = calendars.firstOrNull { it.id == calendarId }?.hasOwnReminders == true
       val initialReminders = maybeInitial?.reminders.orEmpty()
-      // On a team calendar the reminders are the user's own choice, not a change of the shared entry (§8).
-      val shared = if (isTeam && details != null) maybeDraft.copy(reminders = details.draft.reminders) else maybeDraft
+      // In a calendar others share the reminders are the user's own choice, not a change of the shared entry (§8).
+      val shared = if (hasOwnReminders && details != null) maybeDraft.copy(reminders = details.draft.reminders) else maybeDraft
       val draft = shared.copy(maybeMeeting = maybeMeetingId ?: details?.draft?.maybeMeeting)
       val entry = details?.entry?.takeIf { it.calendarId == calendarId } ?: EntryRef(calendarId, details?.entry?.eventId ?: UUID.randomUUID().toString())
       val isQueued = viewModel.calendarCommand(CalendarCommands.save(entry, if (isOccurrence) scopeName else CalendarCommands.SCOPE_SERIES, draft))
-      if (isQueued && isTeam && current.reminders != initialReminders) {
+      if (isQueued && hasOwnReminders && current.reminders != initialReminders) {
         viewModel.calendarCommand(CalendarCommands.setEntryReminders(entry, current.reminders))
       }
       isSaving = false
@@ -263,6 +264,7 @@ fun CalendarEditorSheet(
     onDismissRequest = close,
     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
   ) {
+    DialogSystemBars()
     BackHandler(onBack = close)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
       Scaffold(
@@ -310,7 +312,8 @@ fun CalendarEditorSheet(
             change = change,
             errors = shownErrors,
             focus = focus,
-            calendars = if (details == null) writable else writable.filter { it.id == form.calendarId }.ifEmpty { calendars.filter { it.id == form.calendarId } },
+            // A calendar somebody else shares takes no meetings: it is theirs to invite for (§5.4).
+            calendars = if (details == null) writable.filterNot { isMeeting && it.isSharedWithMe } else writable.filter { it.id == form.calendarId }.ifEmpty { calendars.filter { it.id == form.calendarId } },
             spaceNames = spaceNames,
             maybeSettings = settings,
             isMeeting = isMeeting,

@@ -415,4 +415,57 @@
     <item quantity="one">Remove reminders to keep at most %1$d.</item>
     <item quantity="other">Remove reminders to keep at most %1$d.</item>
   </plurals>
+  <!-- Sharing with people (docs/calendar.md §5.4) -->
+  <string name="calendar_list_shared">Shared with me</string>
+  <plurals name="calendar_shared_with">
+    <item quantity="one">Shared with 1 person</item>
+    <item quantity="other">Shared with %1$d people</item>
+  </plurals>
+  <string name="calendar_shared_with_team">Shared with everyone in the team</string>
+  <string name="calendar_people_open">Share…</string>
+  <string name="calendar_people_title">Share “%1$s”</string>
+  <string name="calendar_people_level">Permission</string>
+  <string name="calendar_people_level_of">Permission of %1$s</string>
+  <string name="calendar_people_level_read">All details</string>
+  <string name="calendar_people_level_edit">Edit</string>
+  <string name="calendar_people_share">Share</string>
+  <string name="calendar_people_hint">Everyone with access sees all entries, including past ones. Once shared, the calendar can\'t be used in other apps.</string>
+  <string name="calendar_people_team">Everyone in the team</string>
+  <string name="calendar_people_level_none">No access</string>
+  <string name="calendar_people_team_hint">Team members can add this calendar themselves. Guests can\'t.</string>
+  <string name="calendar_people_team_waiting">Not available yet. TeamCraft keeps trying.</string>
+  <plurals name="calendar_people_team_end_question">
+    <item quantity="one">1 person who added this calendar loses access.</item>
+    <item quantity="other">%1$d people who added this calendar lose access.</item>
+  </plurals>
+  <string name="calendar_people_team_end">Remove access</string>
+  <string name="calendar_people_through_team">Added through “Everyone in the team”</string>
+  <string name="calendar_people_access">People with access</string>
+  <string name="calendar_people_no_device">Gets access after the next sign-in.</string>
+  <string name="calendar_people_granting">Not shared yet. Open TeamCraft on one of your other devices.</string>
+  <string name="calendar_people_withdrawing">Access is removed once the server can be reached.</string>
+  <string name="calendar_people_sealing">Sharing existing entries…</string>
+  <string name="calendar_people_entries_wait">Some existing entries aren\'t shared yet. TeamCraft keeps trying.</string>
+  <string name="calendar_people_in_apps">This calendar is shared with other apps. Stop that first to share it with people.</string>
+  <string name="calendar_people_gone">This calendar no longer exists.</string>
+  <string name="calendar_connect_shared_with_people">Calendars that are or were shared with people can\'t be used in other apps.</string>
+  <string name="calendar_offers_title">Add shared calendar</string>
+  <string name="calendar_offers_hint">Calendars your colleagues share with everyone in the team.</string>
+  <string name="calendar_offers_failed">The calendars couldn\'t be loaded.</string>
+  <string name="calendar_offers_empty">No calendars to add.</string>
+  <string name="calendar_offers_more">Show more</string>
+  <string name="calendar_offers_add">Add</string>
+  <string name="calendar_offers_add_of">Add the calendar of %1$s</string>
+  <string name="calendar_offers_cancel_of">Cancel the request to %1$s</string>
+  <string name="calendar_offers_requested">Requested. Appears once the owner is online.</string>
+  <string name="calendar_offers_added">Added</string>
+  <string name="calendar_leave">Remove calendar</string>
+  <string name="calendar_leave_question">Remove this calendar?</string>
+  <string name="calendar_leave_consequences">You lose access until the owner shares it with you again.</string>
+  <string name="calendar_status_waiting_owner">Waiting for the owner\'s device to grant access</string>
+  <string name="calendar_status_waiting_own_device">Waiting for one of your other devices</string>
+  <string name="calendar_people_team_end_title">Stop sharing with everyone in the team?</string>
+  <string name="calendar_offers_open">Add shared calendar…</string>
+  <string name="calendar_leave_open">Remove calendar…</string>
+  <string name="calendar_sharing_running">In progress</string>
 </resources>

@@ -45,8 +45,8 @@ encrypted like your messages unless you make one readable for calendar apps. Des
 - Reminders come as notifications: **Join** and **Open chat** for meetings, **Snooze**, and
   **Complete** for tasks. Defaults for new events are in **Settings → Calendar**.
 - On a team calendar, reminders are your own: others keep theirs.
-- **Tell me about new and changed events** in a team calendar's menu notifies you when someone else
-  adds, changes or deletes an event there.
+- **Tell me about new and changed events** in the menu of a team or shared calendar notifies you
+  when someone else adds, changes or deletes an event there.
 
 ## Team and whole-team calendars
 
@@ -68,6 +68,22 @@ encrypted like your messages unless you make one readable for calendar apps. Des
 - A calendar someone keeps private doesn't show, so you may see fewer busy times than they have.
   When busy times are off in your organization, you only see their meetings. Guests can't open
   colleagues' calendars.
+
+## Share a personal calendar
+
+- **Share…** in the menu of your own calendar gives people in your organization access: **All
+  details** lets them see everything in it, past events included, **Edit** also lets them add and
+  change events. Guests can't get access.
+- **Everyone in the team** lets anybody add the calendar themselves. **No access** ends that, and
+  whoever added it this way loses it.
+- You can change the level or remove somebody at any time. Without a connection the access is
+  removed as soon as the server can be reached. What somebody has already read stays known to them.
+- Calendars others share with you are under **Shared with me**. **Add shared calendar** lists the
+  ones offered to everyone; one you ask for appears once a device of its owner is online. **Remove
+  calendar** gives your access up.
+- Your reminders in a calendar somebody shares with you are only yours.
+- A calendar that is or was shared with people stays end-to-end encrypted and can't be used in other
+  apps.
 
 ## Keep your busy times private
 

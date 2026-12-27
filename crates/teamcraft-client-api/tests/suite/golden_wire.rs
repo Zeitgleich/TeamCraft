@@ -26,6 +26,7 @@ use teamcraft_client_api::calendar::view::{
 use teamcraft_client_api::remote::{
   AppSnapshot, ChatAction, ChatAnswer, ChatPreviews, ChatQuery, MessageTail, NamedSearchResults,
 };
+use teamcraft_proto::ListCalendarOffersResponse;
 
 /// Set to rewrite the files that are out of date.
 const UPDATE: &str = "UPDATE_GOLDEN";
@@ -64,6 +65,7 @@ fn the_payloads_are_current() {
 #[test]
 fn the_calendar_payloads_are_current() {
   check_all("calendar", |name, path| match name {
+    "calendar_offers" => check::<ListCalendarOffersResponse>(path),
     "calendars" => check::<Vec<CalendarView>>(path),
     "change_notices" => check::<Vec<CalendarChangeNotice>>(path),
     "colleague_calendars" => check::<ColleagueCalendars>(path),

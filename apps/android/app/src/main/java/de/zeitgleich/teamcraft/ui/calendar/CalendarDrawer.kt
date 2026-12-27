@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -34,23 +35,29 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.CalendarCommands
 import de.zeitgleich.teamcraft.core.CalendarInfo
 import de.zeitgleich.teamcraft.core.CalendarSettings
+import de.zeitgleich.teamcraft.core.CalendarSharing
 import de.zeitgleich.teamcraft.core.ProtectionNotice
 import de.zeitgleich.teamcraft.core.isFreeBusyExcluded
 import de.zeitgleich.teamcraft.core.withFreeBusyExcluded
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.launch
+
+/** Wide enough for the checkbox alone: the row takes the touches. */
+private val CHECKBOX_SIZE = 24.dp
 
 /**
  * The calendar list (§10.1, a drawer on phones): personal calendars, then the team calendars per
@@ -75,6 +82,13 @@ fun CalendarDrawer(
   var userNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
   var maybeMyId by remember { mutableStateOf<String?>(null) }
   var maybeEncrypting by remember { mutableStateOf<CalendarInfo?>(null) }
+  // With people (§5.4): the calendar being shared, the one being given up, and the offered ones.
+  var maybeSharing by remember { mutableStateOf<CalendarInfo?>(null) }
+  var maybeLeaving by remember { mutableStateOf<String?>(null) }
+  var isAddingShared by remember { mutableStateOf(false) }
+  // Sharing is among the team: guests neither share nor add offered calendars.
+  var isGuest by remember { mutableStateOf(true) }
+  LaunchedEffect(Unit) { viewModel.readChat { snapshot() }?.let { isGuest = it.me.isGuest } }
   LaunchedEffect(calendars) {
     if (calendars.any { it.maybeProtectionNotice?.maybeChangedBy != null }) {
       viewModel.readChat { snapshot() }?.let { snapshot ->
@@ -98,7 +112,7 @@ fun CalendarDrawer(
       scope.launch { viewModel.calendarCommand(CalendarCommands.setSettings(settings.withFreeBusyExcluded(calendar.id, isOn))) }
     }
   }
-  val rowActions = RowActions(onNotify = notify, onKeepPrivate = keepPrivate, onConnect = { maybeConnecting = it.id }, onEncrypt = { maybeEncrypting = it }, maybeMyId = maybeMyId)
+  val rowActions = RowActions(onNotify = notify, onKeepPrivate = keepPrivate, onConnect = { maybeConnecting = it.id }, onEncrypt = { maybeEncrypting = it }, maybeOnShare = if (isGuest) null else { calendar -> maybeSharing = calendar }, onLeave = { maybeLeaving = it.id }, maybeMyId = maybeMyId)
   ModalDrawerSheet {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = Spacing.l)) {
       Text(
@@ -107,12 +121,25 @@ fun CalendarDrawer(
         modifier = Modifier.padding(horizontal = Spacing.xl, vertical = Spacing.s).semantics { heading() },
       )
       val shown = calendars.filterNot { it.isArchived }
-      val personal = shown.filter { !it.isShared }
+      val personal = shown.filter { !it.isShared && !it.isSharedWithMe }
+      val sharedWithMe = shown.filter { it.isSharedWithMe }
       val wholeTeam = shown.filter { it.isWorkspace }
       val team = shown.filter { it.isTeam }
       GroupTitle(stringResource(R.string.calendar_list_personal))
       personal.forEach { calendar ->
         CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, actions = rowActions, userNames = userNames)
+      }
+      if (sharedWithMe.isNotEmpty() || !isGuest) {
+        HorizontalDivider(Modifier.padding(vertical = Spacing.s))
+        GroupTitle(stringResource(R.string.calendar_list_shared))
+        sharedWithMe.forEach { calendar ->
+          CalendarRow(calendar, calendarName(calendar, defaultName), maybeSettings, change, onColor = { maybeColoring = it }, onConfirm = { maybeConfirming = it }, actions = rowActions, userNames = userNames)
+        }
+        if (!isGuest) {
+          TextButton(onClick = { isAddingShared = true }, modifier = Modifier.padding(horizontal = Spacing.l)) {
+            Text(stringResource(R.string.calendar_offers_open))
+          }
+        }
       }
       // Whole-team calendars (§4.2a) above the spaces.
       if (wholeTeam.isNotEmpty()) {
@@ -157,6 +184,11 @@ fun CalendarDrawer(
   }
   maybeConnecting?.let { calendarId ->
     CalendarConnectDialog(viewModel, maybeCalendarId = calendarId.ifEmpty { null }, defaultName = defaultName, spaceNames = spaceNames) { maybeConnecting = null }
+  }
+  maybeSharing?.let { calendar -> CalendarShareDialog(viewModel, calendar, defaultName) { maybeSharing = null } }
+  maybeLeaving?.let { calendarId -> LeaveCalendarDialog(viewModel, calendarId) { maybeLeaving = null } }
+  if (isAddingShared) {
+    CalendarOffersDialog(viewModel, added = calendars.map { it.id }.toSet()) { isAddingShared = false }
   }
   maybeEncrypting?.let { calendar ->
     AlertDialog(
@@ -211,17 +243,35 @@ private fun CalendarRow(
 ) {
   val isShown = !calendar.isHidden
   val colorLabel = stringResource(R.string.calendar_color_change, name)
-  Row(
-    Modifier
-      .fillMaxWidth()
-      .toggleable(value = isShown, enabled = maybeSettings != null, role = Role.Checkbox) { change(calendar, !it, maybeSettings?.colorOf(calendar.id)) }
-      .padding(start = Spacing.l, end = Spacing.l, top = Spacing.xs, bottom = Spacing.xs),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(Spacing.s),
-  ) {
-    Checkbox(checked = isShown, onCheckedChange = null)
-    Column(Modifier.weight(1f)) {
-      Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+  Column(Modifier.fillMaxWidth().padding(bottom = Spacing.s)) {
+    Row(
+      Modifier
+        .fillMaxWidth()
+        .toggleable(value = isShown, enabled = maybeSettings != null, role = Role.Checkbox) { change(calendar, !it, maybeSettings?.colorOf(calendar.id)) }
+        .padding(start = Spacing.l, end = Spacing.l, top = Spacing.xs, bottom = Spacing.xs),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(Spacing.s),
+    ) {
+      Checkbox(checked = isShown, onCheckedChange = null, modifier = Modifier.size(CHECKBOX_SIZE))
+      Column(Modifier.weight(1f)) {
+        Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val maybeSharedText = calendar.maybeOwnerName?.takeIf { it != name } ?: calendar.maybeOwnSharing?.let { sharedText(it) }
+        maybeSharedText?.let { shared ->
+          Text(shared, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+      }
+      ProtectionBadge(calendar.protection)
+      Box(
+        Modifier
+          .size(40.dp)
+          .clip(CircleShape)
+          .clickable(role = Role.Button) { onColor(calendar) }
+          .semantics { contentDescription = colorLabel },
+        contentAlignment = Alignment.Center,
+      ) { ColorDot(calendar.maybeColor, size = 18.dp) }
+    }
+    // What belongs to the calendar starts below its name.
+    Column(Modifier.fillMaxWidth().padding(start = Spacing.l + CHECKBOX_SIZE + Spacing.s, end = Spacing.l)) {
       statusText(calendar)?.let { status ->
         Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
@@ -231,49 +281,54 @@ private fun CalendarRow(
       // Only a device restored from a backup alone asks, once (§5.1, case 4).
       if (calendar.protection == CalendarInfo.PROTECTION_UNCONFIRMED) {
         Text(stringResource(R.string.calendar_readable_restored), style = MaterialTheme.typography.bodySmall)
-        TextButton(onClick = { onConfirm(calendar) }) { Text(stringResource(R.string.calendar_readable_review)) }
+        RowAction(stringResource(R.string.calendar_readable_review)) { onConfirm(calendar) }
       }
-      // "Tell me about new and changed events" (§8): shared calendars only, off by default.
-      if (calendar.isShared && maybeSettings != null) {
+      // "Tell me about new and changed events" (§8): calendars others write to only, off by default.
+      if (calendar.hasOthers && maybeSettings != null) {
         val isOn = maybeSettings.notifiesChanges(calendar.id)
         Row(
           Modifier.toggleable(value = isOn, role = Role.Switch) { actions.onNotify(calendar, it) }.padding(vertical = Spacing.xs),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(Spacing.s),
         ) {
-          Text(stringResource(R.string.calendar_list_notify_changes), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, fill = false))
+          Text(stringResource(R.string.calendar_list_notify_changes), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
           Switch(checked = isOn, onCheckedChange = null, modifier = Modifier.scale(0.8f))
         }
       }
-      // "Keep private" (§6.3): colleagues don't see busy times from this calendar.
-      if (maybeSettings != null) {
+      // "Keep private" (§6.3): colleagues don't see busy times from this calendar. Somebody else's
+      // stays out of the user's busy times and apps anyway.
+      if (maybeSettings != null && !calendar.isSharedWithMe) {
         val isPrivate = maybeSettings.isFreeBusyExcluded(calendar.id)
         Row(
           Modifier.toggleable(value = isPrivate, role = Role.Switch) { actions.onKeepPrivate(calendar, it) }.padding(vertical = Spacing.xs),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(Spacing.s),
         ) {
-          Text(stringResource(R.string.calendar_keep_private), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f, fill = false))
+          Text(stringResource(R.string.calendar_keep_private), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
           Switch(checked = isPrivate, onCheckedChange = null, modifier = Modifier.scale(0.8f))
         }
       }
-      TextButton(onClick = { actions.onConnect(calendar) }) { Text(stringResource(R.string.calendar_use_in_app)) }
+      if (calendar.canManage && !calendar.isShared) {
+        actions.maybeOnShare?.let { onShare -> RowAction(stringResource(R.string.calendar_people_open)) { onShare(calendar) } }
+      }
+      if (calendar.isSharedWithMe) {
+        RowAction(stringResource(R.string.calendar_leave_open)) { actions.onLeave(calendar) }
+      } else {
+        RowAction(stringResource(R.string.calendar_use_in_app)) { actions.onConnect(calendar) }
+      }
       // Who made a team calendar readable may encrypt it again, besides its managers (§7.2).
       val isSwitcher = calendar.maybeProtectionNotice?.let { it.isReadable && it.maybeChangedBy != null && it.maybeChangedBy == actions.maybeMyId } == true
       if (calendar.protection != CalendarInfo.PROTECTION_ENCRYPTED && (calendar.canManage || isSwitcher)) {
-        TextButton(onClick = { actions.onEncrypt(calendar) }) { Text(stringResource(R.string.calendar_encrypt_again)) }
+        RowAction(stringResource(R.string.calendar_encrypt_again)) { actions.onEncrypt(calendar) }
       }
     }
-    ProtectionBadge(calendar.protection)
-    Box(
-      Modifier
-        .size(40.dp)
-        .clip(CircleShape)
-        .clickable(role = Role.Button) { onColor(calendar) }
-        .semantics { contentDescription = colorLabel },
-      contentAlignment = Alignment.Center,
-    ) { ColorDot(calendar.maybeColor, size = 18.dp) }
   }
+}
+
+/** An action below a calendar's name, in line with it. */
+@Composable
+private fun RowAction(text: String, onClick: () -> Unit) {
+  TextButton(onClick = onClick, contentPadding = PaddingValues(vertical = Spacing.s)) { Text(text) }
 }
 
 /** What a calendar's row can change besides showing it: its notices, privacy, and calendar apps. */
@@ -282,6 +337,9 @@ private class RowActions(
   val onKeepPrivate: (CalendarInfo, Boolean) -> Unit,
   val onConnect: (CalendarInfo) -> Unit,
   val onEncrypt: (CalendarInfo) -> Unit,
+  /** `null` for guests, who can't share theirs. */
+  val maybeOnShare: ((CalendarInfo) -> Unit)?,
+  val onLeave: (CalendarInfo) -> Unit,
   val maybeMyId: String?,
 )
 
@@ -314,12 +372,26 @@ private fun noticeText(notice: ProtectionNotice, userNames: Map<String, String>)
   return "$text · $whenText"
 }
 
+/** With whom the user shares their calendar; `null` once nobody has access any more. */
+@Composable
+private fun sharedText(sharing: CalendarSharing): String? = when {
+  sharing.maybeTeam != null -> stringResource(R.string.calendar_shared_with_team)
+  sharing.people.isEmpty() -> null
+  else -> pluralStringResource(R.plurals.calendar_shared_with, sharing.people.size, sharing.people.size)
+}
+
 /** Where a calendar's copy stands, in words; `null` when all is well. */
 @Composable
 private fun statusText(calendar: CalendarInfo): String? = when {
   calendar.failedWrites > 0 -> stringResource(R.string.calendar_status_failed_writes, calendar.failedWrites)
-  // A team calendar whose members group hasn't let this device in yet (§4.2).
-  calendar.isWaitingForAccess -> stringResource(R.string.calendar_status_waiting_for_access)
+  // The calendar's group hasn't let this device in yet (§4.2, §5.4).
+  calendar.isWaitingForAccess -> stringResource(
+    when {
+      calendar.isSharedWithMe -> R.string.calendar_status_waiting_owner
+      calendar.maybeOwnSharing != null -> R.string.calendar_status_waiting_own_device
+      else -> R.string.calendar_status_waiting_for_access
+    },
+  )
   calendar.sync == CalendarInfo.SYNC_FAILED -> stringResource(R.string.calendar_status_failed)
   calendar.pendingWrites > 0 -> stringResource(R.string.calendar_status_pending_writes, calendar.pendingWrites)
   calendar.sync == CalendarInfo.SYNC_STALE -> stringResource(R.string.calendar_status_updating)

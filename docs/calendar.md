@@ -478,7 +478,7 @@ of right and no new commit rule: everything above holds for them, too.
   calendar the owner offered to exactly these people. It can't offer a calendar, raise the level or let a
   guest in. It can hold a request, or the account data between the owner's devices, back.
 
-**In the app** (desktop and web; phones follow). "Share…" in the menu of an own calendar opens the
+**In the app** (desktop, web and Android; iOS follows). "Share…" in the menu of an own calendar opens the
 dialog: people of the team, "All details" or "Edit", below it "Everyone in the team" with the same levels or "No access", and who has
 access, marked if they came through the offer. It shows what the owner
 signed, with this device's open decisions over it:
@@ -500,6 +500,10 @@ Giving access and changing it need the server and fail in the dialog without it;
 is kept for later. Calendars of others are listed under "Shared with me" with the owner's name, stay out
 of the user's own busy times and apps, and are given up there. The + of that section opens what colleagues
 offer to everyone; a request shows as waiting and can be taken back.
+
+On the phones the dialog (`ui/calendar/CalendarShare.kt`) has "Add people" as a second page with the one people
+picker; the offers are `CalendarOffers.kt`. Both send their commands through `run_calendar_commands` of
+`teamcraft-ffi`, which waits for them and answers the first failure, so it shows at the row it was made in.
 
 **What the server learns** beyond §5.3: that the calendar is shared, with whom, at which level and since
 when, and which person's device wrote each object; for an offer to everyone in the team its level, since when, and

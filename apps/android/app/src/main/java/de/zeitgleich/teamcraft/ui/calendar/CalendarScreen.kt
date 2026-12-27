@@ -125,7 +125,7 @@ fun CalendarScreen(
   var conflicts by remember { mutableStateOf<List<ConflictNotice>>(emptyList()) }
   var spaceNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
   LaunchedEffect(mark) {
-    viewModel.readCalendar { calendars() }?.let { calendars = it }
+    viewModel.readCalendar { calendars() }?.let { read -> calendars = viewModel.withOwnerNames(read) }
     viewModel.readCalendar { settings() }?.let { settings = it }
     viewModel.readCalendar { conflicts() }?.let { conflicts = it }
   }

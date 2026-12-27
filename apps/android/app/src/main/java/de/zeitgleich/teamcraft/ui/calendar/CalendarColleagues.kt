@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.CalendarCommands
+import de.zeitgleich.teamcraft.core.CalendarInfo
 import de.zeitgleich.teamcraft.core.CalendarSettings
 import de.zeitgleich.teamcraft.core.ColleagueBlock
 import de.zeitgleich.teamcraft.core.ColleagueCalendar
@@ -87,6 +88,13 @@ fun rememberPeopleNames(viewModel: MainViewModel): Map<String, String> {
     viewModel.readChat { snapshot() }?.let { snapshot -> names = snapshot.users.associate { it.id to it.displayName } }
   }
   return names
+}
+
+/** [calendars] with the names of the people who share theirs with the user. */
+suspend fun MainViewModel.withOwnerNames(calendars: List<CalendarInfo>): List<CalendarInfo> {
+  if (calendars.none { it.isSharedWithMe }) return calendars
+  val names = readChat { snapshot() }?.users.orEmpty().associate { it.id to it.displayName }
+  return calendars.map { calendar -> calendar.copy(maybeOwnerName = calendar.maybeOwnerId?.let(names::get)) }
 }
 
 /** The quiet line above the views: looking up, busy times switched off on this server, or failed. */

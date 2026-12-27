@@ -306,6 +306,12 @@ fn EditorBody(
       .and_then(|id| ctx.calendar(id))
       .is_some_and(|calendar| matches!(calendar.scope, CalendarScope::Team { .. }))
   });
+  let has_own_reminders = Memo::new(move |_| {
+    chosen_calendar
+      .get()
+      .and_then(|id| ctx.calendar(id))
+      .is_some_and(|calendar| calendar.has_own_reminders())
+  });
   let is_task = move || get(|form| form.kind == EntryKindView::Task);
   let is_meeting = move || get(|form| form.is_meeting);
   // "Everyone in Space A" (docs/calendar.md §6.2): a new meeting in a team calendar starts with its
@@ -429,7 +435,7 @@ fn EditorBody(
       event_id: CalendarEventId::random(),
       maybe_recurrence_key: None,
     });
-    let team_reminders = is_team
+    let maybe_own_reminders = has_own_reminders
       .get_untracked()
       .then(|| converted_rows(&current.reminders, current.is_day_based()));
     let maybe_meeting = (is_new && current.is_meeting)
@@ -456,8 +462,8 @@ fn EditorBody(
                 draft: Box::new(draft),
               })
             });
-            // A team calendar's reminders are the user's own choice, not a change of the event.
-            if let Some(reminders) = team_reminders {
+            // In a calendar others share, the reminders are the user's own choice, not a change of the event.
+            if let Some(reminders) = maybe_own_reminders {
               state.write(|backend| {
                 backend.calendar_command(CalendarCommand::SetEntryReminders {
                   entry: saved_entry,
@@ -785,7 +791,7 @@ fn EditorBody(
             <span>{move || i18n.t("calendar-more-options")}</span>
           </button>
           <Show when=move || is_more_open.get() fallback=|| ()>
-            <MoreOptions form=form invitees=invitees is_team=is_team can_meet=can_meet errors=errors rules=rules is_encrypted=is_encrypted />
+            <MoreOptions form=form invitees=invitees has_own_reminders=has_own_reminders can_meet=can_meet errors=errors rules=rules is_encrypted=is_encrypted />
           </Show>
         </fieldset>
       </div>
@@ -1467,7 +1473,7 @@ fn DescriptionField(form: RwSignal<Option<EditorForm>>) -> impl IntoView {
 fn MoreOptions(
   form: RwSignal<Option<EditorForm>>,
   invitees: RwSignal<Vec<User>>,
-  is_team: Memo<bool>,
+  has_own_reminders: Memo<bool>,
   can_meet: Memo<bool>,
   errors: FormErrors,
   rules: Memo<ReminderRules>,
@@ -1546,7 +1552,7 @@ fn MoreOptions(
       </Show>
       <fieldset class="field">
         <legend>{move || i18n.t("calendar-reminders")}</legend>
-        {move || is_team.get().then(|| view! { <p class="muted-text small">{move || i18n.t("calendar-reminders-own")}</p> })}
+        {move || has_own_reminders.get().then(|| view! { <p class="muted-text small">{move || i18n.t("calendar-reminders-own")}</p> })}
         <ReminderRows
           rows=reminder_rows
           on_change=on_rows
