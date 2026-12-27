@@ -98,6 +98,10 @@ for the extension.
       uninstaller.
 - [ ] macOS: Finder > Open With > TeamCraft, and files dropped on the dock icon. TeamCraft is not the
       default app of anything.
+- [ ] Close the picker: a notice offers "Choose" and "Discard".
+- [ ] A file above the instance's upload limit: an error names it and the limit, before any upload.
+- [ ] Pick a conversation while offline and send: the message waits in the outbox.
+
 Files dragged out of a conversation (#208). In all of these the file arrives whole and under its name:
 
 - [ ] Linux on Wayland and on X11: drag a file card, a photo and the name of an audio file into the file
@@ -113,9 +117,9 @@ Files dragged out of a conversation (#208). In all of these the file arrives who
 - [ ] Sign out, or quit the app from the tray: `dragged-files` in the app's cache folder is gone. After a
       logout of the desktop it is gone at the next start.
 - [ ] Windows and macOS: the same drags into Explorer, Finder and a mail.
-- [ ] Close the picker: a notice offers "Choose" and "Discard".
-- [ ] A file above the instance's upload limit: an error names it and the limit, before any upload.
-- [ ] Pick a conversation while offline and send: the message waits in the outbox.
+- [ ] Windows and macOS: drag a file quickly and let go within the window's edge or right outside it, many
+      times: a release before the system's drag begins drops the file nowhere. Windows also with the
+      mouse buttons swapped (Settings > Mouse).
 
 ## Web (installed app, Chrome or Edge on Android, ChromeOS or Windows)
 
