@@ -1630,8 +1630,8 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     live.mark_thread_read(conversation, thread, latest);
   }
 
-  fn push_content_mode(&self) -> teamcraft_proto::PushContentMode {
-    self.chat.push_content_mode()
+  fn maybe_push_content_mode(&self) -> Option<teamcraft_proto::PushContentMode> {
+    self.chat.maybe_push_content_mode()
   }
 
   fn owner_roster(&self) -> Option<teamcraft_client_api::admin::OwnerRosterStatus> {

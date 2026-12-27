@@ -6,7 +6,7 @@
 //! or channel picture they showed, so a notification never fetches one. Without a cached copy the
 //! notification shows the tile the app draws instead (initials on the person's or space's colour),
 //! drawn here into a canvas. Pictures follow the names: only a notification that may name the
-//! sender gets one (`notifier::limited_to`, `call_alerts::may_name_names`).
+//! sender gets one ([`crate::limited_notification`]).
 
 use std::cell::RefCell;
 

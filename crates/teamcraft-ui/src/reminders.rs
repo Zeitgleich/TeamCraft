@@ -19,8 +19,7 @@ use std::time::Duration;
 use leptos::leptos_dom::helpers::{TimeoutHandle, set_timeout_with_handle};
 use leptos::prelude::*;
 use teamcraft_client_api::os_notify::{
-  NotificationAction, NotificationButton, NotificationSound, NotificationTag, OsNotification,
-  OsNotificationKind,
+  NotificationAction, NotificationButton, NotificationTag, OsNotificationKind,
 };
 use teamcraft_client_api::reminders::{
   LocalReminder, REMINDER_SNOOZE_MS, RemindedMessageStanding, Reminder, ReminderCommand, ReminderId,
@@ -29,12 +28,12 @@ use teamcraft_client_api::reminders::{
 use teamcraft_proto::PushContentMode;
 
 use crate::auth::tauri;
-use crate::call_alerts::may_name_names;
 use crate::clock::now_ms;
 use crate::components::app::{on_document, on_window};
 use crate::components::message_actions::excerpt;
 use crate::feedback::PendingAction;
 use crate::i18n::I18n;
+use crate::limited_notification::{LimitedNotification, Words};
 use crate::model::TimestampMs;
 use crate::os_alerts::is_window_in_front;
 use crate::settings::{load_json, load_string, remove, store_json};
@@ -397,42 +396,40 @@ pub fn conversation_label(i18n: I18n, subject: &ReminderSubject) -> Option<Strin
   }
 }
 
-/// What the workspace policy allows on a lock screen, like a message's notification
-/// (`notifier::limited_to`): the text only in full mode, the user's own words too, the conversation
-/// with names; otherwise only that a reminder is due.
-fn notification(i18n: I18n, reminder: &Reminder, mode: &PushContentMode) -> OsNotification {
-  let maybe_body = (*mode == PushContentMode::Full).then(|| {
+/// The conversation is a name; the text is content, the user's own words too.
+fn notification(i18n: I18n, reminder: &Reminder, mode: &PushContentMode) -> LimitedNotification {
+  let title = i18n.t("reminder-title");
+  LimitedNotification::new(
+    mode,
+    NotificationTag::reminder(reminder.id.as_str()),
+    OsNotificationKind::Reminder,
+    title.clone(),
+  )
+  .with_names(|| Words {
+    title: conversation_label(i18n, &reminder.subject).map_or(title, |conversation| {
+      i18n.t_with("reminder-title-in", &[("conversation", &conversation)])
+    }),
+    ..Words::default()
+  })
+  .with_text(|| {
     let text = excerpt(&subject_text(i18n, &reminder.subject));
-    match &reminder.subject {
+    Some(match &reminder.subject {
       ReminderSubject::Message(message) if !message.author_name.is_empty() => {
         format!("{}: {text}", message.author_name)
       },
       _ => text,
-    }
-  });
-  let title = match conversation_label(i18n, &reminder.subject).filter(|_| may_name_names(mode)) {
-    Some(conversation) => i18n.t_with("reminder-title-in", &[("conversation", &conversation)]),
-    None => i18n.t("reminder-title"),
-  };
-  OsNotification {
-    tag: NotificationTag::reminder(reminder.id.as_str()),
-    kind: OsNotificationKind::Reminder,
-    title,
-    maybe_body,
-    actions: vec![
-      NotificationButton {
-        action: NotificationAction::Snooze,
-        label: i18n.t("reminder-snooze"),
-      },
-      NotificationButton {
-        action: NotificationAction::Dismiss,
-        label: i18n.t("reminder-dismiss"),
-      },
-    ],
-    maybe_reply: None,
-    maybe_picture: None,
-    sound: NotificationSound::System,
-  }
+    })
+  })
+  .with_actions(vec![
+    NotificationButton {
+      action: NotificationAction::Snooze,
+      label: i18n.t("reminder-snooze"),
+    },
+    NotificationButton {
+      action: NotificationAction::Dismiss,
+      label: i18n.t("reminder-dismiss"),
+    },
+  ])
 }
 
 #[cfg(test)]
@@ -508,10 +505,10 @@ mod tests {
         (PushContentMode::Generic, &hidden, None, None),
         (unknown, &hidden, None, None),
       ] {
-        let of_message = notification(i18n, &message, &mode);
+        let of_message = notification(i18n, &message, &mode).worded().clone();
         assert_eq!(&of_message.title, title, "{mode:?}");
         assert_eq!(of_message.maybe_body.as_deref(), maybe_message, "{mode:?}");
-        let of_note = notification(i18n, &note, &mode);
+        let of_note = notification(i18n, &note, &mode).worded().clone();
         assert_eq!(of_note.title, hidden, "{mode:?}");
         assert_eq!(of_note.maybe_body.as_deref(), maybe_note, "{mode:?}");
       }

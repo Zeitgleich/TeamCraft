@@ -89,6 +89,7 @@ pub mod local_previews;
 pub use teamcraft_client_api::markdown;
 pub mod animated_images;
 pub mod guest_resume;
+pub mod limited_notification;
 pub mod media_cache;
 pub mod media_formats;
 pub mod media_layout;

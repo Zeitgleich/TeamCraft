@@ -24,6 +24,7 @@ use teamcraft_proto::GetMeResponse;
 
 use crate::clock::now_ms;
 use crate::feedback::{ActionFailure, FailureKind, NotificationFailure};
+use crate::limited_notification::{self, LimitedNotification};
 use crate::model::{ConversationId, TimestampMs};
 use crate::reactive::OwnerLiveness;
 
@@ -494,7 +495,7 @@ async fn server_call<T: for<'de> Deserialize<'de>>(
 /// Shows a system notification: through the desktop shell, or from the page (the service worker's
 /// registration where there is one, so buttons work and a click reaches the worker). A newer one with
 /// the same tag replaces it. Failures are logged, never shown.
-pub async fn show_notification(notification: &OsNotification) {
+pub async fn show_notification(notification: &LimitedNotification) {
   if let Err(failure) = try_show_notification(notification).await {
     tracing::debug!(detail = %failure.detail, "could not show a notification");
   }
@@ -502,14 +503,17 @@ pub async fn show_notification(notification: &OsNotification) {
 
 /// [`show_notification`] for a caller that tells the user what happened (the test notification in
 /// the settings): why it could not be shown. The system may still hide a shown one (focus modes).
-pub async fn try_show_notification(notification: &OsNotification) -> Result<(), ActionFailure> {
-  if !is_available() {
-    return show_page_notification(notification).await;
+pub async fn try_show_notification(notification: &LimitedNotification) -> Result<(), ActionFailure> {
+  if is_available() {
+    let args = serde_json::json!({ "notification": notification.worded() });
+    call::<()>("notify_user", &args)
+      .await
+      .map_err(|error| ActionFailure::from_wire(&error))?;
+  } else {
+    show_page_notification(notification.worded()).await?;
   }
-  let args = serde_json::json!({ "notification": notification });
-  call::<()>("notify_user", &args)
-    .await
-    .map_err(|error| ActionFailure::from_wire(&error))
+  limited_notification::note_shown(notification);
+  Ok(())
 }
 
 /// Whether the system lets the desktop app notify (#895); `None` in the browser, and where the
@@ -547,16 +551,39 @@ pub async fn withdraw_tags(tags: &[NotificationTag]) {
   if tags.is_empty() {
     return;
   }
-  let tags: Vec<String> = tags.iter().map(|tag| tag.as_str().to_owned()).collect();
+  limited_notification::note_withdrawn(tags);
+  let tags = raw_tags(tags);
   if is_available() {
-    let args = serde_json::json!({ "tags": tags });
-    if let Err(error) = call::<()>("withdraw_notifications", &args).await {
-      tracing::debug!(%error, "could not withdraw notifications");
+    withdraw_from_shell(&tags).await;
+    return;
+  }
+  close_page_notifications(&tags);
+  close_service_worker_notifications(|tag| tags.iter().any(|gone| gone == tag)).await;
+}
+
+/// Removes notifications that show more than the workspace policy allows now: these tags, and in a
+/// browser all that the service worker showed, whose wording this page doesn't know.
+pub(crate) async fn withdraw_stale(tags: &[NotificationTag]) {
+  let tags = raw_tags(tags);
+  if is_available() {
+    if !tags.is_empty() {
+      withdraw_from_shell(&tags).await;
     }
     return;
   }
   close_page_notifications(&tags);
-  close_service_worker_notifications(&tags).await;
+  close_service_worker_notifications(|_| true).await;
+}
+
+fn raw_tags(tags: &[NotificationTag]) -> Vec<String> {
+  tags.iter().map(|tag| tag.as_str().to_owned()).collect()
+}
+
+async fn withdraw_from_shell(tags: &[String]) {
+  let args = serde_json::json!({ "tags": tags });
+  if let Err(error) = call::<()>("withdraw_notifications", &args).await {
+    tracing::debug!(%error, "could not withdraw notifications");
+  }
 }
 
 /// How the ringtone of an incoming call plays.
@@ -1361,7 +1388,7 @@ fn close_page_notifications(tags: &[String]) {
 
 /// Push notifications the service worker showed while no page was open carry the conversation ID
 /// as their tag (`teamcraft_core::web_push`).
-async fn close_service_worker_notifications(tags: &[String]) {
+async fn close_service_worker_notifications(is_gone: impl Fn(&str) -> bool) {
   let Some(container) = crate::service_worker::container() else {
     return;
   };
@@ -1387,7 +1414,7 @@ async fn close_service_worker_notifications(tags: &[String]) {
     let tag = js_sys::Reflect::get(&notification, &"tag".into())
       .ok()
       .and_then(|value| value.as_string());
-    if tag.is_some_and(|tag| tags.contains(&tag)) {
+    if tag.is_some_and(|tag| is_gone(&tag)) {
       close_notification(&notification);
     }
   }

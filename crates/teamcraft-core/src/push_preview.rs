@@ -368,21 +368,17 @@ impl PushPreview {
   /// (the text would not have been shown anyway).
   #[must_use]
   pub fn limited_by(mut self, mode: &PushContentMode, gap: PreviewGap) -> Self {
-    match mode {
-      PushContentMode::Full => return self,
-      PushContentMode::Sender => {
-        self.content = PreviewContent::Unavailable;
-        self.maybe_picture = None;
-      },
-      PushContentMode::Generic | PushContentMode::Unknown(_) => {
-        self.content = PreviewContent::Unavailable;
-        self.maybe_picture = None;
-        self.maybe_conversation_name = None;
-        self.maybe_sender_name = None;
-        // Pictures follow the names.
-        self.maybe_sender_source_picture = None;
-        self.maybe_channel_image_version = None;
-      },
+    if mode.shows_text() {
+      return self;
+    }
+    self.content = PreviewContent::Unavailable;
+    self.maybe_picture = None;
+    if !mode.shows_names() {
+      self.maybe_conversation_name = None;
+      self.maybe_sender_name = None;
+      // Pictures follow the names.
+      self.maybe_sender_source_picture = None;
+      self.maybe_channel_image_version = None;
     }
     if is_message(&self.wake_up)
       && !matches!(

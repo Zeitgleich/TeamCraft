@@ -3988,15 +3988,8 @@ impl ChatBackend for RemoteChat {
     self.mirror.borrow().snapshot.security.maybe_owners.clone()
   }
 
-  fn push_content_mode(&self) -> teamcraft_proto::PushContentMode {
-    self
-      .mirror
-      .borrow()
-      .snapshot
-      .security
-      .maybe_push_content
-      .clone()
-      .unwrap_or(teamcraft_proto::PushContentMode::Generic)
+  fn maybe_push_content_mode(&self) -> Option<teamcraft_proto::PushContentMode> {
+    self.mirror.borrow().snapshot.security.maybe_push_content.clone()
   }
 
   fn accept_key_change(&self, user: UserId) {

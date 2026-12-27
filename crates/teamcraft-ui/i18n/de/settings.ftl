@@ -353,6 +353,7 @@ notify-thread-reply = { $name } hat in einem Thread geantwortet
 notify-mentioned-in-notes = { $name } hat dich in den Notizen erwähnt
 notify-mentioned-in-notes-unnamed = Du wurdest in den Notizen erwähnt
 notify-join-request = { $name } möchte { $channel } beitreten
+notify-join-request-unnamed = Ein Admin möchte einem privaten Kanal beitreten
 notify-join-request-body = Als Workspace-Admin. Zustimmen teilt nur, was ab jetzt geschrieben wird; um den bisherigen Verlauf zu teilen, stimme in der Aktivität zu.
 notify-reply-placeholder = Antworten…
 notify-action-send = Senden

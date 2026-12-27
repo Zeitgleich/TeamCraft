@@ -12,8 +12,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use teamcraft_proto::PushContentMode;
-
 use crate::calls::IncomingCall;
 use crate::model::{Conversation, ConversationId, TimestampMs, User, UserId};
 use crate::notifier::{CandidateKind, Decision, PolicyInput, SkipReason, decide};
@@ -177,12 +175,6 @@ fn as_message<'a>(input: &'a RingInput) -> PolicyInput<'a> {
     utc_offset_minutes: input.utc_offset_minutes,
     maybe_dnd_until: input.maybe_dnd_until,
   }
-}
-
-/// Whether the workspace policy lets a call or meeting notification name people and meetings on
-/// the lock screen: like a message's sender, never under the generic mode (or an unknown one).
-pub fn may_name_names(mode: &PushContentMode) -> bool {
-  matches!(mode, PushContentMode::Full | PushContentMode::Sender)
 }
 
 /// Whether a skip was do-not-disturb (the missed call is still listed in the call history).
@@ -393,14 +385,6 @@ mod tests {
       assert_eq!(decide_ring(&candidate, true), None);
       candidate.maybe_dnd_until = Some(NOW);
       assert!(decide_ring(&candidate, true).is_some());
-    }
-
-    #[test]
-    fn the_lock_screen_policy_decides_whether_names_show() {
-      assert!(may_name_names(&PushContentMode::Full));
-      assert!(may_name_names(&PushContentMode::Sender));
-      assert!(!may_name_names(&PushContentMode::Generic));
-      assert!(!may_name_names(&PushContentMode::Unknown("later".into())));
     }
 
     #[test]
