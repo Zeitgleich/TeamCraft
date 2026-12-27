@@ -109,6 +109,11 @@ second client in the same scenario is a `Peer`). The cost is a smaller ecosystem
 no auto-waiting, so `tests/suite/web.rs` has its own small `wait_for_*` helpers. Failing browser tests save a
 full-page screenshot to `target/e2e-artifacts/<test>.png`.
 
+The browser starts through `chrome.sh`, which keeps its stderr open and writes it to `stderr.log` in the
+test's browser profile (`teamcraft-e2e-chrome-…` in the temp directory, left there when a test fails).
+chromiumoxide closes its end of that pipe once it knows the DevTools address, and Chrome 159's H.264
+encoder kills the tab when it can't write a warning there, at the start of every call.
+
 ### The web client build
 
 `tests/e2e/web/build.sh` builds `crates/teamcraft-ui` with `trunk build --release` in a container
