@@ -106,3 +106,7 @@ teamcraft-core = { path = "../teamcraft-core", default-features = false, feature
 # which the desktop webview decodes the shell's call video (shell_video). `message-sounds`: the
 # synthesized sounds for new messages, which the page plays in a browser (message_sounds.rs).
 teamcraft-media = { path = "../teamcraft-media", default-features = false, features = ["call-auth", "web-api", "message-sounds"] }
+
+[dev-dependencies]
+# The fake server behind the tests of the admin console's live backend.
+teamcraft-core = { path = "../teamcraft-core", default-features = false, features = ["test-support"] }
