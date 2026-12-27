@@ -276,6 +276,8 @@ impl FakeServer {
     );
   }
 
+  /// Grants a user the server-side admin permissions (adding people to channels they're not in,
+  /// posting admin proposals).
   pub fn set_admin(&self, user: UserId) {
     self.lock().admins.insert(user);
   }

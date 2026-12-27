@@ -12,8 +12,6 @@ use super::{FakeServer, FakeServerApi, PAGE_SIZE, State};
 use crate::api::ApiError;
 
 impl FakeServer {
-  /// Grants a user the server-side admin permissions (adding people to channels they're not in,
-  /// posting admin proposals).
   /// Adds a call to the history that `list_call_history` serves to everybody (newest added first).
   pub fn add_call_history(&self, entry: teamcraft_proto::CallHistoryEntry) {
     let mut state = self.lock();
