@@ -428,10 +428,19 @@ impl AccountData {
     merge_map(&mut self.draft_files, &other.draft_files);
     merge_map(&mut self.saved_searches, &other.saved_searches);
     merge_map(&mut self.marked_unread, &other.marked_unread);
-    merge_map(&mut self.pins, &other.pins);
     for (user, theirs) in &other.retired_keys {
       for key in theirs {
         self.note_retired_key(user, key.clone());
+      }
+    }
+    // After the retired keys of both sides are known: they decide first.
+    for (user, theirs) in &other.pins {
+      if self
+        .pins
+        .get(user)
+        .is_none_or(|ours| self.is_pin_ahead(user, theirs, ours))
+      {
+        self.pins.insert(user.clone(), theirs.clone());
       }
     }
     merge_map(&mut self.backgrounds, &other.backgrounds);
@@ -845,23 +854,48 @@ impl AccountData {
       .and_then(|entry| <[u8; 32]>::try_from(entry.value.public_key.as_slice()).ok())
   }
 
-  /// Records a pin; returns whether it changed anything.
+  /// Records a pin; returns whether it changed anything. It is stamped later than the pin it replaces
+  /// even where this device's clock is behind the one that set that.
   pub fn pin(&mut self, user: UserId, public_key: [u8; 32], now_ms: i64) -> bool {
     if self.pinned_key(user) == Some(public_key) {
       return false;
     }
+    let key = user.to_string();
+    let updated_at_ms = self.pins.get(&key).map_or(now_ms, |replaced| {
+      now_ms.max(replaced.updated_at_ms.saturating_add(1))
+    });
     self.pins.insert(
-      user.to_string(),
+      key,
       Stamped {
         value: PinnedKey {
           user_id: user,
           public_key: Base64Bytes::new(public_key.to_vec()),
         },
-        updated_at_ms: now_ms,
+        updated_at_ms,
         is_removed: false,
       },
     );
     true
+  }
+
+  /// Whether `theirs` is the pin of `user` to keep, not `ours`. A key somebody decided to replace
+  /// (retired) never wins against one nobody did, whatever the devices' clocks say (e2ee.md §6.4);
+  /// otherwise the later pin wins, and on a tie a fixed one, so every device keeps the same.
+  fn is_pin_ahead(&self, user: &str, theirs: &Stamped<PinnedKey>, ours: &Stamped<PinnedKey>) -> bool {
+    let is_retired = |pin: &Stamped<PinnedKey>| {
+      self
+        .retired_keys
+        .get(user)
+        .is_some_and(|keys| keys.contains(&pin.value.public_key))
+    };
+    let rank = |pin: &Stamped<PinnedKey>| (!is_retired(pin), pin.updated_at_ms, pin.is_removed);
+    rank(theirs)
+      .cmp(&rank(ours))
+      .then_with(|| {
+        let (theirs, ours) = (&theirs.value.public_key, &ours.value.public_key);
+        theirs.as_slice().cmp(ours.as_slice())
+      })
+      .is_gt()
   }
 
   /// The keys of `user` that were replaced by a newer one.
@@ -1603,6 +1637,106 @@ mod tests {
     phone.merge(&laptop, 0);
     assert_eq!(phone, laptop);
     assert_eq!(phone.retired_keys_of(user), vec![[1; 32], [2; 32]]);
+  }
+
+  mod pins {
+    use super::*;
+
+    const HOUR_MS: i64 = 3_600_000;
+
+    /// The phone replaced the key by a clock an hour behind the laptop's, which pinned the old one.
+    #[test]
+    fn a_retired_key_never_wins_against_one_that_is_not() {
+      let mut laptop = AccountData::default();
+      laptop.pin(user(), [1; 32], HOUR_MS);
+      let mut phone = AccountData::default();
+      phone.pin(user(), [2; 32], 0);
+      phone.retire_key(user(), [1; 32]);
+      assert_eq!(merged_both_ways(&phone, &laptop), Some([2; 32]));
+    }
+
+    /// The phone saw the laptop's pin and replaced it: retired or not, its word is the later one.
+    #[test]
+    fn a_decision_is_later_than_the_pin_it_replaces() {
+      let mut laptop = AccountData::default();
+      laptop.pin(user(), [1; 32], HOUR_MS);
+      let mut phone = laptop.clone();
+      assert!(phone.pin(user(), [2; 32], 0));
+      assert_eq!(merged_both_ways(&phone, &laptop), Some([2; 32]));
+    }
+
+    /// Back to a key the user had left: both are retired then, and the last decision counts.
+    #[test]
+    fn a_key_the_user_went_back_to_counts() {
+      let mut laptop = AccountData::default();
+      laptop.pin(user(), [1; 32], HOUR_MS);
+      laptop.pin(user(), [2; 32], HOUR_MS);
+      laptop.retire_key(user(), [1; 32]);
+      let mut phone = laptop.clone();
+      phone.pin(user(), [1; 32], 0);
+      phone.retire_key(user(), [2; 32]);
+      assert_eq!(merged_both_ways(&phone, &laptop), Some([1; 32]));
+    }
+
+    #[test]
+    fn devices_that_pinned_at_the_same_time_agree() {
+      let mut phone = AccountData::default();
+      phone.pin(user(), [1; 32], 5);
+      let mut laptop = AccountData::default();
+      laptop.pin(user(), [2; 32], 5);
+      assert_eq!(merged_both_ways(&phone, &laptop), Some([2; 32]));
+    }
+
+    /// Three devices share one copy, in every order: all end with the same data, and with the key the
+    /// user decided for.
+    #[test]
+    fn devices_agree_whatever_the_order_they_sync_in() {
+      let mut laptop = AccountData::default();
+      laptop.pin(user(), [1; 32], 2 * HOUR_MS);
+      let mut tablet = AccountData::default();
+      tablet.pin(user(), [1; 32], HOUR_MS);
+      let mut phone = tablet.clone();
+      phone.pin(user(), [2; 32], 0);
+      phone.retire_key(user(), [1; 32]);
+      let devices = [laptop, tablet, phone];
+      for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let mut on_devices = devices.clone();
+        let mut shared = AccountData::default();
+        for index in order.into_iter().chain(order) {
+          on_devices[index].merge(&shared, 0);
+          shared = on_devices[index].clone();
+        }
+        assert_eq!(shared.pinned_key(user()), Some([2; 32]), "{order:?}");
+        assert!(on_devices.iter().all(|device| *device == shared), "{order:?}");
+      }
+    }
+
+    /// An older app writes no retired keys and restores the pin it holds by its later stamp.
+    #[test]
+    fn an_older_apps_data_brings_no_retired_key_back() {
+      let mut phone = AccountData::default();
+      phone.pin(user(), [2; 32], 0);
+      phone.retire_key(user(), [1; 32]);
+      let mut older = AccountData::default();
+      older.pin(user(), [1; 32], HOUR_MS);
+      let mut written = serde_json::to_value(&older).unwrap();
+      written.as_object_mut().unwrap().remove("retired_keys");
+      let older: AccountData = serde_json::from_value(written).unwrap();
+      assert_eq!(merged_both_ways(&phone, &older), Some([2; 32]));
+    }
+
+    /// What both devices keep, whoever hears of the other first.
+    fn merged_both_ways(phone: &AccountData, laptop: &AccountData) -> Option<[u8; 32]> {
+      let (mut on_phone, mut on_laptop) = (phone.clone(), laptop.clone());
+      on_phone.merge(laptop, 0);
+      on_laptop.merge(phone, 0);
+      assert_eq!(on_phone, on_laptop);
+      on_phone.pinned_key(user())
+    }
+
+    fn user() -> UserId {
+      UserId::from_snowflake(Snowflake::new(9).unwrap())
+    }
   }
 
   #[test]
