@@ -1348,10 +1348,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     records::save_sync_state(&self.store, &self.sync)
   }
 
-  /// Fetches and pins the identity keys of `users` that aren't pinned yet; records changed keys
-  /// without trusting them. Returns the directory of pinned keys.
+  /// Fetches and pins the identity keys of `users` that aren't pinned yet. Returns the directory of
+  /// pinned keys. Asked for every message and call, so it asks the server about nobody it knows,
+  /// except for an attestation that is due; a changed key is noticed with the person's device list
+  /// ([`Self::fetch_device_lists`]).
   async fn pin_identities(
-    &self,
+    &mut self,
     users: impl IntoIterator<Item = UserId>,
   ) -> Result<PinnedDirectory, CoreError> {
     let users: Vec<UserId> = users.into_iter().collect();
@@ -1402,7 +1404,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       }
       if pinned
         .get(&user)
-        .is_some_and(|identity| identity.maybe_changed_to.is_none() && !is_recheck_due(identity))
+        .is_some_and(|identity| !is_recheck_due(identity))
       {
         continue;
       }
@@ -1410,8 +1412,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       let Some(response) = self.api.identity_key(user).await? else {
         continue;
       };
-      let public_key = <[u8; 32]>::try_from(response.public_key.as_slice())
-        .map_err(|_| CoreError::Corrupt(format!("identity key of {user} has the wrong size")))?;
+      let public_key = account::identity_key_of(user, response.public_key.as_slice())?;
       let maybe_token = response.maybe_attestation.as_deref();
       let entry = match pinned.get(&user) {
         None => {
@@ -1433,12 +1434,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           }
         },
         Some(existing) if existing.public_key == public_key => {
-          let is_due = is_recheck_due(existing);
           let mut entry = PinnedIdentity {
             maybe_changed_to: None,
             ..existing.clone()
           };
-          if is_due && let Some(check) = maybe_check.as_mut() {
+          if let Some(check) = maybe_check.as_mut() {
             // Kept whatever the answer, also where attestation is required: a key pinned before
             // never locks anybody out (e2ee.md §3.1).
             entry.is_attested =
@@ -1448,11 +1448,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           entry
         },
         Some(existing) => {
-          tracing::warn!(user_id = %user, "identity key changed on the server; keeping the pinned key");
-          PinnedIdentity {
-            maybe_changed_to: Some(public_key),
+          let checked = PinnedIdentity {
+            maybe_attestation_checked_at_ms: Some(now_ms),
             ..existing.clone()
-          }
+          };
+          records::pin_identity(&self.store, user, &checked)?;
+          Box::pin(self.note_published_key(user, &public_key)).await?;
+          records::pinned_identity(&self.store, user)?.unwrap_or(checked)
         },
       };
       if pinned.get(&user) != Some(&entry) {

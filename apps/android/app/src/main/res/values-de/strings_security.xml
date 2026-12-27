@@ -3,6 +3,7 @@
   <string name="secure_screen">Bildschirmfotos und Vorschauen von Chats und Anrufen verhindern</string>
   <string name="fingerprint_title">Dein Sicherheitscode</string>
   <string name="fingerprint_hint">Vergleiche ihn mit deinen Kontakten, um die Ende-zu-Ende-Verschlüsselung zu prüfen.</string>
+  <string name="error_not_the_shown_key">Der Sicherheitscode hat sich erneut geändert. Vergleiche den neuen.</string>
   <string name="key_changes_title">Geänderte Sicherheitscodes</string>
   <string name="key_changes_new">Neuer Code: %1$s</string>
   <string name="key_changes_accept">Verglichen, dem neuen Code vertrauen</string>

@@ -49,7 +49,7 @@ impl ServerApi for FakeServerApi {
   type Rendezvous = FakeRendezvous;
 
   async fn list_identity_resets(&self, after: u64) -> Result<ListIdentityResetsResponse, ApiError> {
-    self.with(|state, _| Ok(state.list_identity_resets(after)))
+    self.with(|state, _| state.list_identity_resets(after))
   }
 
   async fn start_identity_reset(

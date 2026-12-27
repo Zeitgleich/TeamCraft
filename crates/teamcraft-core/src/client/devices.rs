@@ -217,7 +217,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Stores the newest device lists of those of `users` whose identity key is in `directory`. A list
-  /// that doesn't verify is left out.
+  /// that doesn't verify is left out. The answers name the key the server shows for each person now,
+  /// so a changed one is noticed here ([`Self::note_published_key`]).
   pub(crate) async fn fetch_device_lists(
     &mut self,
     directory: &PinnedDirectory,
@@ -227,13 +228,30 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       let Some(identity) = directory.pinned_identity(convert::user(*user)) else {
         continue;
       };
-      if let Err(error) = self.fetch_device_list(*user, &identity).await {
+      if let Err(error) = self.refresh_device_list(*user, identity).await {
         if error.is_transient() {
           return Err(error);
         }
         tracing::warn!(user_id = %user, %error, "refused a device list");
       }
     }
+    Ok(())
+  }
+
+  async fn refresh_device_list(
+    &mut self,
+    user: UserId,
+    mut identity: IdentityPublicKey,
+  ) -> Result<(), CoreError> {
+    let enrollment = self.read_enrollment(user).await?;
+    if let Some(published) = &enrollment.maybe_identity_key
+      && let Some(vouched_for) = self
+        .note_published_key(user, published.public_key.as_slice())
+        .await?
+    {
+      identity = IdentityPublicKey::from_bytes(vouched_for);
+    }
+    self.take_device_list(user, &identity, enrollment.maybe_device_list)?;
     Ok(())
   }
 

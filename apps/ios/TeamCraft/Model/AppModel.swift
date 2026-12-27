@@ -10,6 +10,8 @@ import UserNotifications
 enum AppFailure: Error, Equatable {
   case network, signedOut, wrongPassphrase, recoveryKeyNotCurrent, storage, signInFailed, recoveryPending, orgRecoveryUnavailable, callMoveRefused, callDeviceLimit, callEncryptionPending, generic
   case tooLarge
+  /// The changed security code the user accepted is not the one the server shows by now.
+  case notTheShownKey
   /// A deletion refused because the conversation is under legal hold.
   case legalHold
   /// Setting up refused while, or after, an admin reset the encryption (docs/e2ee.md §6.7).
@@ -43,6 +45,7 @@ enum AppFailure: Error, Equatable {
     case .callEncryptionPending: self = .callEncryptionPending
     case .tooLarge: self = .tooLarge
     case .legalHold: self = .legalHold
+    case .notTheShownKey: self = .notTheShownKey
     case .encryptionResetRunning: self = .encryptionResetRunning
     case .encryptionResetSignIn: self = .encryptionResetSignIn
     case .linkCodeInvalid: self = .linkCodeInvalid
@@ -98,6 +101,7 @@ enum AppFailure: Error, Equatable {
     case .callEncryptionPending: return "call_encryption_pending"
     case .tooLarge: return "error_too_large"
     case .legalHold: return "error_legal_hold"
+    case .notTheShownKey: return "error_not_the_shown_key"
     case .encryptionResetRunning: return "error_reset_running"
     case .encryptionResetSignIn: return "error_reset_sign_in"
     case .lastChannelAdmin: return "error_last_channel_admin"
@@ -1947,6 +1951,15 @@ final class AppModel {
   func ownResetCode() async -> String? {
     guard let json = try? await core().snapshot() else { return nil }
     return Wire.decode(OwnRosterSnapshot.self, from: json)?.security?.resetCode
+  }
+
+  /// The people whose security code changed, until the user accepts the new one (Settings > Security).
+  func keyChanges() async -> [KeyChange] {
+    guard let json = try? await core().snapshot(),
+      let keys = Wire.decode(ContactKeysSnapshot.self, from: json),
+      let people = Wire.decode(PeopleSnapshot.self, from: json)
+    else { return [] }
+    return keys.changes(namedBy: people)
   }
 
   /// Display names by user ID, for reply quotes; former accounts too, deleted ones by the app's own

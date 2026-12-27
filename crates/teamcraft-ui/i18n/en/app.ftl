@@ -270,6 +270,7 @@ reminder-error-past = Pick a time in the future.
 reminder-error-far = Pick a time within the next year.
 reminder-error-many = You have 100 open reminders. Delete some first.
 reminder-error-message = The message isn't available on this device.
+error-not-the-shown-key = The security key changed again. Compare the new one.
 error-recovery-key-not-current = This recovery key doesn't match the account's current recovery kit. Try another device or your passphrase.
 error-org-recovery-code = The code doesn't match. Have it read out again. If it still doesn't match, deny the request.
 error-org-recovery-closed = This request is no longer open.

@@ -494,6 +494,7 @@ private struct SecuritySettingsPage: View {
   @Environment(AppModel.self) private var model
   @State private var backup: BackupSnapshot.KeyBackup?
   @State private var isAccountMismatched = false
+  @State private var keyChanges: [KeyChange] = []
 
   var body: some View {
     Form {
@@ -512,6 +513,7 @@ private struct SecuritySettingsPage: View {
       } footer: {
         Text("fingerprint_hint")
       }
+      KeyChangesSection(changes: $keyChanges)
       DeviceSecuritySection()
       CrashReportsSection()
     }
@@ -521,6 +523,7 @@ private struct SecuritySettingsPage: View {
       isAccountMismatched = await model.isOwnAccountMismatched()
       backup = await model.keyBackup()
     }
+    .task(id: model.changeCount) { keyChanges = await model.keyChanges() }
   }
 }
 
@@ -539,6 +542,48 @@ private struct AccountMismatchSection: View {
     } footer: {
       Text("account_mismatch_hint")
     }
+  }
+}
+
+/// People whose security code changed: their old key stays in use until the user compared the new code
+/// and accepts exactly that one (docs/e2ee.md §3).
+private struct KeyChangesSection: View {
+  @Binding var changes: [KeyChange]
+  @Environment(AppModel.self) private var model
+  @State private var isAccepting = false
+  @State private var maybeFailure: AppFailure?
+
+  var body: some View {
+    // A refusal stays readable when the change it was about is gone.
+    if !changes.isEmpty || maybeFailure != nil {
+      Section {
+        ForEach(changes) { change in
+          VStack(alignment: .leading, spacing: 8) {
+            Text(change.name).font(.app(.headline))
+            Text("key_changes_new \(change.fingerprint)")
+              .font(.system(.footnote, design: .monospaced))
+              .textSelection(.enabled)
+            Button("key_changes_accept") { Task { await accept(change) } }
+              .buttonStyle(.bordered)
+              .disabled(isAccepting)
+          }
+          .padding(.vertical, 4)
+        }
+        if let maybeFailure {
+          Text(maybeFailure.message).font(.app(.footnote)).foregroundStyle(Theme.danger)
+        }
+      } header: {
+        Text("key_changes_title")
+      }
+    }
+  }
+
+  private func accept(_ change: KeyChange) async {
+    isAccepting = true
+    maybeFailure = await model.performReporting(
+      .acceptKeyChange(userId: change.userId, fingerprint: change.fingerprint))
+    changes = await model.keyChanges()
+    isAccepting = false
   }
 }
 

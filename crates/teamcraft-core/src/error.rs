@@ -81,6 +81,10 @@ pub enum CoreError {
   /// those of other keys (an old or never saved kit; e2ee.md §6.5.5).
   #[error("this recovery key doesn't match the account's current recovery kit")]
   RecoveryKeyNotCurrent,
+  /// The changed identity key the user accepted isn't the one the server shows by now (e2ee.md §3):
+  /// they have to compare again.
+  #[error("the changed identity key of {0} isn't the one that was compared")]
+  NotTheShownKey(UserId),
   /// A reminder that can't be set like this (docs/reminders.md).
   #[cfg(feature = "ui")]
   #[error("the reminder can't be set: {}", .0.as_str())]
@@ -491,6 +495,7 @@ impl CoreError {
         | OrgRecoveryRefusal::SharesUnusable => FailureKind::Other,
       },
       Self::RecoveryKeyNotCurrent => FailureKind::RecoveryKeyNotCurrent,
+      Self::NotTheShownKey(_) => FailureKind::NotTheShownKey,
       Self::ReminderRefused(refusal) => FailureKind::Reminder(*refusal),
       Self::BugReport(error) => match error.blocker() {
         Some(blocker) => FailureKind::BugReport(blocker),

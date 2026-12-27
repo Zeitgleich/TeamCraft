@@ -17,6 +17,7 @@ pub(super) struct IdentityResets {
   revision: u64,
   resets: Vec<StoredReset>,
   is_next_finish_refused: bool,
+  is_next_list_cut: bool,
 }
 
 struct StoredReset {
@@ -35,6 +36,11 @@ impl FakeServer {
   /// The next `finish` answers 503: the admin's app was interrupted before the last step.
   pub fn refuse_next_reset_finish(&self) {
     self.lock().identity_resets.is_next_finish_refused = true;
+  }
+
+  /// The network fails under the next reading of the resets.
+  pub fn cut_next_reset_list(&self) {
+    self.lock().identity_resets.is_next_list_cut = true;
   }
 
   /// The hostile server lists a reset of its own making.
@@ -61,7 +67,10 @@ impl FakeServer {
 }
 
 impl State {
-  pub(super) fn list_identity_resets(&self, after: u64) -> ListIdentityResetsResponse {
+  pub(super) fn list_identity_resets(&mut self, after: u64) -> Result<ListIdentityResetsResponse, ApiError> {
+    if std::mem::take(&mut self.identity_resets.is_next_list_cut) {
+      return Err(ApiError::Network("fake server: reset list cut".into()));
+    }
     let mut resets: Vec<IdentityResetResponse> = self
       .identity_resets
       .resets
@@ -70,10 +79,10 @@ impl State {
       .filter(|reset| reset.revision > after)
       .collect();
     resets.sort_by_key(|reset| reset.revision);
-    ListIdentityResetsResponse {
+    Ok(ListIdentityResetsResponse {
       resets,
       maybe_next: None,
-    }
+    })
   }
 
   pub(super) fn start_identity_reset(

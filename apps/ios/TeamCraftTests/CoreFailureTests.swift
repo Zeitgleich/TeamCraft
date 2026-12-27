@@ -20,6 +20,12 @@ final class CoreFailureTests: XCTestCase {
     XCTAssertEqual(AppFailure(.backupTooNew).message, "error_backup_too_new")
     XCTAssertEqual(AppFailure(.backupDamaged).message, "error_backup_damaged")
   }
+
+  func testAChangedKeyThatIsNotTheShownOneIsSaidAsSuch() {
+    struct NotTheShownKey: Error {}
+    XCTAssertEqual(CoreFailure(NotTheShownKey()), .notTheShownKey)
+    XCTAssertEqual(AppFailure(.notTheShownKey).message, "error_not_the_shown_key")
+  }
 }
 
 final class DiagnosticsExportTests: XCTestCase {

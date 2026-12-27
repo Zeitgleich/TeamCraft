@@ -2354,6 +2354,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       is TeamCraftException.CallDeviceLimit -> R.string.error_call_device_limit
       is TeamCraftException.TooLarge -> R.string.error_too_large
       is TeamCraftException.LegalHold -> R.string.error_legal_hold
+      is TeamCraftException.NotTheShownKey -> R.string.error_not_the_shown_key
       is TeamCraftException.EncryptionResetRunning -> R.string.error_reset_running
       is TeamCraftException.EncryptionResetSignIn -> R.string.error_reset_sign_in
       is TeamCraftException.LinkCodeInvalid -> R.string.link_code_invalid

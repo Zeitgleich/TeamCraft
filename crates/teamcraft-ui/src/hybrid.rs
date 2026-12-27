@@ -3010,12 +3010,10 @@ impl<C: ChatBackend> SecurityBackend for Hybrid<C> {
     })
   }
 
-  fn acknowledge_key_change(&self, conversation: ConversationId) {
-    if let Some(change) = self.key_change(conversation) {
-      // A new key resets the verification: it was done for the old one.
-      store_string(&verified_key(change.user), "");
-      self.chat.accept_key_change(change.user);
-    }
+  fn acknowledge_key_change(&self, shown: &KeyChange) {
+    self
+      .chat
+      .accept_key_change(shown.user, shown.new_fingerprint.clone());
   }
 
   /// Empty while the core has not reported its keys (or there is no core).

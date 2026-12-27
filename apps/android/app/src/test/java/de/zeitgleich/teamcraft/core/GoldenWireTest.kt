@@ -233,7 +233,7 @@ class GoldenWireTest {
       "snooze_channel_inactivity" to ChatActions.snoozeChannelInactivity("7"),
       "extend_guest" to ChatActions.extendGuest("5", "2", TIME),
       "change_passphrase" to ChatActions.changePassphrase("correct horse battery staple"),
-      "accept_key_change" to ChatActions.acceptKeyChange("2"),
+      "accept_key_change" to ChatActions.acceptKeyChange("2", "01"),
     )
   }
 

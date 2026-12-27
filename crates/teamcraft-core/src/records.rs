@@ -724,6 +724,10 @@ pub fn pinned_identities(store: &impl LocalStore) -> Result<BTreeMap<UserId, Pin
   Ok(pinned)
 }
 
+pub fn pinned_identity(store: &impl LocalStore, user: UserId) -> Result<Option<PinnedIdentity>, CoreError> {
+  get_json(store, Table::PinnedIdentities, &user.to_string())
+}
+
 /// Writes this device's record of a pin, nothing else: what the user decides about a changed key goes
 /// through [`crate::Client::accept_identity_change`], or the next sync undoes it.
 pub fn pin_identity(store: &impl LocalStore, user: UserId, pinned: &PinnedIdentity) -> Result<(), CoreError> {

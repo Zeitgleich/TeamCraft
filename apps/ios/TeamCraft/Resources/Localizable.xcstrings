@@ -6585,6 +6585,22 @@
         }
       }
     },
+    "error_not_the_shown_key": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The security code changed again. Compare the new one."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Der Sicherheitscode hat sich erneut geändert. Vergleiche den neuen."
+          }
+        }
+      }
+    },
     "error_recovery_key_not_current": {
       "localizations": {
         "en": {
@@ -11989,6 +12005,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$lld von %2$lld Unterhaltungen"
+          }
+        }
+      }
+    },
+    "key_changes_accept": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I compared it, trust the new code"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verglichen, dem neuen Code vertrauen"
+          }
+        }
+      }
+    },
+    "key_changes_new %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New code: %@"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neuer Code: %@"
+          }
+        }
+      }
+    },
+    "key_changes_title": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changed security codes"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geänderte Sicherheitscodes"
           }
         }
       }

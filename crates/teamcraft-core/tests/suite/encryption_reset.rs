@@ -98,6 +98,63 @@ async fn a_reset_person_comes_back_everywhere_with_a_new_key() {
   }
 }
 
+/// A member's app may see the new key before it heard of the reset: it asks for the admins' word
+/// first, so the user is warned of nothing they would have to decide on.
+#[tokio::test]
+async fn a_key_the_admins_vouched_for_is_never_shown_as_a_change() {
+  let mut team = Team::new().await;
+  let dave_id = team.dave.client.user_id();
+  team.chats_with_dave().await;
+  team.owner.client.reset_encryption(dave_id).await.unwrap();
+  team.dave = Peer::enroll_with(team.dave.api.clone(), "Dave", no_stagger()).await;
+  settle(&mut [&mut team.owner, &mut team.bob, &mut team.dave]).await;
+  let code = team.code_of_dave();
+  team
+    .bob
+    .client
+    .confirm_encryption_reset(dave_id, &code)
+    .await
+    .unwrap();
+
+  // Carol's app has read nothing since before the reset.
+  let space = team.carol.space().await;
+  let channel = team
+    .carol
+    .client
+    .create_channel(space, "project-b")
+    .await
+    .unwrap();
+  team.carol.client.add_member(channel, dave_id).await.unwrap();
+
+  assert_eq!(team.carol.client.changed_identities().unwrap(), []);
+  let pinned = records::pinned_identities(&team.carol.store).unwrap()[&dave_id].public_key;
+  assert_eq!(pinned, team.dave.client.identity_public_key_bytes());
+}
+
+/// Until an admin compared the new key it is the user's decision (e2ee.md §6.7.2), and the admin's word
+/// ends the question.
+#[tokio::test]
+async fn the_admins_word_ends_a_change_the_user_was_told_of() {
+  let mut team = Team::new().await;
+  let dave_id = team.dave.client.user_id();
+  let chats = team.chats_with_dave().await;
+  team.reset_and_enroll_again().await;
+  let _ = team.carol.client.add_member(chats[1], dave_id).await;
+  let _ = team.carol.client.add_missing_devices(chats[1]).await;
+  assert_eq!(team.carol.client.changed_identities().unwrap(), [dave_id]);
+
+  let code = team.code_of_dave();
+  team
+    .bob
+    .client
+    .confirm_encryption_reset(dave_id, &code)
+    .await
+    .unwrap();
+  team.settle().await;
+
+  assert_eq!(team.carol.client.changed_identities().unwrap(), []);
+}
+
 /// The setup of a group DM stays open while somebody in it has no device yet, and adds whoever is
 /// missing with the whole history. Not somebody who was reset: a server could keep a setup open.
 #[tokio::test]

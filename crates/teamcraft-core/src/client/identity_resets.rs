@@ -151,6 +151,17 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
   }
 
+  /// Reads the resets now, as something hints at one this device hasn't heard of. `false` while they
+  /// can't be read, so nothing can be said about it yet.
+  pub(super) async fn has_read_resets_again(&mut self) -> Result<bool, CoreError> {
+    self.identity_resets.is_stale = true;
+    match Box::pin(self.sync_identity_resets()).await {
+      Ok(_) => Ok(!self.identity_resets.is_stale && !self.identity_resets.is_judgement_due),
+      Err(error) if error.is_transient() => Ok(false),
+      Err(error) => Err(error),
+    }
+  }
+
   async fn read_and_judge_resets(&mut self) -> Result<(), CoreError> {
     if self.identity_resets.is_stale {
       // Lowered before reading: an event from here on asks for another round.
@@ -310,9 +321,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if user == self.account.user_id {
       return Ok(is_vouched);
     }
-    let maybe_pinned = records::pinned_identities(&self.store)?
-      .remove(&user)
-      .map(|pinned| pinned.public_key);
+    let maybe_pinned = records::pinned_identity(&self.store, user)?.map(|pinned| pinned.public_key);
     let is_trusted = match maybe_pinned {
       // Pinned on first use like anybody's, when it is first needed.
       None => is_vouched,
@@ -751,8 +760,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let facts = self.verify_reset(&reset, &workspace).await?;
     // What the admins signed, or, once whoever started it is no admin any more, the key this device
     // trusted for the person all along.
-    let maybe_pinned = records::pinned_identities(&self.store)?
-      .remove(&user)
+    let maybe_pinned = records::pinned_identity(&self.store, user)?
       .map(|pinned| pinned.public_key)
       .filter(|pinned| *pinned != new_key);
     let old_key = facts
@@ -843,12 +851,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Takes an admin off the roster, signs the notice and has the server lock the person's devices
   /// out. What refuses the reset is checked first, so a refusal costs nobody their role.
   async fn start_encryption_reset(&mut self, user: UserId) -> Result<(IdentityResetId, [u8; 32]), CoreError> {
-    if self.api.identity_key(user).await?.is_none() {
-      return Err(IdentityResetRefusal::NothingToReset.into());
-    }
+    let published = self
+      .api
+      .identity_key(user)
+      .await?
+      .ok_or(IdentityResetRefusal::NothingToReset)?;
     self.pin_identities([user]).await?;
-    let pinned = records::pinned_identities(&self.store)?
-      .remove(&user)
+    self
+      .note_published_key(user, published.public_key.as_slice())
+      .await?;
+    let pinned = records::pinned_identity(&self.store, user)?
       .filter(|pinned| pinned.maybe_changed_to.is_none())
       .ok_or(IdentityResetRefusal::KeyNotTrusted)?;
     self.take_off_roster_for_reset(user).await?;

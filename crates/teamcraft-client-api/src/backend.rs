@@ -391,8 +391,9 @@ pub trait ChatBackend {
   fn security_keys(&self) -> crate::remote::SecuritySnapshot {
     crate::remote::SecuritySnapshot::default()
   }
-  /// Trusts the contact's new identity key after the user compared it.
-  fn accept_key_change(&self, _user: UserId) {}
+  /// Trusts the contact's new identity key after the user compared it: only the one with the
+  /// fingerprint they were shown.
+  fn accept_key_change(&self, _user: UserId, _shown_fingerprint: String) {}
   /// The user opened this conversation: a catch-up still running takes it next (issue #247). Only a
   /// hint; a conversation with nothing stored yet asks the core for no messages, so this is the
   /// only way the core learns it.
@@ -2090,7 +2091,8 @@ pub trait SecurityBackend {
   fn remove_my_device(&self, device: DeviceId);
   /// A changed identity key of someone in this conversation that the user has not acknowledged.
   fn key_change(&self, conversation: ConversationId) -> Option<crate::security::KeyChange>;
-  fn acknowledge_key_change(&self, conversation: ConversationId);
+  /// The user accepts the change as it was shown to them.
+  fn acknowledge_key_change(&self, shown: &crate::security::KeyChange);
   /// Fingerprint of the user's own identity key.
   fn my_identity_fingerprint(&self) -> String;
   /// Safety number and trust state of a contact.

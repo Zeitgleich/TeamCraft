@@ -452,6 +452,40 @@ struct BackupSnapshot: Decodable, Sendable {
   let security: Security?
 }
 
+/// The people whose identity key the server now shows differently, from the core's chat snapshot: the
+/// old key stays in use until the user compared the new one (docs/e2ee.md §3).
+struct ContactKeysSnapshot: Decodable, Sendable {
+  struct Security: Decodable, Sendable {
+    let contacts: [Contact]?
+  }
+
+  struct Contact: Decodable, Sendable {
+    let user: String
+    let maybeNewFingerprint: String?
+  }
+
+  let security: Security?
+
+  /// The changed keys with the names of `people`, in the core's order.
+  func changes(namedBy people: PeopleSnapshot) -> [KeyChange] {
+    let names = people.namesById
+    return (security?.contacts ?? []).compactMap { contact in
+      contact.maybeNewFingerprint.map {
+        KeyChange(userId: contact.user, name: names[contact.user] ?? "", fingerprint: $0)
+      }
+    }
+  }
+}
+
+/// One person's changed security code, as the settings show it.
+struct KeyChange: Equatable, Identifiable, Sendable {
+  let userId: String
+  let name: String
+  let fingerprint: String
+
+  var id: String { userId }
+}
+
 /// What the verified roster says about this user, from the core's chat snapshot (issue #1880).
 struct OwnRosterSnapshot: Decodable, Sendable {
   struct Security: Decodable, Sendable {

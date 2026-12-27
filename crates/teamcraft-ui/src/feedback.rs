@@ -171,6 +171,7 @@ pub fn failure_message_key(failure: &ActionFailure) -> &'static str {
     FailureKind::MustUpdate => "error-must-update",
     FailureKind::NotSetUp => "error-not-set-up",
     FailureKind::RecoveryKeyNotCurrent => "error-recovery-key-not-current",
+    FailureKind::NotTheShownKey => "error-not-the-shown-key",
     FailureKind::IdentityReset(failure) => match failure {
       IdentityResetFailure::NotAllowed => "error-reset-not-allowed",
       IdentityResetFailure::NothingToReset => "error-reset-nothing",
