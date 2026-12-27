@@ -50,7 +50,12 @@ use teamcraft_media::{
 use teamcraft_proto::{
   AudioCodec, CallPeerStanding, DeviceId, DirectMediaPolicy, MediaCapabilities, VideoCodec, VideoTrackKind,
 };
-use teamcraft_sfu::{auth::DevTokenVerifier, config::SfuConfig, metrics::SfuMetrics, server::Sfu};
+use teamcraft_sfu::{
+  auth::DevTokenVerifier,
+  config::SfuConfig,
+  metrics::SfuMetrics,
+  server::{Sfu, SfuControl},
+};
 use wtransport::Identity;
 
 const CALL_ID: u64 = 1270;
@@ -89,7 +94,6 @@ async fn run_sfu(dir: &std::path::Path, secs: u64) {
   let fallback_port = sfu.fallback_addr().unwrap().map_or(0, |addr| addr.port());
   let hash = hex(sfu.certificate_hash().as_ref());
   let control = sfu.control();
-  let metrics = SfuMetrics::new(control.quality()).unwrap();
   tokio::spawn(sfu.run());
   std::fs::write(dir.join("sfu.info"), format!("{port} {hash} {fallback_port}")).unwrap();
   let start = Instant::now();
@@ -97,16 +101,24 @@ async fn run_sfu(dir: &std::path::Path, secs: u64) {
   let extra_secs: u64 = std::env::var("MEASURE_SFU_EXTRA_SECS").map_or(30, |secs| secs.parse().unwrap());
   while start.elapsed() < Duration::from_secs(secs + extra_secs) {
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let text = metrics
-      .render(control.room_stats(), control.fallback_connections())
-      .unwrap();
-    let forwarded = text
-      .lines()
-      .find_map(|line| line.strip_prefix("teamcraft_sfu_forwarded_bytes_total "))
-      .unwrap_or("0");
+    let forwarded = forwarded_bytes(&control);
     writeln!(lines, "{} {forwarded}", start.elapsed().as_secs()).unwrap();
     std::fs::write(dir.join("sfu.bytes"), &lines).unwrap();
   }
+}
+
+/// The bytes the SFU forwarded so far, as its metrics tell.
+pub(crate) fn forwarded_bytes(control: &SfuControl) -> u64 {
+  let metrics = SfuMetrics::new(control.quality()).unwrap();
+  let text = metrics
+    .render(control.room_stats(), control.fallback_connections())
+    .unwrap();
+  text
+    .lines()
+    .find_map(|line| line.strip_prefix("teamcraft_sfu_forwarded_bytes_total "))
+    .expect("the metric is there from the start")
+    .parse()
+    .unwrap()
 }
 
 /// One client: the call's path, both round trips and the audio heard, once a second.

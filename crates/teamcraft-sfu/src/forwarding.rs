@@ -294,7 +294,8 @@ struct ParticipantRoute {
 struct VideoTrackRoute {
   track: VideoTrack,
   subscribers: BTreeMap<DeviceId, VideoSubscription>,
-  layers_needed: Vec<u8>,
+  /// The layers the publisher was told to send; `None` while it was told nothing and sends all.
+  maybe_layers_needed: Option<Vec<u8>>,
   /// How many of the published layers (the lowest ones) the publisher's uplink carries
   /// ([`Forwarder::set_uplink_layers`]); all of them until it says otherwise.
   uplink_layers: usize,
@@ -628,7 +629,7 @@ impl Forwarder {
       .map(|(&stream_id, route)| Effect::LayersNeeded {
         publisher: device_id,
         stream_id,
-        layers: route.layers_needed.clone(),
+        layers: route.maybe_layers_needed.clone().unwrap_or_default(),
       })
       .collect()
   }
@@ -819,7 +820,7 @@ impl Forwarder {
       uplink_layers: track.layers.len(),
       track: track.clone(),
       subscribers: BTreeMap::new(),
-      layers_needed: Vec::new(),
+      maybe_layers_needed: None,
       arrivals: [None; MAX_SIMULCAST_LAYERS as usize],
       frame_fragments: [0; MAX_SIMULCAST_LAYERS as usize],
       history: Default::default(),
@@ -858,7 +859,7 @@ impl Forwarder {
     // The new layers count as carried until the publisher says otherwise, as a new track's.
     let was_paused = route.uplink_layers == 0;
     route.uplink_layers = route.track.layers.len();
-    route.layers_needed = Vec::new();
+    route.maybe_layers_needed = None;
     route.arrivals = [None; MAX_SIMULCAST_LAYERS as usize];
     route.frame_fragments = [0; MAX_SIMULCAST_LAYERS as usize];
     route.history = Default::default();
@@ -2071,10 +2072,19 @@ impl Forwarder {
       .collect();
     needed.sort_unstable();
     needed.dedup();
-    if needed == route.layers_needed {
+    let has_changed = match &route.maybe_layers_needed {
+      Some(told) => *told != needed,
+      // A publisher that was told nothing sends every layer, ready for the first receiver. When
+      // that one takes the track directly, it must hear that the SFU needs none.
+      None => {
+        !needed.is_empty()
+          || maybe_direct_receiver.is_some_and(|receiver| route.subscribers.contains_key(&receiver))
+      },
+    };
+    if !has_changed {
       return None;
     }
-    route.layers_needed = needed.clone();
+    route.maybe_layers_needed = Some(needed.clone());
     Some(Effect::LayersNeeded {
       publisher: route.track.device_id,
       stream_id,
@@ -2554,6 +2564,25 @@ mod tests {
       assert_eq!(send_frame(&mut forwarder, 0, true, now), devices(&[2]));
     }
 
+    /// #2817: a camera started while the pair is direct already: its publisher sends every layer
+    /// until it hears otherwise, so it hears that the SFU needs none.
+    #[test]
+    fn a_camera_started_on_the_direct_path_is_not_sent_to_the_sfu() {
+      let (mut forwarder, now) = room(2);
+      forwarder.set_direct_path(device(1), WITH_VIDEO, now);
+      forwarder.set_direct_path(device(2), WITH_VIDEO, now);
+      publish_camera(&mut forwarder);
+      let no_layers = Effect::LayersNeeded {
+        publisher: device(1),
+        stream_id: VIDEO,
+        layers: Vec::new(),
+      };
+      let effects = forwarder.subscribe(device(2), VIDEO, Some(2), now).unwrap();
+      assert!(effects.contains(&no_layers), "{effects:?}");
+      let effects = forwarder.subscribe(device(2), VIDEO, Some(1), now).unwrap();
+      assert!(!effects.contains(&no_layers), "told once: {effects:?}");
+    }
+
     #[test]
     fn a_lost_connection_brings_the_video_back_through_the_sfu() {
       let (mut forwarder, now) = video_pair();
@@ -2579,16 +2608,7 @@ mod tests {
     /// Two devices; the second receives layer 0 of the first's camera.
     fn video_pair() -> (Forwarder, Instant) {
       let (mut forwarder, now) = room(2);
-      forwarder
-        .publish_video(
-          device(1),
-          VIDEO,
-          VideoTrackKind::Camera,
-          VideoCodec::Av1,
-          three_layers(),
-          None,
-        )
-        .unwrap();
+      publish_camera(&mut forwarder);
       forwarder.subscribe(device(2), VIDEO, Some(0), now).unwrap();
       assert_eq!(send_frame(&mut forwarder, 0, true, now), devices(&[2]));
       (forwarder, now)
@@ -5782,6 +5802,12 @@ mod tests {
   /// Three participants; device 1 publishes an AV1 camera track with three layers on [`VIDEO`].
   fn video_room() -> (Forwarder, Instant) {
     let (mut forwarder, now) = room(3);
+    publish_camera(&mut forwarder);
+    (forwarder, now)
+  }
+
+  /// Device 1 publishes a camera of three layers as [`VIDEO`].
+  fn publish_camera(forwarder: &mut Forwarder) {
     forwarder
       .publish_video(
         device(1),
@@ -5792,7 +5818,6 @@ mod tests {
         None,
       )
       .unwrap();
-    (forwarder, now)
   }
 
   fn capabilities_av1_encoder() -> MediaCapabilities {

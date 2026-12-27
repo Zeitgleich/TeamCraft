@@ -29,6 +29,8 @@ const HD: VideoResolution = VideoResolution {
   width: 1280,
   height: 720,
 };
+/// A camera that brings no picture for this long has stopped.
+const STALLED_AFTER: Duration = Duration::from_secs(8);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn camera_simulcast_reaches_a_viewer_and_decodes() {
@@ -125,8 +127,11 @@ async fn camera_reaches_the_viewer(start: Start) {
   let decoded: Arc<Mutex<Vec<VideoFrame>>> = Arc::default();
   let mut is_presenter_secured = false;
   let mut has_started = false;
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
-  while tokio::time::Instant::now() < deadline && decoded.lock().unwrap().len() < 20 {
+  // How fast pictures come is the encoder's doing (#2817): only a camera that brings none for a
+  // while failed.
+  let mut seen = 0;
+  let mut stalled_at = tokio::time::Instant::now() + STALLED_AFTER;
+  while tokio::time::Instant::now() < stalled_at && seen < 20 {
     if let Ok(Some(event)) = tokio::time::timeout(Duration::from_millis(10), presenter.next_event()).await
       && matches!(event, CallEngineEvent::Secured { .. })
     {
@@ -150,6 +155,11 @@ async fn camera_reaches_the_viewer(start: Start) {
         None,
         Box::new(move |frame| sink.lock().unwrap().push(frame)),
       );
+    }
+    let now_decoded = decoded.lock().unwrap().len();
+    if now_decoded > seen {
+      seen = now_decoded;
+      stalled_at = tokio::time::Instant::now() + STALLED_AFTER;
     }
   }
   presenter.stop_video(VideoTrackKind::Camera);
