@@ -6641,7 +6641,8 @@ restored together with them on a new device.
   of trust are account data. A new or linked device starts with them instead of trusting the server
   on first use again: it verifies colleagues' credentials with the inherited pins and refuses a
   forged genesis roster. A key change the user accepted on one device is a newer entry and reaches
-  the others. The root's fingerprint is available for comparing (admin.md §2.3).
+  the others. Where a device's pin and the account data differ, the account data counts, so every app
+  accepts a change through `accept_identity_change` (§6.7.2), never by writing the device's pin alone. The root's fingerprint is available for comparing (admin.md §2.3).
 - **Group epoch floors.** Per conversation, the newest MLS epoch in which one of the user's devices
   switched the content key; merging keeps the higher one. A new device of the user doesn't join a
   group from information older than that (§4.6).

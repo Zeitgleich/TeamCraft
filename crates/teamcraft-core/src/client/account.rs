@@ -220,6 +220,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         entry.public_key = key;
         entry.maybe_changed_to = None;
         entry.is_attested = false;
+        // Looked up for the other key: the server is asked again when this one is next needed.
+        entry.maybe_attestation_checked_at_ms = None;
         records::pin_identity(&self.store, *user, entry)?;
         // Signed by the key before: the new key's is read when it is next needed.
         self.store.delete(Table::DeviceLists, &user.to_string())?;
