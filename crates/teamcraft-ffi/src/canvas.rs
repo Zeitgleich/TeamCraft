@@ -11,8 +11,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::canvas::{
-  Block, BlockKind, CanvasDoc, CanvasState, EDITING_WINDOW_MS, PageEditor, TextStyle, editors_since,
-  numbered_position,
+  Block, BlockKind, CanvasDoc, CanvasState, EDITING_WINDOW_MS, PageEditor, TextSpan, TextStyle,
+  editors_since, numbered_position,
 };
 use teamcraft_client_api::model::{CanvasPeer, CanvasPresenceNote};
 use teamcraft_client_api::remote::ChatAction;
@@ -448,6 +448,40 @@ impl CanvasPageItem {
 }
 
 impl CanvasRunItem {
+  /// A paragraph of these runs, to ask about its formatting.
+  pub(crate) fn block_of(runs: &[Self]) -> Block {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    for run in runs {
+      let start = text.len();
+      text.push_str(&run.text);
+      spans.push(TextSpan {
+        start,
+        end: text.len(),
+        style: run.style(),
+      });
+    }
+    Block {
+      id: String::new(),
+      kind: BlockKind::Paragraph,
+      text,
+      is_checked: false,
+      spans,
+      maybe_file: None,
+    }
+  }
+
+  fn style(&self) -> TextStyle {
+    TextStyle {
+      is_bold: self.is_bold,
+      is_italic: self.is_italic,
+      is_strike: self.is_strike,
+      is_code: self.is_code,
+      maybe_link: self.maybe_link.clone(),
+      maybe_mention: self.maybe_mention.as_deref().and_then(|user| user.parse().ok()),
+    }
+  }
+
   fn plain(text: &str) -> Self {
     Self::styled(text, &TextStyle::default())
   }

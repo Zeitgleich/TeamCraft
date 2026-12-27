@@ -3,8 +3,8 @@
 //! edits a page by the same rules, sends its edits the same way and makes the same versions.
 //!
 //! The app holds a [`CanvasPageEditor`] while it shows a page and hands it every edit
-//! ([`TeamCraft::canvas_edit`]): typing in a block, Enter, Backspace at a block's start, a block's
-//! kind or check mark, adding, moving and removing blocks, undo and redo, restoring a version. The
+//! ([`TeamCraft::canvas_edit`]): typing in a block, Enter, Backspace at a block's start, formatting
+//! and links, a block's kind or check mark, adding, moving and removing blocks, undo and redo, restoring a version. The
 //! edit applies at once and the answer is the page with it. The edits of a burst of typing go out
 //! together: the app calls [`TeamCraft::flush_canvas_edits`] once typing paused
 //! ([`CanvasEditOutcome::flush_after_ms`]), when it leaves the page and when it goes to the
@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::canvas::{
-  Block, BlockKind, COMPACT_ABOVE, CanvasDoc, CanvasState, CanvasVersion, FLUSH_IDLE_MS, Focus, Outgoing,
-  PageEditor, Typed, compaction, page_at, shift_caret, versions,
+  Block, BlockKind, COMPACT_ABOVE, CanvasDoc, CanvasState, CanvasVersion, FLUSH_IDLE_MS, Focus, InlineMark,
+  Outgoing, PageEditor, Typed, compaction, page_at, page_link, shift_caret, versions,
 };
 use teamcraft_client_api::model::OlderHistory;
 use teamcraft_client_api::remote::ChatAction;
@@ -31,7 +31,8 @@ use tracing::warn;
 
 use crate::TeamCraft;
 use crate::canvas::{
-  CanvasBlockItem, CanvasBlockKind, CanvasPageItem, block_items, may_edit, page_key, read_page_of,
+  CanvasBlockItem, CanvasBlockKind, CanvasPageItem, CanvasRunItem, block_items, may_edit, page_key,
+  read_page_of,
 };
 use crate::engine::parse_id;
 use crate::error::TeamCraftError;
@@ -73,11 +74,13 @@ pub enum CanvasEdit {
   /// Typing in a block: its text was `base` when the app last took it from the page, it is `text`
   /// now. What another member typed in the block meanwhile stays. Deleting a part of a mention takes
   /// all of it. "# ", "- ", "1. ", "> " or "[] "
-  /// at the start of a paragraph choose its kind.
+  /// at the start of a paragraph choose its kind. What was typed gets the formatting in `marks`,
+  /// picked at the caret before; without any it goes on in the formatting before it.
   Type {
     block_id: String,
     base: String,
     text: String,
+    marks: Vec<CanvasMarkChange>,
   },
   /// Enter at `caret` (UTF-16 units) of `text`, the block's text without the line break: the text
   /// after it becomes a new block of the same list (a paragraph after anything else); in an empty
@@ -99,6 +102,38 @@ pub enum CanvasEdit {
     start: u32,
     caret: u32,
     user_id: String,
+  },
+  /// A formatting button with `start..end` (UTF-16 units) of `text` selected: on where a part lacks
+  /// it, else off. With only a caret the app keeps the choice for what is typed next (`marks` of
+  /// [`Self::Type`]). Code has no formatting.
+  ToggleMark {
+    block_id: String,
+    base: String,
+    text: String,
+    start: u32,
+    end: u32,
+    mark: CanvasInlineMark,
+  },
+  /// Links `start..end` (UTF-16 units) of `text` to `url` ([`canvas_link_address`]). With only a
+  /// caret `label` goes in there as the link's text; without one the link the caret stands in gets
+  /// the new address, or the address itself goes in. Nothing changes for another address.
+  SetLink {
+    block_id: String,
+    base: String,
+    text: String,
+    start: u32,
+    end: u32,
+    url: String,
+    label: String,
+  },
+  /// Takes the link away from `start..end` (UTF-16 units) of `text`, or all of the link a caret
+  /// stands in.
+  RemoveLink {
+    block_id: String,
+    base: String,
+    text: String,
+    start: u32,
+    end: u32,
   },
   /// Backspace at a block's start: a list item or heading becomes a paragraph, a paragraph joins
   /// the block above.
@@ -134,6 +169,30 @@ pub enum CanvasEdit {
   Restore {
     version: CanvasVersionKey,
   },
+}
+
+/// A formatting a stretch of a block's text has or hasn't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum CanvasInlineMark {
+  Bold,
+  Italic,
+  Strike,
+  Code,
+}
+
+/// A formatting picked for the text typed next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct CanvasMarkChange {
+  pub mark: CanvasInlineMark,
+  pub is_on: bool,
+}
+
+/// The formatting at a selection: what the buttons show as on.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct CanvasFormatItem {
+  pub marks: Vec<CanvasInlineMark>,
+  /// The address of the link there.
+  pub maybe_link: Option<String>,
 }
 
 /// The page after an edit, and what the app does next.
@@ -294,6 +353,31 @@ impl TeamCraft {
 #[uniffi::export]
 pub fn canvas_caret_after(old: String, new: String, caret: u32) -> u32 {
   shift_caret(&old, &new, caret)
+}
+
+/// The formatting `start..end` (UTF-16 units) of `text` has throughout, or that typing at a caret
+/// would get, and the link there. `runs` is the block's text as the page has it, which follows the
+/// field's `text` a moment later. A cheap, pure calculation.
+#[uniffi::export]
+pub fn canvas_format_at(runs: Vec<CanvasRunItem>, text: String, start: u32, end: u32) -> CanvasFormatItem {
+  let block = CanvasRunItem::block_of(&runs);
+  let start = shift_caret(&text, &block.text, start);
+  let end = shift_caret(&text, &block.text, end).max(start);
+  CanvasFormatItem {
+    marks: InlineMark::ALL
+      .into_iter()
+      .filter(|mark| block.has_mark(start, end, *mark))
+      .map(CanvasInlineMark::from)
+      .collect(),
+    maybe_link: block.link_in(start, end).map(|link| link.url.to_owned()),
+  }
+}
+
+/// The address a user typed for a link as the page stores it (`example.com` means
+/// `https://example.com`); `None` when a page may not link there. A cheap, pure calculation.
+#[uniffi::export]
+pub fn canvas_link_address(typed: String) -> Option<String> {
+  page_link(&typed)
 }
 
 impl CanvasPageEditor {
@@ -506,7 +590,12 @@ fn apply(
     maybe_focus: None,
   };
   match edit {
-    CanvasEdit::Type { block_id, base, text } => match doc.apply_prefix(&block_id, &text) {
+    CanvasEdit::Type {
+      block_id,
+      base,
+      text,
+      marks,
+    } => match doc.apply_prefix(&block_id, &text) {
       Some(updates) => Typed {
         updates,
         maybe_focus: Some(Focus {
@@ -514,7 +603,22 @@ fn apply(
           caret: 0,
         }),
       },
-      None => only(doc.type_onto(&block_id, &base, &text)),
+      None => {
+        let old = text_of(doc, &block_id);
+        let typed = doc.type_onto(&block_id, &base, &text);
+        let marks: Vec<_> = marks
+          .iter()
+          .map(|change| (change.mark.into(), change.is_on))
+          .collect();
+        let updates = doc.mark_typed(&block_id, &old, &marks);
+        after(
+          typed,
+          Typed {
+            updates,
+            maybe_focus: None,
+          },
+        )
+      },
     },
     CanvasEdit::Enter {
       block_id,
@@ -541,6 +645,48 @@ fn apply(
       let start = place_in(doc, &block_id, &text, start);
       let end = place_in(doc, &block_id, &text, caret);
       after(typed, doc.mention(&block_id, start, end, user.id, &user.name))
+    },
+    CanvasEdit::ToggleMark {
+      block_id,
+      base,
+      text,
+      start,
+      end,
+      mark,
+    } => {
+      let typed = doc.type_onto(&block_id, &base, &text);
+      let start = place_in(doc, &block_id, &text, start);
+      let end = place_in(doc, &block_id, &text, end);
+      let maybe_update = has_formatting(doc, &block_id)
+        .then(|| doc.toggle_mark(&block_id, start, end, mark.into()))
+        .flatten();
+      after(typed, only(maybe_update))
+    },
+    CanvasEdit::SetLink {
+      block_id,
+      base,
+      text,
+      start,
+      end,
+      url,
+      label,
+    } => {
+      let typed = doc.type_onto(&block_id, &base, &text);
+      let start = place_in(doc, &block_id, &text, start);
+      let end = place_in(doc, &block_id, &text, end);
+      after(typed, doc.apply_link(&block_id, start, end, &url, &label))
+    },
+    CanvasEdit::RemoveLink {
+      block_id,
+      base,
+      text,
+      start,
+      end,
+    } => {
+      let typed = doc.type_onto(&block_id, &base, &text);
+      let start = place_in(doc, &block_id, &text, start);
+      let end = place_in(doc, &block_id, &text, end);
+      after(typed, only(doc.remove_link(&block_id, start, end)))
     },
     CanvasEdit::BackspaceAtStart { block_id } => doc.backspace_at_start(&block_id).unwrap_or_default(),
     CanvasEdit::AddBlock { maybe_after_id, kind } => {
@@ -570,6 +716,23 @@ fn place_in(doc: &CanvasDoc, id: &str, text: &str, place: u32) -> u32 {
     .iter()
     .find(|block| block.id == id)
     .map_or(place, |block| shift_caret(text, &block.text, place))
+}
+
+fn text_of(doc: &CanvasDoc, id: &str) -> String {
+  doc
+    .blocks()
+    .into_iter()
+    .find(|block| block.id == id)
+    .map(|block| block.text)
+    .unwrap_or_default()
+}
+
+/// Whether a block's text takes formatting: code doesn't.
+fn has_formatting(doc: &CanvasDoc, id: &str) -> bool {
+  doc
+    .blocks()
+    .iter()
+    .any(|block| block.id == id && !block.kind.is_code())
 }
 
 /// A typing rule's edit with the typing before it.
@@ -624,6 +787,28 @@ impl CanvasVersionKey {
   }
 }
 
+impl From<CanvasInlineMark> for InlineMark {
+  fn from(mark: CanvasInlineMark) -> Self {
+    match mark {
+      CanvasInlineMark::Bold => Self::Bold,
+      CanvasInlineMark::Italic => Self::Italic,
+      CanvasInlineMark::Strike => Self::Strike,
+      CanvasInlineMark::Code => Self::Code,
+    }
+  }
+}
+
+impl From<InlineMark> for CanvasInlineMark {
+  fn from(mark: InlineMark) -> Self {
+    match mark {
+      InlineMark::Bold => Self::Bold,
+      InlineMark::Italic => Self::Italic,
+      InlineMark::Strike => Self::Strike,
+      InlineMark::Code => Self::Code,
+    }
+  }
+}
+
 impl From<CanvasBlockKind> for BlockKind {
   fn from(kind: CanvasBlockKind) -> Self {
     match kind {
@@ -656,6 +841,7 @@ mod tests {
         block_id: id.clone(),
         base: String::new(),
         text: "- milk".to_owned(),
+        marks: Vec::new(),
       },
       None,
       None,
@@ -753,6 +939,154 @@ mod tests {
         start: 4,
         caret: 7,
         user_id: user_id.to_owned(),
+      }
+    }
+  }
+
+  mod formatting {
+    use super::*;
+
+    const URL: &str = "https://example.com";
+
+    #[test]
+    fn typed_text_gets_the_picked_formatting_while_another_types_before_it() {
+      let mut doc = CanvasDoc::new();
+      let (id, _) = doc.insert_block(None, BlockKind::Paragraph, "one ");
+      doc.set_text(&id, "so, one ").unwrap();
+
+      let edit = CanvasEdit::Type {
+        block_id: id,
+        base: "one ".to_owned(),
+        text: "one two".to_owned(),
+        marks: vec![CanvasMarkChange {
+          mark: CanvasInlineMark::Bold,
+          is_on: true,
+        }],
+      };
+      apply(&mut doc, edit, None, None);
+
+      let block = &doc.blocks()[0];
+      assert_eq!(block.text, "so, one two");
+      assert!(block.has_mark(8, 11, InlineMark::Bold));
+      assert!(!block.has_mark(7, 8, InlineMark::Bold));
+    }
+
+    #[test]
+    fn a_button_formats_the_selection_with_the_typing_before_it() {
+      let mut doc = CanvasDoc::new();
+      let (id, _) = doc.insert_block(None, BlockKind::Paragraph, "one");
+
+      apply(&mut doc, toggle(&id), None, None);
+      let block = doc.blocks().remove(0);
+      assert_eq!(block.text, "one two");
+      assert!(block.has_mark(4, 7, InlineMark::Strike));
+      assert!(!block.has_mark(0, 4, InlineMark::Strike));
+
+      let again = CanvasEdit::ToggleMark {
+        block_id: id,
+        base: "one two".to_owned(),
+        text: "one two".to_owned(),
+        start: 4,
+        end: 7,
+        mark: CanvasInlineMark::Strike,
+      };
+      apply(&mut doc, again, None, None);
+      assert!(!doc.blocks()[0].has_mark(4, 7, InlineMark::Strike));
+    }
+
+    #[test]
+    fn code_blocks_take_no_formatting_and_no_link() {
+      let mut doc = CanvasDoc::new();
+      let (id, _) = doc.insert_block(None, BlockKind::Code, "one");
+
+      apply(&mut doc, toggle(&id), None, None);
+      apply(&mut doc, link(&id, URL), None, None);
+
+      assert_eq!(texts(&doc), ["one two"]);
+      assert!(doc.blocks()[0].spans.is_empty());
+    }
+
+    #[test]
+    fn a_link_goes_in_at_the_caret_and_away_whole() {
+      let mut doc = CanvasDoc::new();
+      let (id, _) = doc.insert_block(None, BlockKind::Paragraph, "see ");
+      // Another member typed before it meanwhile.
+      doc.set_text(&id, "so, see ").unwrap();
+
+      let typed = apply(&mut doc, link(&id, URL), None, None);
+
+      assert_eq!(texts(&doc), ["so, see docs"]);
+      assert_eq!(doc.blocks()[0].link_in(8, 12).unwrap().url, URL);
+      assert_eq!(
+        typed.maybe_focus,
+        Some(Focus {
+          block: id.clone(),
+          caret: 12
+        })
+      );
+
+      let remove = CanvasEdit::RemoveLink {
+        block_id: id,
+        base: "so, see docs".to_owned(),
+        text: "so, see docs".to_owned(),
+        start: 10,
+        end: 10,
+      };
+      apply(&mut doc, remove, None, None);
+      assert_eq!(texts(&doc), ["so, see docs"]);
+      assert!(doc.blocks()[0].spans.is_empty());
+    }
+
+    #[test]
+    fn a_link_to_another_scheme_changes_nothing() {
+      let mut doc = CanvasDoc::new();
+      let (id, _) = doc.insert_block(None, BlockKind::Paragraph, "see ");
+      let typed = apply(&mut doc, link(&id, "javascript:alert(1)"), None, None);
+      assert!(typed.updates.is_empty());
+      assert_eq!(canvas_link_address("javascript:alert(1)".to_owned()), None);
+      assert_eq!(
+        canvas_link_address("example.com".to_owned()).as_deref(),
+        Some(URL)
+      );
+    }
+
+    #[test]
+    fn the_buttons_follow_the_selection_while_the_page_lags_behind_the_typing() {
+      let mut doc = CanvasDoc::new();
+      let (id, _) = doc.insert_block(None, BlockKind::Paragraph, "see docs");
+      doc.set_mark(&id, 4, 8, InlineMark::Bold, true).unwrap();
+      doc.set_link(&id, 4, 8, Some(URL)).unwrap();
+      let runs = block_items(&doc.blocks()).remove(0).runs;
+
+      let at = |start, end| canvas_format_at(runs.clone(), "I see docs".to_owned(), start, end);
+
+      assert_eq!(at(7, 9).marks, [CanvasInlineMark::Bold]);
+      assert_eq!(at(7, 9).maybe_link.as_deref(), Some(URL));
+      assert!(at(4, 9).marks.is_empty(), "not throughout");
+      assert_eq!(at(10, 10).marks, [CanvasInlineMark::Bold]);
+      assert_eq!(at(3, 3).maybe_link, None);
+    }
+
+    fn toggle(id: &str) -> CanvasEdit {
+      CanvasEdit::ToggleMark {
+        block_id: id.to_owned(),
+        base: "one".to_owned(),
+        text: "one two".to_owned(),
+        start: 4,
+        end: 7,
+        mark: CanvasInlineMark::Strike,
+      }
+    }
+
+    fn link(id: &str, url: &str) -> CanvasEdit {
+      CanvasEdit::SetLink {
+        block_id: id.to_owned(),
+        base: "see ".to_owned(),
+        text: "see ".to_owned(),
+        start: 4,
+        end: 4,
+        url: url.to_owned(),
+        label: "docs".to_owned(),
       }
     }
   }
