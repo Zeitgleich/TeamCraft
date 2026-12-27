@@ -64,6 +64,7 @@ import de.zeitgleich.teamcraft.ui.screens.field
 import de.zeitgleich.teamcraft.ui.screens.startingAt
 import de.zeitgleich.teamcraft.ui.screens.text
 import de.zeitgleich.teamcraft.ui.screens.utcOffsetMinutesAt
+import de.zeitgleich.teamcraft.ui.theme.DialogSystemBars
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.launch
 import uniffi.teamcraft_ffi.MeetingForm
@@ -263,6 +264,7 @@ fun CalendarEditorSheet(
     onDismissRequest = close,
     properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
   ) {
+    DialogSystemBars()
     BackHandler(onBack = close)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
       Scaffold(

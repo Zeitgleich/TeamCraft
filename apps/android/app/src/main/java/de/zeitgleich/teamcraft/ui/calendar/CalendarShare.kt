@@ -68,6 +68,7 @@ import de.zeitgleich.teamcraft.ui.MainViewModel
 import de.zeitgleich.teamcraft.ui.PersonAvatar
 import de.zeitgleich.teamcraft.ui.screens.PEOPLE_SHOWN
 import de.zeitgleich.teamcraft.ui.screens.PeoplePicker
+import de.zeitgleich.teamcraft.ui.theme.DialogSystemBars
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -371,6 +372,7 @@ internal fun CalendarDialogPage(
   content: @Composable (PaddingValues) -> Unit,
 ) {
   Dialog(onDismissRequest = onBack, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    DialogSystemBars()
     BackHandler(onBack = onBack)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
       Scaffold(

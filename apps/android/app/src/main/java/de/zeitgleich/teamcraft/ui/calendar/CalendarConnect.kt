@@ -91,6 +91,7 @@ import de.zeitgleich.teamcraft.ui.copyText
 import de.zeitgleich.teamcraft.ui.screens.SettingsContentRow
 import de.zeitgleich.teamcraft.ui.screens.SettingsGroup
 import de.zeitgleich.teamcraft.ui.screens.SettingsLinkRow
+import de.zeitgleich.teamcraft.ui.theme.DialogSystemBars
 import de.zeitgleich.teamcraft.ui.theme.Spacing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -255,6 +256,7 @@ fun CalendarConnectDialog(viewModel: MainViewModel, maybeCalendarId: String?, de
 
   val step = maybeStep
   Dialog(onDismissRequest = onDone, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    DialogSystemBars()
     BackHandler(onBack = onDone)
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
       Scaffold(
