@@ -24,7 +24,7 @@ use std::{
 };
 
 use rand_core::OsRng;
-use teamcraft_client_api::video_stats::MediaPath;
+use teamcraft_client_api::video_stats::{MediaPath, ReceivedVideoStats, SentVideoStats, VideoTrackStats};
 use teamcraft_crypto::{
   identity::{DeviceKeyPair, IdentityKeyPair, VerifiedDevice},
   ids::{DeviceId as CryptoDeviceId, UserId as CryptoUserId},
@@ -49,11 +49,14 @@ use teamcraft_proto::{
 use teamcraft_sfu::{
   auth::DevTokenVerifier,
   config::SfuConfig,
-  server::{CALL_PATH, Sfu},
+  server::{CALL_PATH, Sfu, SfuControl},
 };
 use wtransport::Identity;
 
-use crate::sfu_restart::{self, SfuFront, SfuProcess};
+use crate::{
+  direct_measure::forwarded_bytes,
+  sfu_restart::{self, SfuFront, SfuProcess},
+};
 
 const CALL_ID: u64 = 127;
 const DEVICES: [u64; 2] = [1, 2];
@@ -61,6 +64,8 @@ const DEVICES: [u64; 2] = [1, 2];
 const DIRECT_WITHIN: Duration = Duration::from_secs(20);
 /// A lost SFU connection is noticed within the clients' stall and idle timeouts (below).
 const LOSS_NOTICED_WITHIN: Duration = Duration::from_secs(10);
+/// The pictures the camera test follows from the sender's encoder to the viewer's decoder.
+const PICTURES: usize = 30;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_members_move_their_audio_to_a_direct_path_and_still_hear_each_other() {
@@ -131,50 +136,47 @@ async fn an_outsider_never_goes_direct_and_the_setting_off_goes_back_through_the
 }
 
 /// #127 part 4: once both report their direct path, the SFU forwards no video between them, so
-/// every picture the viewer decodes from then on came the direct way.
+/// every picture the viewer decodes from then on came the direct way, and the sender encodes only
+/// the layer it sends there.
+///
+/// How many pictures a second there are is the encoder's doing: a busy machine encodes 720p in
+/// software at a few a second (#2817). So the test takes a number of pictures, however long they
+/// take, and judges that none of them was lost on the way.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_camera_goes_over_the_direct_path_and_the_viewer_decodes_it() {
   if !has_routed_interface() {
     eprintln!("no network interface with a route: nothing to connect directly over");
     return;
   }
-  let (port, certificate_hash) = start_sfu().await;
+  let (port, certificate_hash, sfu) = start_sfu_with_control().await;
   let mut calls = join_both(port, certificate_hash, |_| CallPeerStanding::Member, with_video()).await;
   wait_for_path(&calls[0], true).await;
   wait_for_path(&calls[1], true).await;
   calls[0].start_video(camera_config()).await.unwrap();
 
-  let presenter: DeviceId = id_of(1);
-  let decoded: Arc<Mutex<usize>> = Arc::default();
-  let viewer = &mut calls[1];
-  let watch_until = tokio::time::Instant::now() + DIRECT_WITHIN;
-  let mut is_watching = false;
-  while !is_watching && tokio::time::Instant::now() < watch_until {
-    if let Ok(Some(CallEngineEvent::VideoPublished(track))) =
-      tokio::time::timeout(Duration::from_millis(50), viewer.next_event()).await
-      && track.device_id == presenter
-    {
-      let sink = Arc::clone(&decoded);
-      viewer.watch_video(
-        track.stream_id,
-        None,
-        Box::new(move |_frame| *sink.lock().unwrap() += 1),
-      );
-      is_watching = true;
-    }
-  }
-  assert!(is_watching, "the camera was announced");
+  let decoded = watch_camera_of(&mut calls[1], id_of(1)).await;
   // Pictures start once the direct layer's keyframe arrives; then they keep coming.
-  let first_until = tokio::time::Instant::now() + DIRECT_WITHIN;
-  while *decoded.lock().unwrap() == 0 && tokio::time::Instant::now() < first_until {
-    drain_events(viewer, Duration::from_millis(100)).await;
-  }
-  let before = *decoded.lock().unwrap();
-  drain_events(viewer, Duration::from_secs(3)).await;
-  let pictures = *decoded.lock().unwrap() - before;
-  assert!(
-    pictures >= 30,
-    "three seconds of camera on the direct path, decoded {pictures}"
+  wait_for_pictures(&mut calls[1], &decoded, 1).await;
+  let forwarded_before = forwarded_bytes(&sfu);
+  let received_before = received_camera(&calls[1]).await;
+  let decoded_before = *decoded.lock().unwrap();
+  wait_for_pictures(&mut calls[1], &decoded, decoded_before + PICTURES).await;
+  let received = received_camera(&calls[1]).await;
+  let sent = sent_camera(&calls[0]).await;
+
+  assert_eq!(received.packets_lost, 0, "{received:?}");
+  assert_eq!(
+    received.frames_discarded, received_before.frames_discarded,
+    "every picture can be used: {received:?}"
+  );
+  assert_eq!(sent.pictures_dropped, 0, "{sent:?}");
+  // Which layer that is may change: the path's budget grows with time.
+  let encoded_layers = sent.layers.iter().filter(|layer| layer.is_target).count();
+  assert_eq!(encoded_layers, 1, "only the direct layer is encoded: {sent:?}");
+  assert_eq!(
+    forwarded_bytes(&sfu),
+    forwarded_before,
+    "the SFU forwards nothing between the two"
   );
   assert!(matches!(path(&calls[1]).await, Some(MediaPath::Direct { .. })));
 
@@ -438,10 +440,67 @@ fn camera_config() -> VideoSendConfig {
   }
 }
 
-/// Takes the call's events for `window`, so its frame callbacks run.
-async fn drain_events(call: &mut NativeCall, window: Duration) {
-  let end = tokio::time::Instant::now() + window;
-  while let Ok(Some(_)) = tokio::time::timeout_at(end, call.next_event()).await {}
+/// Watches the camera of `presenter` once it is announced; returns the count of decoded pictures.
+async fn watch_camera_of(viewer: &mut NativeCall, presenter: DeviceId) -> Arc<Mutex<usize>> {
+  let track = tokio::time::timeout(DIRECT_WITHIN, async {
+    loop {
+      match viewer.next_event().await.expect("call ended before the camera") {
+        CallEngineEvent::VideoPublished(track) if track.device_id == presenter => return track,
+        _ => {},
+      }
+    }
+  })
+  .await
+  .expect("the camera was not announced");
+  let decoded: Arc<Mutex<usize>> = Arc::default();
+  let sink = Arc::clone(&decoded);
+  viewer.watch_video(
+    track.stream_id,
+    None,
+    Box::new(move |_frame| *sink.lock().unwrap() += 1),
+  );
+  decoded
+}
+
+/// Takes the viewer's events until `count` pictures are decoded, however slowly they come; fails
+/// when none comes for [`DIRECT_WITHIN`].
+async fn wait_for_pictures(viewer: &mut NativeCall, decoded: &Mutex<usize>, count: usize) {
+  let mut seen = *decoded.lock().unwrap();
+  let mut stalled_at = tokio::time::Instant::now() + DIRECT_WITHIN;
+  while seen < count {
+    let _ = tokio::time::timeout(Duration::from_millis(50), viewer.next_event()).await;
+    let now_decoded = *decoded.lock().unwrap();
+    if now_decoded > seen {
+      seen = now_decoded;
+      stalled_at = tokio::time::Instant::now() + DIRECT_WITHIN;
+    }
+    assert!(
+      tokio::time::Instant::now() < stalled_at,
+      "the camera stopped after {seen} of {count} pictures"
+    );
+  }
+}
+
+/// The sender's own camera, as its stats count it.
+async fn sent_camera(call: &NativeCall) -> SentVideoStats {
+  let report = call.video_stats().await.expect("the call answers");
+  report
+    .sent(&VideoTrackKind::Camera)
+    .expect("a camera is sent")
+    .clone()
+}
+
+/// The other device's camera, as the viewer's stats count it.
+async fn received_camera(call: &NativeCall) -> ReceivedVideoStats {
+  let report = call.video_stats().await.expect("the call answers");
+  report
+    .tracks
+    .into_iter()
+    .find_map(|track| match track {
+      VideoTrackStats::Received(received) => Some(received),
+      VideoTrackStats::Sent(_) => None,
+    })
+    .expect("a camera is received")
 }
 
 /// Audio frames that reach the listener within `window`.
@@ -537,6 +596,11 @@ fn authenticator_parts() -> HashMap<u64, AuthenticatorParts> {
 }
 
 async fn start_sfu() -> (u16, [u8; 32]) {
+  let (port, certificate_hash, _) = start_sfu_with_control().await;
+  (port, certificate_hash)
+}
+
+async fn start_sfu_with_control() -> (u16, [u8; 32], SfuControl) {
   let config = SfuConfig {
     bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
     ..SfuConfig::default()
@@ -545,8 +609,9 @@ async fn start_sfu() -> (u16, [u8; 32]) {
   let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
   let port = sfu.local_addr().unwrap().port();
   let certificate_hash = *sfu.certificate_hash().as_ref();
+  let control = sfu.control();
   tokio::spawn(sfu.run());
-  (port, certificate_hash)
+  (port, certificate_hash, control)
 }
 
 fn id_of<T: std::str::FromStr>(raw: u64) -> T
