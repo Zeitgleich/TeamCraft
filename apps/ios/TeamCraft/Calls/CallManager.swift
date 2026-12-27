@@ -276,14 +276,30 @@ final class CallManager: NSObject, @unchecked Sendable {
     activeCall = ActiveCall(
       id: uuid, conversationId: conversationId, displayName: displayName, isOutgoing: true,
       phase: .connecting)
-    Task { @MainActor in
-      // notification-policy: systemName; the system shows it on the lock screen and in its call list
-      action.contactIdentifier = await self.systemName(displayName)
-      guard self.activeCall?.id == uuid else { return }
-      self.controller.request(CXTransaction(action: action)) { [weak self] error in
-        if error != nil { self?.clear() }
+    // Asked for at once, so that a hang-up always finds a call the system knows; the name follows
+    // when the policy is read, however long the core takes.
+    // notification-policy: names nobody; `nameOutgoing` adds the name
+    action.contactIdentifier = String(localized: "app_name")
+    controller.request(CXTransaction(action: action)) { [weak self] error in
+      guard let self else { return }
+      if error != nil {
+        self.clear()
+      } else {
+        Task { @MainActor in await self.nameOutgoing(uuid, conversationId, displayName) }
       }
     }
+  }
+
+  /// Gives the system the outgoing call's name, as far as it may show it.
+  @MainActor
+  private func nameOutgoing(_ callId: UUID, _ conversationId: String, _ displayName: String) async {
+    let systemName = await self.systemName(displayName)
+    // Ended meanwhile, or moved to a meeting room, which has its own name (`switchCall`).
+    guard let call = activeCall, call.id == callId, call.conversationId == conversationId else { return }
+    let update = CXCallUpdate()
+    // notification-policy: systemName
+    update.localizedCallerName = systemName
+    provider.reportCall(with: callId, updated: update)
   }
 
   /// `name` as the system's call screen may show it (`NotificationPrivacy`).
