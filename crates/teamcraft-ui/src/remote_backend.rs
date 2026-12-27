@@ -627,6 +627,8 @@ pub async fn stop_core() -> Result<(), String> {
 struct Feed {
   total: usize,
   rows: BTreeMap<usize, Message>,
+  /// Rows of [`Self::push_pending`] no page of the core had yet: they stay counted until one does.
+  unanswered: HashSet<MessageId>,
   /// Read by the UI since it was last told about a change: a refresh reloads its pages.
   is_used: bool,
   /// The core changed while nobody read this feed: its pages are reloaded on the next read.
@@ -1204,6 +1206,7 @@ impl Feed {
     if !is_at_newest || self.is_moving || self.is_expecting_older || self.maybe_gap_rows.is_some() {
       return false;
     }
+    self.unanswered.insert(message.id);
     self.rows.insert(self.total, message);
     self.total += 1;
     true
@@ -1211,6 +1214,7 @@ impl Feed {
 
   /// Takes back a row of [`Self::push_pending`] the core refused; the rows after it move up.
   fn withdraw_pending(&mut self, id: MessageId) {
+    self.unanswered.remove(&id);
     let Some(index) = self
       .rows
       .iter()
@@ -1227,12 +1231,13 @@ impl Feed {
   }
 
   /// One past the index of the last row the user sent that the core hasn't answered for; 0 when
-  /// there is none.
+  /// there is none. One the core did answer for goes by its count like every other row: the user
+  /// can delete a message that was not sent (#2820).
   fn pending_end(&self) -> usize {
     self
       .rows
       .iter()
-      .filter(|(_, row)| is_pending(row.id))
+      .filter(|(_, row)| self.unanswered.contains(&row.id))
       .map(|(index, _)| index + 1)
       .max()
       .unwrap_or(0)
@@ -1243,6 +1248,7 @@ impl Feed {
     let window_total = window.total;
     for (offset, message) in window.messages.into_iter().enumerate() {
       let index = window.start + offset;
+      self.unanswered.remove(&message.id);
       if self.rows.get(&index) != Some(&message) {
         if let Some(previous) = self.rows.get(&index)
           && is_pending(previous.id)
@@ -5004,6 +5010,24 @@ mod tests {
       );
       assert_eq!(feed.total, 3);
       assert_eq!(feed.rows.get(&2), Some(&from_core));
+    }
+
+    #[test]
+    fn a_row_the_core_had_and_dropped_is_no_longer_counted() {
+      let mut feed = feed_with(&["a", "b"]);
+      let mut sent = window(3, &["a", "b", "hello"]).messages.remove(2);
+      sent.id = pending_message_id(ClientMessageId::from_bytes([3; 16]));
+      assert!(feed.push_pending(sent.clone()));
+      feed.apply(window(2, &["a", "b"]));
+      assert_eq!(feed.total, 3, "the core hasn't answered for it");
+      let mut answer = window(3, &["a", "b"]);
+      answer.messages.push(sent);
+      feed.apply(answer);
+
+      // The user deleted the message that was not sent.
+      feed.apply(window(2, &["a", "b"]));
+
+      assert_eq!(feed.total, 2);
     }
 
     #[test]

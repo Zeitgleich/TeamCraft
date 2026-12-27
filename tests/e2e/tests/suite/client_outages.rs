@@ -15,9 +15,7 @@ use std::time::{Duration, Instant};
 use teamcraft_core::ClientSettings;
 use teamcraft_core::api::Interception;
 use teamcraft_core::client::OutgoingFile;
-use teamcraft_core::client::files::{
-  UploadRetrySettings, attachments_of, pending_upload, retry_stalled_upload,
-};
+use teamcraft_core::client::files::{UploadRetrySettings, attachments_of, pending_upload, retry_upload};
 use teamcraft_core::clock::SystemClock;
 use teamcraft_core::connection::ConnectionState;
 use teamcraft_core::retry::JitterMode;
@@ -201,7 +199,7 @@ mod storage_outage {
 
     // The storage is back: the user's Retry sends the message with its file.
     stack.storage_relay().restore();
-    assert!(retry_stalled_upload(&alice.store, files, message).unwrap());
+    assert!(retry_upload(&alice.store, files, message).unwrap());
     let deadline = Instant::now() + STALL_WITHIN;
     loop {
       let _ = alice.client.upload_pending().await;
