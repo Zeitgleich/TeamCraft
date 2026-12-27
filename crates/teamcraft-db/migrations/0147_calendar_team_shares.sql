@@ -1,6 +1,12 @@
 -- Personal calendars offered to everyone in the team (docs/calendar.md §5.4). Whoever adds one asks
 -- for it here; one of the owner's devices lets them into the group and signs their access. As with
 -- calendar_shares, this is only what the server hands out: the apps decide by what the owner signed.
+--
+-- An offered calendar always has its group. conversations(id) is ON DELETE SET NULL here, which the
+-- constraint would refuse, but nothing deletes the group of a living calendar: only a channel is
+-- deleted by hand, for inactivity, with its space or with its last member, an account takes its direct
+-- messages and groups along, a meeting its own chat, and the purge deletes only what was marked so. A
+-- calendar's group is marked by the trigger of 0146, once the calendar itself is gone.
 ALTER TABLE calendars
   ADD COLUMN team_share_level text CHECK (team_share_level IN ('read', 'edit')),
   ADD COLUMN team_shared_at   timestamptz,

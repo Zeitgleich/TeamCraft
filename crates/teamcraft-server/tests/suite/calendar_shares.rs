@@ -450,7 +450,8 @@ mod team_offers {
     let guests = scene.ask(&app, &scene.gina).await;
     assert_eq!(guests.status, StatusCode::FORBIDDEN, "{}", guests.body);
 
-    // Asking gives nothing yet; the owner's devices hear of it.
+    // Asking gives nothing yet; the owner's devices hear of it, and nobody else's.
+    let mut readers_socket = ws::connect(&app, &scene.rita.user, &scene.rita.device).await;
     let mut socket = ws::connect(&app, &scene.olga.user, &scene.olga.device).await;
     for _ in 0..2 {
       let asked = scene.ask(&app, &scene.sam).await;
@@ -477,14 +478,34 @@ mod team_offers {
     let readers = scene.listed(&app, &scene.rita).await.unwrap();
     assert!(readers["team_share"].is_null(), "the owner's business: {readers}");
 
+    scene.ask(&app, &scene.bob).await;
     let let_in = scene.answer(&app, &scene.sam, "read").await;
     assert_eq!(let_in.status, StatusCode::OK, "{}", let_in.body);
-    assert_eq!(let_in.body["team_share"], json!({"level": "read"}));
+    assert_eq!(
+      let_in.body["team_share"],
+      json!({"level": "read", "requests": [scene.bob.id]})
+    );
     assert_eq!(
       scene.listed(&app, &scene.sam).await.unwrap()["share_level"],
       "read"
     );
     assert!(scene.offers(&app, &scene.sam).await.is_empty());
+
+    // Neither the request nor its answer is a change for somebody who has the calendar.
+    let cancelled = app
+      .delete(
+        &scene.bob.user,
+        &format!("/calendars/{}/share-request", scene.calendar),
+      )
+      .await;
+    assert_eq!(cancelled.status, StatusCode::NO_CONTENT);
+    let heard = ws::events(&mut readers_socket, Duration::from_millis(500)).await;
+    assert!(
+      !heard
+        .iter()
+        .any(|event| matches!(event, GatewayEvent::CalendarUpdate { .. })),
+      "{heard:?}"
+    );
 
     // The level of the offer is the level of everybody who came through it, and of nobody else.
     scene.offer(&app, "edit").await;
@@ -508,6 +529,29 @@ mod team_offers {
     let members = scene.group_members(&app).await;
     assert!(!members.contains(&scene.sam.id) && members.contains(&scene.rita.id));
     assert!(scene.listed(&app, &scene.rita).await.is_some());
+    app.stop().await;
+  }
+
+  /// The group of an offered calendar can't be deleted under it; with the calendar both go.
+  #[tokio::test]
+  async fn the_offer_and_the_group_go_with_the_calendar() {
+    let app = app!();
+    let scene = scene(&app).await;
+    scene.offer(&app, "read").await;
+    scene.ask(&app, &scene.sam).await;
+    let (group, _) = share_group(&app, &scene.olga.user, &scene.calendar).await;
+    let refused = app
+      .delete(&scene.olga.user, &format!("/conversations/{group}"))
+      .await;
+    assert!(refused.status.is_client_error(), "{}", refused.body);
+    assert!(scene.listed(&app, &scene.olga).await.is_some());
+    sqlx_exec(
+      &app,
+      &format!("DELETE FROM calendars WHERE id = {}", scene.calendar),
+    )
+    .await;
+    sqlx_exec(&app, &format!("DELETE FROM conversations WHERE id = {group}")).await;
+    assert!(scene.offers(&app, &scene.sam).await.is_empty());
     app.stop().await;
   }
 

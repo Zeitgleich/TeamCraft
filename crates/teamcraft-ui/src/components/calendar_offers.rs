@@ -66,7 +66,6 @@ pub fn CalendarOffersDialog() -> impl IntoView {
   read();
   view! {
     <Dialog title_key="calendar-offers-title">
-      <div class="modal-body">
         <p class="muted-text">{move || i18n.t("calendar-offers-hint")}</p>
         <ul class="settings-member-list" aria-label=move || i18n.t("calendar-offers-title")>
           <For each=move || offers.get() key=|offer| offer.calendar_id let:offer>
@@ -75,7 +74,7 @@ pub fn CalendarOffersDialog() -> impl IntoView {
         </ul>
         {move || match reading.get() {
           Reading::Running => view! {
-            <p class="hint" role="status"><span class="spinner" aria-hidden="true"></span>" "{move || i18n.t("calendar-offers-loading")}</p>
+            <p class="muted-text" role="status"><span class="spinner" aria-hidden="true"></span>" "{move || i18n.t("calendar-offers-loading")}</p>
           }
           .into_any(),
           Reading::Failed => view! {
@@ -91,12 +90,11 @@ pub fn CalendarOffersDialog() -> impl IntoView {
           }
           .into_any(),
           Reading::Done if offers.with(Vec::is_empty) => view! {
-            <p class="hint" role="status">{move || i18n.t("calendar-offers-empty")}</p>
+            <p class="muted-text" role="status">{move || i18n.t("calendar-offers-empty")}</p>
           }
           .into_any(),
           Reading::Done => ().into_any(),
         }}
-      </div>
       <footer class="modal-foot">
         <span class="grow"></span>
         <button type="button" class="btn" on:click=move |_| state.close_overlay()>{move || i18n.t("close")}</button>
@@ -170,7 +168,7 @@ fn OfferRow(hub: CalendarOffersHub, offer: CalendarOffer) -> impl IntoView {
         .into_any(),
         Standing::Added => view! { <span class="muted-text small">{move || i18n.t("calendar-offers-added")}</span> }.into_any(),
       }}
-      <p class="settings-member-note hint" role="status">
+      <p class="settings-member-note muted-text" role="status">
         {move || (standing.get() == Standing::Requested).then(|| i18n.t("calendar-offers-requested"))}
       </p>
       {move || pending.maybe_failure().map(|failure| view! {

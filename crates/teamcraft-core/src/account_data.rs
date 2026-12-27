@@ -1296,13 +1296,13 @@ pub fn draft_key(conversation: ConversationId, maybe_thread: Option<ThreadId>) -
   }
 }
 
-/// Per key, the entry with the later change wins; on a tie the removal wins (it is the safer
-/// outcome for personal data and keeps merging symmetric).
 /// The key of a [`TeamJoiner`].
 fn team_joiner_key(calendar: CalendarId, user: UserId) -> String {
   format!("{calendar}/{user}")
 }
 
+/// Per key, the entry with the later change wins; on a tie the removal wins (it is the safer
+/// outcome for personal data and keeps merging symmetric).
 fn merge_map<K: Ord + Clone, T: Clone>(
   local: &mut BTreeMap<K, Stamped<T>>,
   remote: &BTreeMap<K, Stamped<T>>,

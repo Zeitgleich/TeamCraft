@@ -289,7 +289,15 @@ fn TeamAccess(calendar: CalendarId, sharing: Memo<Sharing>) -> impl IntoView {
           .collect_view()}
       </select>
     </div>
-    <Show when=move || is_confirming.get() fallback=|| ()>
+    // What ends takes the place of what the offer does.
+    <Show
+      when=move || is_confirming.get()
+      fallback=move || view! {
+        <p class="muted-text" id="cal-share-team-hint">
+          {move || i18n.t(if is_waiting() { "calendar-people-team-waiting" } else { "calendar-people-team-hint" })}
+        </p>
+      }
+    >
       <div class="set-confirm" role="alertdialog" aria-labelledby="cal-share-team-question">
         <p id="cal-share-team-question">{move || i18n.t_count("calendar-people-team-end-question", joiners.get())}</p>
         <div class="set-confirm-actions">
@@ -305,9 +313,6 @@ fn TeamAccess(calendar: CalendarId, sharing: Memo<Sharing>) -> impl IntoView {
       </div>
     </Show>
     <ShareFailure pending=pending />
-    <p class="hint" id="cal-share-team-hint">
-      {move || i18n.t(if is_waiting() { "calendar-people-team-waiting" } else { "calendar-people-team-hint" })}
-    </p>
   }
 }
 
@@ -457,7 +462,7 @@ fn PersonRow(
         <span class="spinner" role="status" aria-label=move || i18n.t("action-running")></span>
       </Show>
       {controls}
-      {move || maybe_note().map(|key| view! { <p class="settings-member-note hint">{move || i18n.t(key)}</p> })}
+      {move || maybe_note().map(|key| view! { <p class="settings-member-note muted-text">{move || i18n.t(key)}</p> })}
       <ShareFailure pending=pending />
     </li>
   }

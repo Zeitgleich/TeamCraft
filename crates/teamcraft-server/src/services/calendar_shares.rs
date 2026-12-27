@@ -93,7 +93,7 @@ pub async fn set_share(
       if is_new && let Some(group) = calendar.maybe_conversation_id {
         announce_added_user(state, group, &user).await?;
       }
-      announce_change(state, id).await?;
+      announce_change_to(state, id, &[caller.user.id, user_id]).await?;
     },
     SetShareOutcome::Unchanged => {},
     SetShareOutcome::LimitReached => return Err(too_many_people(max)),
@@ -134,7 +134,7 @@ pub async fn remove_share(
     return Ok(());
   }
   announce_ended(state, &calendar, &[user_id]).await?;
-  announce_change(state, id).await
+  announce_change_to(state, id, &[owner]).await
 }
 
 /// Offers the caller's personal calendar to everyone in the team, or changes the level of the offer
@@ -169,7 +169,7 @@ pub async fn end_team_share(
     return Ok(());
   };
   announce_ended(state, &calendar, &ended).await?;
-  announce_change(state, id).await
+  announce_change_to(state, id, &[caller.user.id]).await
 }
 
 /// The calendars colleagues offer to everyone in the team and the caller hasn't added.
@@ -228,7 +228,7 @@ pub async fn request_share(
     .request_calendar_share(id, caller.user.id, max)
     .await?
   {
-    RequestShareOutcome::Requested => announce_change(state, id).await,
+    RequestShareOutcome::Requested => announce_to_owner(state, id).await,
     RequestShareOutcome::Unchanged => Ok(()),
     RequestShareOutcome::LimitReached => Err(too_many_people(max)),
     RequestShareOutcome::NotOffered => Err(ApiError::calendar_not_found()),
@@ -246,7 +246,7 @@ pub async fn cancel_request(
     .cancel_calendar_share_request(id, caller.user.id)
     .await?
   {
-    announce_change(state, id).await?;
+    announce_to_owner(state, id).await?;
   }
   Ok(())
 }
@@ -306,6 +306,36 @@ async fn announce_ended(
       version: calendar.version + 1,
     },
   );
+  Ok(())
+}
+
+/// Tells the owner who asked for the calendar, or doesn't any more: nothing changes for the people who
+/// have it, and when a whole team adds a calendar, telling them would make everybody's devices read
+/// their list again for everybody else.
+async fn announce_to_owner(state: &AppState, id: CalendarId) -> Result<(), ApiError> {
+  match state
+    .database
+    .get_calendar(id)
+    .await?
+    .map(|calendar| calendar.scope)
+  {
+    Some(CalendarScope::Personal(owner)) => announce_change_to(state, id, &[owner]).await,
+    _ => Ok(()),
+  }
+}
+
+/// Tells `users` that the calendar changed for them.
+async fn announce_change_to(state: &AppState, id: CalendarId, users: &[UserId]) -> Result<(), ApiError> {
+  if let Some(calendar) = state.database.get_calendar(id).await? {
+    state.hub.publish(
+      users.iter().copied(),
+      &GatewayEvent::CalendarUpdate {
+        calendar_id: id,
+        sync_token: sync_token(calendar.change_seq),
+        version: calendar.version,
+      },
+    );
+  }
   Ok(())
 }
 
