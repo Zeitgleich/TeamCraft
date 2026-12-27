@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::call_auth::{crypto_call_id, crypto_device_id};
-use teamcraft_crypto::call_recording::{RecordingState, SignedRecordingNotice};
+use teamcraft_crypto::call_recording::{ConsentAnswer, RecordingState, SignedRecordingNotice};
 
 #[test]
 fn a_secured_peer_sees_a_verified_recording_until_its_signed_stop() {
