@@ -61,6 +61,8 @@ pub mod download_speed;
 pub mod editor_doc;
 pub mod editor_lines;
 pub mod emoji_support;
+#[cfg(target_arch = "wasm32")]
+mod engine_parts;
 pub mod entry_actions;
 pub mod feed_motion;
 pub mod feedback;

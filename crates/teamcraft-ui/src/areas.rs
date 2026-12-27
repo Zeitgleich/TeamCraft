@@ -584,26 +584,26 @@ split! { app workspace_engine,
 }
 
 split! { app workspace_engine,
-  /// A new channel or member through the engine (`web_core::EnginePart::Workspace`), with the
+  /// A new channel or member through the engine (`engine_parts::EnginePart::Workspace`), with the
   /// commands of the workspace dialogs.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn workspace_action(
     client: &mut crate::web_core::WebClient,
     action: teamcraft_client_api::remote::ChatAction,
   ) -> Result<EngineRun<'_>, SplitLoaderError> {
-    Ok(Box::pin(crate::web_core::workspace_action(client, action)))
+    Ok(Box::pin(crate::engine_parts::workspace_action(client, action)))
   }
 }
 
 split! { app settings_engine,
-  /// A new recovery passphrase or key (`web_core::EnginePart::Settings`), which the security settings
+  /// A new recovery passphrase or key (`engine_parts::EnginePart::Settings`), which the security settings
   /// ask for.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn settings_action(
     client: &mut crate::web_core::WebClient,
     action: teamcraft_client_api::remote::ChatAction,
   ) -> Result<EngineRun<'_>, SplitLoaderError> {
-    Ok(Box::pin(crate::web_core::settings_action(client, action)))
+    Ok(Box::pin(crate::engine_parts::settings_action(client, action)))
   }
 }
 
@@ -697,7 +697,7 @@ split! { app engine,
   /// has none of it, and the desktop app's page never loads it (#2412).
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn member_rounds(
-    turn: crate::web_core::MemberRoundsTurn<'_>,
+    turn: crate::engine_parts::MemberRoundsTurn<'_>,
   ) -> Result<MemberRoundsRun<'_>, SplitLoaderError> {
     Ok(Box::pin(turn.upkeep.run_member_rounds(turn.client)))
   }
@@ -738,7 +738,7 @@ split! { app calendar_engine,
   /// calendars' engine module: a member's page loads it after its start, a meeting guest's never.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn calendar_round(
-    turn: crate::web_core::MemberRoundsTurn<'_>,
+    turn: crate::engine_parts::MemberRoundsTurn<'_>,
   ) -> Result<MemberRoundsRun<'_>, SplitLoaderError> {
     Ok(Box::pin(turn.upkeep.run_calendar_round(turn.client)))
   }
@@ -814,14 +814,14 @@ split! { app settings,
 }
 
 split! { app admin_engine,
-  /// The console's engine operations (`web_core::EnginePart::Admin`): the workspace's policy and
+  /// The console's engine operations (`engine_parts::EnginePart::Admin`): the workspace's policy and
   /// roster, and its operations on users and their chats.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn admin_action(
     client: &mut crate::web_core::WebClient,
     action: teamcraft_client_api::remote::ChatAction,
   ) -> Result<EngineRun<'_>, SplitLoaderError> {
-    Ok(Box::pin(crate::web_core::admin_action(client, action)))
+    Ok(Box::pin(crate::engine_parts::admin_action(client, action)))
   }
 }
 
