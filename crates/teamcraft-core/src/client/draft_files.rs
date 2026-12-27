@@ -113,7 +113,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     let id = upload.client_message_id.to_hex();
     let data = self.account_data();
-    if data.draft_files.get(&id).is_some_and(|entry| entry.is_removed) {
+    if data.has_left_draft(&id) {
       queue_abandon(&self.store, attachment.attachment_id)?;
       return self.forget_draft_upload(upload);
     }
@@ -188,7 +188,8 @@ pub(crate) fn draft_file_retention_days(store: &impl LocalStore) -> Option<u32> 
 /// Attaches `files` to the draft, each as its own pending upload under the ID the app chose (a
 /// fresh one without). Files the app wants sent on send ([`DraftFileTravel::OnSend`]), and files
 /// beyond what the drafts carry ([`MAX_DRAFT_FILES`], counting those still going up), stay on this
-/// device. A file its message took already (the send reached the core first) is not attached again.
+/// device. A file its message took already (the send reached the core first), or one that left the
+/// draft on another device meanwhile, is not attached again.
 #[cfg(feature = "ui")]
 pub fn attach_draft_files(
   store: &impl LocalStore,
@@ -209,7 +210,9 @@ pub fn attach_draft_files(
   let mut ids = Vec::with_capacity(files.len());
   for (index, (maybe_id, file)) in files.into_iter().enumerate() {
     let id = maybe_id.unwrap_or_else(ClientMessageId::random);
-    if sent.contains(&id.to_hex()) || pending_upload(store, conversation, id)?.is_some() {
+    let hex = id.to_hex();
+    if sent.contains(&hex) || data.has_left_draft(&hex) || pending_upload(store, conversation, id)?.is_some()
+    {
       continue;
     }
     let is_local = is_on_send || traveling >= MAX_DRAFT_FILES;

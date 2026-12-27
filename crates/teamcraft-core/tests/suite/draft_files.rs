@@ -11,7 +11,7 @@ use common::{Peer, TestClient, backend_of, link_device, run_commands, settle};
 use teamcraft_client_api::actions::{FileSource, MessagePriority, OutgoingFile, OutgoingMessage};
 use teamcraft_client_api::backend::ChatBackend;
 use teamcraft_client_api::drafts::{DraftFileState, DraftFileTravel};
-use teamcraft_client_api::model::Message;
+use teamcraft_client_api::model::{Message, MessageKind};
 use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::clock::ManualClock;
 use teamcraft_core::store::MemoryStore;
@@ -110,6 +110,50 @@ async fn a_file_removed_on_one_device_is_given_up_and_another_sends_without_it()
   assert!(server.kept_attachments().is_empty());
   settle(&mut [&mut bob]).await;
   let bob_ui = backend_of(&bob);
+  let received = last(&bob_ui, channel);
+  assert_eq!(received.body, "only the text");
+  assert!(bob_ui.message_extras(channel, &[received.id])[0].files.is_empty());
+}
+
+#[tokio::test]
+async fn a_file_picked_here_and_removed_elsewhere_is_neither_sent_nor_attached_again() {
+  let (server, mut phone, mut laptop, mut bob, channel) = setup(Some(30)).await;
+  // The laptop picked the file, so its composer still holds the bytes under the draft's ID.
+  let laptop_ui = ui_of(&laptop);
+  let picked = OutgoingFile {
+    maybe_draft_id: Some(teamcraft_proto::ClientMessageId::random().to_hex()),
+    ..file("draft.txt", b"maybe")
+  };
+  laptop_ui.attach_draft_files(channel, None, vec![picked.clone()], DraftFileTravel::WithDraft);
+  run(&mut laptop, &laptop_ui).await;
+  laptop.sync_account_data().await.unwrap();
+  phone.client.sync_account_data().await.unwrap();
+
+  let phone_ui = backend_of(&phone);
+  let on_phone = phone_ui.draft_files(channel, None);
+  phone_ui.remove_draft_file(channel, None, &on_phone[0].id);
+  run_commands(&mut phone, &phone_ui).await;
+  phone.client.sync_account_data().await.unwrap();
+  laptop.sync_account_data().await.unwrap();
+  assert!(laptop_ui.draft_files(channel, None).is_empty());
+
+  laptop_ui.attach_draft_files(channel, None, vec![picked.clone()], DraftFileTravel::WithDraft);
+  assert!(laptop_ui.draft_files(channel, None).is_empty(), "stays removed");
+
+  // Without text there is nothing to send: it stays unsent (#2820). With text, the text goes alone.
+  laptop_ui.send_message(message(channel, "", vec![picked.clone()]));
+  laptop_ui.send_message(message(channel, "only the text", vec![picked]));
+  run(&mut laptop, &laptop_ui).await;
+  assert!(server.kept_attachments().is_empty());
+  settle(&mut [&mut bob]).await;
+  let bob_ui = backend_of(&bob);
+  let sent: Vec<String> = bob_ui
+    .messages(channel, 0, bob_ui.message_count(channel))
+    .into_iter()
+    .filter(|message| !matches!(message.kind, MessageKind::System(_)))
+    .map(|message| message.body)
+    .collect();
+  assert_eq!(sent, ["only the text"], "no empty message");
   let received = last(&bob_ui, channel);
   assert_eq!(received.body, "only the text");
   assert!(bob_ui.message_extras(channel, &[received.id])[0].files.is_empty());
