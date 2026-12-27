@@ -1,12 +1,14 @@
 //! The server as the client core sees it: REST calls and the realtime gateway (docs/gateway.md).
 //!
 //! [`ServerApi`] has two implementations: [`HttpServerApi`] against the real `teamcraft-server` and
-//! [`fake::FakeServer`] in process for tests. Futures are not required to be `Send`, so the same
+//! `fake::FakeServer` in process for tests
+//! (only there and with the `test-support` feature, so no app carries it). Futures are not required to be `Send`, so the same
 //! code runs on a single-threaded browser executor.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod connect;
 pub mod dpop;
+#[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod fetch;
@@ -1445,6 +1447,8 @@ impl ApiError {
     }
   }
 
+  /// A refusal as the fake server and the tests make one.
+  #[cfg(any(test, feature = "test-support"))]
   pub(crate) fn status(status: u16, code: ErrorCode, message: impl Into<String>) -> Self {
     Self::Status {
       status,

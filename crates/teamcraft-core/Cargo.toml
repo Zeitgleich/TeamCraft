@@ -42,7 +42,9 @@ strict-channels = ["teamcraft-crypto/strict-channels"]
 avif = ["dep:mp4parse", "dep:rav1d", "dep:yuv", "dep:bytemuck"]
 # Tests against the running dev stack (README.md): server on 8081, Keycloak on 8080.
 integration = []
-# Test kits for other crates' tests (`api::black_hole`: Happy Eyeballs with a black-holed IPv6).
+# Test kits, for this and other crates' tests: the in-process fake server (`api::fake`) and
+# `api::black_hole` (Happy Eyeballs with a black-holed IPv6). Only ever a dev-dependency feature, so no
+# build of an app carries them (scripts/tests/test_no_fake_server_in_builds.py).
 test-support = []
 # Hooks for this crate's own tests (`client::test_hooks`): a modified client's commits in strict
 # channels (e2ee.md §4.6.2). Only ever a dev-dependency feature; no app turns it on.
@@ -239,9 +241,10 @@ crc32fast = "1.5.0"
 # Strict channels (e2ee.md §4.6.2, tests/suite/strict_channels.rs): the tests' leaves announce the
 # capability, which the apps don't yet (issue #1896); `test-hooks` plays apps from before (#1924).
 teamcraft-crypto = { path = "../teamcraft-crypto", features = ["strict-channels", "test-hooks"] }
-# This crate's own test hooks for its suite (`client::test_hooks`, tests/suite/strict_channels.rs):
-# a dev-dependency only, so no build of an app carries them.
-teamcraft-core = { path = ".", default-features = false, features = ["test-hooks"] }
+# This crate's own test hooks for its suite (`client::test_hooks`, tests/suite/strict_channels.rs)
+# and the fake server its tests and examples talk to: dev-dependencies only, so no build of an app
+# carries them.
+teamcraft-core = { path = ".", default-features = false, features = ["test-hooks", "test-support"] }
 tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
 # The call view the apps keep from the call events, for the roster tests (tests/suite/calls.rs).
 teamcraft-client-api = { path = "../teamcraft-client-api" }
@@ -281,3 +284,5 @@ sqlite-plugin = "0.11.0"
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 # Store and crypto round trips in headless Chromium (tests/web.rs).
 wasm-bindgen-test = "0.3.56"
+# The fake server, for those tests and examples/web_start_seed.rs.
+teamcraft-core = { path = ".", default-features = false, features = ["test-support"] }

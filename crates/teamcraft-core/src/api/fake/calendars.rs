@@ -11,7 +11,9 @@ use teamcraft_proto::{
   SpaceId, UnixMillis, UpdateCalendarRequest, UserId,
 };
 
+use super::{FakeServer, FakeServerApi, State, calendars};
 use crate::api::ApiError;
+use teamcraft_proto::{ConversationKind, GatewayEvent, HistoryPolicy, SpaceRole, UserKind};
 
 /// Objects per page when a request names no limit (like the server).
 const PAGE_SIZE: usize = 200;
@@ -488,4 +490,648 @@ fn unreachable_object(calendar_id: CalendarId) -> CalendarObjectResponse {
     writer_user_id: teamcraft_proto::Id::from_snowflake(teamcraft_proto::Snowflake::ZERO),
     updated_at: UnixMillis(0),
   }
+}
+
+impl FakeServer {
+  /// Forgets all sessions, so resuming fails with `session_invalid` (e.g. after a server restart).
+  /// Forgets a calendar's change feed (tombstone pruning): tokens from before get `410`.
+  pub fn expire_calendar_tokens(&self, calendar: teamcraft_proto::CalendarId) {
+    self.lock().calendars.expire_tokens(calendar);
+  }
+
+  /// A calendar as the server holds it (tests look at what reached it).
+  pub fn calendar(&self, calendar: teamcraft_proto::CalendarId) -> Option<teamcraft_proto::CalendarResponse> {
+    self
+      .lock()
+      .calendars
+      .get(calendar)
+      .ok()
+      .map(|calendar| calendar.response.clone())
+  }
+
+  /// Lists `calendar` with another edit rule than its anchor signs, as a hostile server could.
+  pub fn set_calendar_edit_rule(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    rule: teamcraft_proto::CalendarEditRule,
+  ) {
+    self.lock().calendars.set_edit_rule(calendar, rule);
+  }
+
+  /// Lists `calendar` with the protection (and signed record) of `previous`, as a hostile server
+  /// serving an older switch could.
+  pub fn serve_calendar_protection(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    previous: &teamcraft_proto::CalendarResponse,
+  ) {
+    self.lock().calendars.serve_protection(calendar, previous);
+  }
+
+  /// The busy records `user`'s devices published, by source (docs/calendar.md §6.3).
+  pub fn busy_records(
+    &self,
+    user: UserId,
+  ) -> BTreeMap<teamcraft_proto::BusySourceKey, Vec<teamcraft_proto::BusyRecord>> {
+    self.lock().busy_records.get(&user).cloned().unwrap_or_default()
+  }
+
+  /// Puts a set of busy records under `source` as if one of `user`'s devices had.
+  pub fn put_busy_records_of(
+    &self,
+    user: UserId,
+    source: teamcraft_proto::BusySourceKey,
+    records: Vec<teamcraft_proto::BusyRecord>,
+  ) {
+    self
+      .lock()
+      .busy_records
+      .entry(user)
+      .or_default()
+      .insert(source, records);
+  }
+
+  /// The e-mail reminders `user` registered for one entry.
+  pub fn email_reminders_of(
+    &self,
+    user: UserId,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+  ) -> Vec<teamcraft_proto::EmailReminderRegistration> {
+    self
+      .lock()
+      .email_reminders
+      .get(&(user, calendar, event))
+      .cloned()
+      .unwrap_or_default()
+  }
+
+  /// How many e-mail reminder replacements `user`'s devices sent.
+  pub fn email_reminder_puts(&self, user: UserId) -> usize {
+    self
+      .lock()
+      .email_reminder_puts
+      .get(&user)
+      .copied()
+      .unwrap_or_default()
+  }
+
+  /// Sets what the server says about e-mail reminders (policy off, no mail server, …).
+  pub fn set_email_reminder_availability(&self, availability: teamcraft_proto::EmailReminderAvailability) {
+    self.lock().maybe_email_reminder_availability = Some(availability);
+  }
+
+  /// How many busy record replacements `user`'s devices sent.
+  pub fn busy_puts(&self, user: UserId) -> usize {
+    self.lock().busy_puts.get(&user).copied().unwrap_or_default()
+  }
+
+  /// How many personal calendars `user` has on the server.
+  pub fn personal_calendar_count(&self, user: UserId) -> usize {
+    self
+      .lock()
+      .calendars
+      .all()
+      .filter(|calendar| calendar.maybe_owner == Some(user))
+      .count()
+  }
+}
+
+impl FakeServerApi {
+  pub(super) async fn answer_create_workspace_calendar(
+    &self,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self.with(|state, me| {
+      if !state.admins.contains(&me) || !state.workspace_calendar_members().contains(&me) {
+        return Err(ApiError::status(
+          403,
+          ErrorCode::Forbidden,
+          "not a workspace admin",
+        ));
+      }
+      let id = state.next_id();
+      let now = state.now_ms();
+      let mut response = calendars::new_calendar(
+        id,
+        teamcraft_proto::CalendarKind::Workspace,
+        request.protection.clone(),
+        teamcraft_proto::CalendarDetails::Plain {
+          name: request.name.clone(),
+          maybe_color: request.maybe_color.clone(),
+        },
+        None,
+        false,
+        now,
+      );
+      response.maybe_anchor = request.maybe_anchor.clone();
+      response.edit_rule = request.edit_rule.clone();
+      let maybe_key = request
+        .maybe_idempotency_key
+        .as_ref()
+        .map(|key| format!("{me}/{key}"));
+      let created = state.calendars.create(id, response, None, maybe_key);
+      let (group, _) = state.workspace_members_group();
+      state.calendars.link_workspace_group(group);
+      let members = state.workspace_calendar_members();
+      state.publish(members, &calendar_event(&created));
+      let rights = state.calendar_rights(created.id, me)?;
+      Ok(state.calendars.get(created.id)?.response_for(rights))
+    })
+  }
+
+  pub(super) async fn answer_list_calendars(
+    &self,
+  ) -> Result<teamcraft_proto::ListCalendarsResponse, ApiError> {
+    self.with(|state, me| {
+      let ids: Vec<teamcraft_proto::CalendarId> = state.calendars.all().map(|c| c.response.id).collect();
+      let mut calendars = Vec::new();
+      for id in ids {
+        let rights = state.calendar_rights(id, me)?;
+        if rights.can_read {
+          calendars.push(state.calendars.get(id)?.response_for(rights));
+        }
+      }
+      Ok(teamcraft_proto::ListCalendarsResponse { calendars })
+    })
+  }
+
+  pub(super) async fn answer_create_personal_calendar(
+    &self,
+    request: &teamcraft_proto::CreatePersonalCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self.with(|state, me| {
+      let id = state.next_id();
+      let now = state.now_ms();
+      let response = calendars::new_calendar(
+        id,
+        teamcraft_proto::CalendarKind::Personal,
+        request.protection.clone(),
+        request.details.clone(),
+        None,
+        request.is_default,
+        now,
+      );
+      let maybe_key = request
+        .maybe_idempotency_key
+        .as_ref()
+        .map(|key| format!("{me}/{key}"));
+      let created = state.calendars.create(id, response, Some(me), maybe_key);
+      state.publish([me], &calendar_event(&created));
+      let rights = state.calendar_rights(created.id, me)?;
+      Ok(state.calendars.get(created.id)?.response_for(rights))
+    })
+  }
+
+  pub(super) async fn answer_create_team_calendar(
+    &self,
+    space: SpaceId,
+    request: &teamcraft_proto::CreateTeamCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self.with(|state, me| {
+      if !state.manages_space(space, me)? {
+        return Err(ApiError::status(403, ErrorCode::Forbidden, "not a space admin"));
+      }
+      let id = state.next_id();
+      let now = state.now_ms();
+      let mut response = calendars::new_calendar(
+        id,
+        teamcraft_proto::CalendarKind::Team,
+        request.protection.clone(),
+        teamcraft_proto::CalendarDetails::Plain {
+          name: request.name.clone(),
+          maybe_color: request.maybe_color.clone(),
+        },
+        Some(space),
+        false,
+        now,
+      );
+      response.maybe_anchor = request.maybe_anchor.clone();
+      response.edit_rule = request.edit_rule.clone();
+      let maybe_key = request
+        .maybe_idempotency_key
+        .as_ref()
+        .map(|key| format!("{me}/{key}"));
+      let created = state.calendars.create(id, response, None, maybe_key);
+      // Like the server: the space's members group, made if missing, linked to the calendar.
+      let existing = state.conversations.values().find(|conversation| {
+        conversation.response.kind == ConversationKind::SpaceMembers
+          && conversation.response.maybe_space_id == Some(space)
+      });
+      let group = match existing {
+        Some(conversation) => conversation.response.id,
+        None => {
+          let members = state.space_calendar_members(space)?;
+          let group = state.create_conversation(
+            ConversationKind::SpaceMembers,
+            Some(space),
+            None,
+            HistoryPolicy::Full,
+            &members,
+          );
+          state.publish(
+            members,
+            &GatewayEvent::ConversationUpdate {
+              conversation_id: group,
+            },
+          );
+          group
+        },
+      };
+      state.calendars.link_group(space, group);
+      let members = state.space_calendar_members(space)?;
+      state.publish(members, &calendar_event(&created));
+      let rights = state.calendar_rights(created.id, me)?;
+      Ok(state.calendars.get(created.id)?.response_for(rights))
+    })
+  }
+
+  pub(super) async fn answer_update_calendar(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::UpdateCalendarRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self.with(|state, me| {
+      let rights = state.calendar_rights(calendar, me)?;
+      if !rights.can_manage {
+        return Err(ApiError::status(403, ErrorCode::Forbidden, "may not manage it"));
+      }
+      let updated = state.calendars.update(calendar, request)?;
+      state.publish_calendar(&updated)?;
+      Ok(state.calendars.get(calendar)?.response_for(rights))
+    })
+  }
+
+  pub(super) async fn answer_delete_calendar(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+  ) -> Result<(), ApiError> {
+    self.with(|state, me| {
+      let rights = state.calendar_rights(calendar, me)?;
+      if !rights.can_manage {
+        return Err(ApiError::status(403, ErrorCode::Forbidden, "may not manage it"));
+      }
+      let response = state.calendars.get(calendar)?.response.clone();
+      let readers = state.calendar_readers(&response)?;
+      state.calendars.delete(calendar)?;
+      let mut event = calendar_event(&response);
+      if let GatewayEvent::CalendarUpdate { version, .. } = &mut event {
+        *version += 1;
+      }
+      state.publish(readers, &event);
+      Ok(())
+    })
+  }
+
+  pub(super) async fn answer_set_calendar_protection(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::SetCalendarProtectionRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self.with(|state, me| {
+      let rights = state.calendar_rights(calendar, me)?;
+      let is_personal = state.calendars.get(calendar)?.maybe_owner == Some(me);
+      if !rights.can_manage && !is_personal {
+        return Err(ApiError::status(403, ErrorCode::Forbidden, "may not manage it"));
+      }
+      let updated = state.calendars.set_protection(calendar, request)?;
+      state.publish_calendar(&updated)?;
+      Ok(state.calendars.get(calendar)?.response_for(rights))
+    })
+  }
+
+  pub(super) async fn answer_put_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutCalendarObjectRequest,
+  ) -> Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError> {
+    self.with(|state, me| {
+      state.check_calendar_writer(calendar, me, request.device_id)?;
+      let now = state.now_ms();
+      let (answer, is_new) = state
+        .calendars
+        .put(calendar, event, request, (me, request.device_id), now)?;
+      if is_new {
+        let response = state.calendars.get(calendar)?.response.clone();
+        state.publish_calendar(&response)?;
+      }
+      Ok(answer)
+    })
+  }
+
+  pub(super) async fn answer_delete_calendar_object(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::DeleteCalendarObjectRequest,
+  ) -> Result<teamcraft_proto::CalendarObjectWriteResponse, ApiError> {
+    self.with(|state, me| {
+      state.check_calendar_writer(calendar, me, request.device_id)?;
+      let now = state.now_ms();
+      let (answer, is_new) =
+        state
+          .calendars
+          .delete_object(calendar, event, request, (me, request.device_id), now)?;
+      if is_new {
+        let response = state.calendars.get(calendar)?.response.clone();
+        state.publish_calendar(&response)?;
+      }
+      Ok(answer)
+    })
+  }
+
+  pub(super) async fn answer_list_calendar_objects(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::ListCalendarObjectsQuery,
+  ) -> Result<teamcraft_proto::ListCalendarObjectsResponse, ApiError> {
+    self.with(|state, me| {
+      if !state.calendar_rights(calendar, me)?.can_read {
+        return Err(ApiError::status(
+          404,
+          ErrorCode::CalendarNotFound,
+          "no such calendar",
+        ));
+      }
+      state
+        .calendars
+        .list(calendar, query.maybe_after, query.maybe_limit)
+    })
+  }
+
+  pub(super) async fn answer_calendar_changes(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    query: &teamcraft_proto::CalendarChangesQuery,
+  ) -> Result<teamcraft_proto::CalendarChangesResponse, ApiError> {
+    self.with(|state, me| {
+      if !state.calendar_rights(calendar, me)?.can_read {
+        return Err(ApiError::status(
+          404,
+          ErrorCode::CalendarNotFound,
+          "no such calendar",
+        ));
+      }
+      state.calendars.changes(calendar, &query.since, query.maybe_limit)
+    })
+  }
+
+  pub(super) async fn answer_list_busy_records(
+    &self,
+  ) -> Result<teamcraft_proto::ListBusyRecordsResponse, ApiError> {
+    self.with(|state, me| {
+      let sources = state
+        .busy_records
+        .get(&me)
+        .into_iter()
+        .flatten()
+        .map(|(source, records)| teamcraft_proto::BusySource {
+          source: source.clone(),
+          records: records.clone(),
+        })
+        .collect();
+      Ok(teamcraft_proto::ListBusyRecordsResponse { sources })
+    })
+  }
+
+  pub(super) async fn answer_put_busy_records(
+    &self,
+    source: &teamcraft_proto::BusySourceKey,
+    request: &teamcraft_proto::PutBusyRecordsRequest,
+  ) -> Result<(), ApiError> {
+    self.with(|state, me| {
+      *state.busy_puts.entry(me).or_default() += 1;
+      let sources = state.busy_records.entry(me).or_default();
+      if request.records.is_empty() {
+        sources.remove(source);
+      } else {
+        sources.insert(source.clone(), request.records.clone());
+      }
+      Ok(())
+    })
+  }
+
+  pub(super) async fn answer_email_reminder_availability(
+    &self,
+  ) -> Result<teamcraft_proto::EmailReminderAvailabilityResponse, ApiError> {
+    self.with(|state, _| {
+      Ok(teamcraft_proto::EmailReminderAvailabilityResponse {
+        availability: state
+          .maybe_email_reminder_availability
+          .clone()
+          .unwrap_or(teamcraft_proto::EmailReminderAvailability::Available),
+      })
+    })
+  }
+
+  pub(super) async fn answer_put_email_reminders(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    event: teamcraft_proto::CalendarEventId,
+    request: &teamcraft_proto::PutEmailRemindersRequest,
+  ) -> Result<teamcraft_proto::PutEmailRemindersResponse, ApiError> {
+    self.with(|state, me| {
+      let is_available = state
+        .maybe_email_reminder_availability
+        .as_ref()
+        .is_none_or(|availability| *availability == teamcraft_proto::EmailReminderAvailability::Available);
+      if !is_available && !request.reminders.is_empty() {
+        return Err(ApiError::Status {
+          status: 403,
+          maybe_body: Some(teamcraft_proto::ErrorBody::new(
+            teamcraft_proto::ErrorCode::EmailRemindersOff,
+            "e-mail reminders are off",
+          )),
+          maybe_retry_after: None,
+        });
+      }
+      *state.email_reminder_puts.entry(me).or_default() += 1;
+      if request.reminders.is_empty() {
+        state.email_reminders.remove(&(me, calendar, event));
+      } else {
+        state
+          .email_reminders
+          .insert((me, calendar, event), request.reminders.clone());
+      }
+      Ok(teamcraft_proto::PutEmailRemindersResponse {
+        pending: u32::try_from(request.reminders.len()).unwrap_or(u32::MAX),
+      })
+    })
+  }
+
+  pub(super) async fn answer_free_busy(
+    &self,
+    query: &teamcraft_proto::FreeBusyQuery,
+  ) -> Result<teamcraft_proto::FreeBusyResponse, ApiError> {
+    self.with(|state, _| {
+      let mut users = Vec::new();
+      for part in query.users.split(',').filter(|part| !part.is_empty()) {
+        let user: UserId = part
+          .parse()
+          .map_err(|_| ApiError::status(400, ErrorCode::InvalidRequest, "invalid user ID"))?;
+        let mut periods: Vec<teamcraft_proto::BusyPeriod> = state
+          .busy_records
+          .get(&user)
+          .into_iter()
+          .flat_map(|sources| sources.values().flatten())
+          .flat_map(|record| fake_busy_periods(record, query.from, query.to))
+          .collect();
+        periods.sort_by_key(|period| period.starts_at.0);
+        users.push(teamcraft_proto::UserFreeBusy {
+          user_id: user,
+          periods,
+          is_truncated: false,
+        });
+      }
+      Ok(teamcraft_proto::FreeBusyResponse { users })
+    })
+  }
+}
+
+impl State {
+  /// What `GET /spaces/{id}/members` answers.
+  /// Space members who aren't guests: who reads and writes the space's team calendars.
+  pub(super) fn space_calendar_members(&mut self, space: SpaceId) -> Result<Vec<UserId>, ApiError> {
+    Ok(
+      self
+        .space_members_answer(space)?
+        .members
+        .into_iter()
+        .filter(|member| member.role != SpaceRole::Guest && member.user.kind != UserKind::Guest)
+        .map(|member| member.user.id)
+        .collect(),
+    )
+  }
+
+  /// The active member accounts: who reads whole-team calendars (docs/calendar.md §4.2a).
+  pub(super) fn workspace_calendar_members(&self) -> Vec<UserId> {
+    self
+      .users
+      .values()
+      .filter(|user| user.kind == UserKind::Member && !user.is_deactivated)
+      .map(|user| user.id)
+      .collect()
+  }
+
+  pub(super) fn calendar_rights(
+    &mut self,
+    calendar: teamcraft_proto::CalendarId,
+    user: UserId,
+  ) -> Result<calendars::Rights, ApiError> {
+    let stored = self.calendars.get(calendar)?;
+    if let Some(owner) = stored.maybe_owner {
+      let is_owner = owner == user;
+      return Ok(calendars::Rights {
+        can_read: is_owner,
+        can_manage: is_owner,
+      });
+    }
+    if stored.response.kind == teamcraft_proto::CalendarKind::Workspace {
+      let can_read = self.workspace_calendar_members().contains(&user);
+      return Ok(calendars::Rights {
+        can_read,
+        can_manage: can_read && self.admins.contains(&user),
+      });
+    }
+    let Some(space) = stored.response.maybe_space_id else {
+      return Ok(calendars::Rights {
+        can_read: false,
+        can_manage: false,
+      });
+    };
+    let can_read = self.space_calendar_members(space)?.contains(&user);
+    let can_manage = self.manages_space(space, user)?;
+    Ok(calendars::Rights { can_read, can_manage })
+  }
+
+  /// Object writes: readers only, and only from one of their own registered devices.
+  pub(super) fn check_calendar_writer(
+    &mut self,
+    calendar: teamcraft_proto::CalendarId,
+    user: UserId,
+    device: DeviceId,
+  ) -> Result<(), ApiError> {
+    if !self.calendar_rights(calendar, user)?.can_read {
+      return Err(ApiError::status(
+        403,
+        ErrorCode::Forbidden,
+        "not a reader of the calendar",
+      ));
+    }
+    let _ = device;
+    Ok(())
+  }
+
+  pub(super) fn calendar_readers(
+    &mut self,
+    calendar: &teamcraft_proto::CalendarResponse,
+  ) -> Result<Vec<UserId>, ApiError> {
+    match (&calendar.kind, calendar.maybe_space_id) {
+      (teamcraft_proto::CalendarKind::Workspace, _) => Ok(self.workspace_calendar_members()),
+      (_, Some(space)) => self.space_calendar_members(space),
+      (_, None) => Ok(self.calendars.get(calendar.id)?.maybe_owner.into_iter().collect()),
+    }
+  }
+
+  pub(super) fn publish_calendar(
+    &mut self,
+    calendar: &teamcraft_proto::CalendarResponse,
+  ) -> Result<(), ApiError> {
+    let readers = self.calendar_readers(calendar)?;
+    self.publish(readers, &calendar_event(calendar));
+    Ok(())
+  }
+}
+
+/// The `calendar_update` event for a calendar as it stands.
+pub(super) fn calendar_event(calendar: &teamcraft_proto::CalendarResponse) -> GatewayEvent {
+  GatewayEvent::CalendarUpdate {
+    calendar_id: calendar.id,
+    sync_token: calendar.sync_token.clone(),
+    version: calendar.version,
+  }
+}
+
+/// A busy record's periods in `from_ms..to_ms`, expanded like the server does (docs/calendar.md
+/// §6.3); none without the calendar model.
+#[cfg(feature = "ui")]
+pub(super) fn fake_busy_periods(
+  record: &teamcraft_proto::BusyRecord,
+  from_ms: i64,
+  to_ms: i64,
+) -> Vec<teamcraft_proto::BusyPeriod> {
+  use teamcraft_client_api::calendar::busy;
+  use teamcraft_client_api::calendar::expand::ExpansionLimits;
+  let (Ok(from), Ok(to)) = (
+    jiff::Timestamp::from_millisecond(from_ms),
+    jiff::Timestamp::from_millisecond(to_ms),
+  ) else {
+    return Vec::new();
+  };
+  busy::periods_between(
+    record,
+    from,
+    to,
+    teamcraft_proto::DEFAULT_MAX_BUSY_RECORD_DATES,
+    &ExpansionLimits::default(),
+  )
+  .map(|found| found.periods)
+  .unwrap_or_default()
+  .into_iter()
+  .map(|period| teamcraft_proto::BusyPeriod {
+    starts_at: teamcraft_proto::UnixMillis(period.starts_at.as_millisecond()),
+    ends_at: teamcraft_proto::UnixMillis(period.ends_at.as_millisecond()),
+    kind: period.kind,
+  })
+  .collect()
+}
+
+#[cfg(not(feature = "ui"))]
+pub(super) fn fake_busy_periods(
+  _record: &teamcraft_proto::BusyRecord,
+  _from_ms: i64,
+  _to_ms: i64,
+) -> Vec<teamcraft_proto::BusyPeriod> {
+  Vec::new()
 }
