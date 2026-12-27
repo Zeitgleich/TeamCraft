@@ -50,6 +50,61 @@ final class NoteTypingTests: XCTestCase {
     XCTAssertEqual(typing.caret, 7)
   }
 
+  func testAFormattingPickedAtTheCaretGoesWithTheNextTypingOnly() {
+    let typing = self.typing("one ")
+    typing.toggle(.bold, over: [])
+    XCTAssertEqual(typing.active(over: []), [.bold])
+
+    typing.typed("one t", caret: 5)
+    typing.typed("one tw", caret: 6)
+
+    XCTAssertEqual(
+      sent,
+      [
+        .type(blockId: "b", base: "one ", text: "one t", marks: [CanvasMarkChange(mark: .bold, isOn: true)]),
+        .type(blockId: "b", base: "one t", text: "one tw", marks: []),
+      ])
+  }
+
+  func testAPickedFormattingIsGoneOnceTheCaretMoves() {
+    let typing = self.typing("one")
+    typing.toggle(.bold, over: [.bold])
+    XCTAssertEqual(typing.picked, [.bold: false])
+    typing.moved(to: 3..<3)
+    XCTAssertEqual(typing.picked, [.bold: false])
+    typing.moved(to: 1..<1)
+    XCTAssertEqual(typing.picked, [:])
+    // Twice is back to what the text has.
+    typing.toggle(.code, over: [])
+    typing.toggle(.code, over: [])
+    XCTAssertEqual(typing.picked, [:])
+    XCTAssertEqual(sent, [])
+  }
+
+  func testASelectionIsFormattedAndKeptWhenAnotherMemberTypes() {
+    let typing = self.typing("one two")
+    typing.moved(to: 4..<7)
+    typing.toggle(.italic, over: [])
+    XCTAssertEqual(
+      sent, [.toggleMark(blockId: "b", base: "one two", text: "one two", start: 4, end: 7, mark: .italic)])
+
+    typing.follow(block([run("so, one two")]), inFlight: 0, focusCaret: 0)
+    XCTAssertEqual(typing.selection, 8..<11)
+  }
+
+  func testTheCaretGoesBehindAnInsertedLink() {
+    let typing = self.typing("see ")
+    typing.setLink("https://example.com", label: "docs", hasLink: false)
+    typing.follow(
+      block([run("see "), run("docs", maybeLink: "https://example.com")]), inFlight: 0, focusCaret: 8)
+    XCTAssertEqual(typing.text, "see docs")
+    XCTAssertEqual(typing.selection, 8..<8)
+    XCTAssertEqual(typing.format.maybeLink, "https://example.com")
+
+    typing.removeLink()
+    XCTAssertEqual(sent.last, .removeLink(blockId: "b", base: "see docs", text: "see docs", start: 8, end: 8))
+  }
+
   func testFormattingMovesWithTheTyping() {
     let runs = [run("ask "), run("@Bob", maybeMention: "2")]
     let spans = ChannelNotes.spans(runs, in: "I ask @Bob")
@@ -64,9 +119,9 @@ final class NoteTypingTests: XCTestCase {
     CanvasBlockItem(id: "b", kind: kind, runs: runs, isChecked: false, number: 0, maybeFile: nil)
   }
 
-  private func run(_ text: String, maybeMention: String? = nil) -> CanvasRunItem {
+  private func run(_ text: String, maybeLink: String? = nil, maybeMention: String? = nil) -> CanvasRunItem {
     CanvasRunItem(
-      text: text, isBold: false, isItalic: false, isStrike: false, isCode: false, maybeLink: nil,
+      text: text, isBold: false, isItalic: false, isStrike: false, isCode: false, maybeLink: maybeLink,
       maybeMention: maybeMention)
   }
 }

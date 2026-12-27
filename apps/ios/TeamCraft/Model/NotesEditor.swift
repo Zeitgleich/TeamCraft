@@ -132,15 +132,19 @@ final class NotesEditor {
 final class NoteTyping {
   private(set) var block: CanvasBlockItem
   private(set) var text: String
-  /// Where the caret is in `text` (UTF-16 units).
-  private(set) var caret: Int
+  /// What is selected in `text` (UTF-16 units); empty at a caret.
+  private(set) var selection: Range<Int>
+  /// Formatting switched on or off at the caret, for the text typed next; gone once the caret moves.
+  private(set) var picked: [CanvasInlineMark: Bool] = [:]
+  /// Counts the times the field takes the keyboard back, after a sheet that had it.
+  private(set) var focusRequests = 0
   /// While the keyboard composes (Japanese, Chinese, Korean) its text isn't replaced.
   @ObservationIgnored var isComposing = false
 
   /// The block's text as the own edits left it: what the next one starts from.
   @ObservationIgnored private var synced: String
-  /// A picked mention isn't in the page yet: its answer says where the caret goes.
-  private var isMentioning = false
+  /// The core puts text in (a mention, a link) and its answer says where the caret goes.
+  private(set) var awaitsCaret = false
   @ObservationIgnored private let send: (CanvasEdit) -> Void
 
   init(block: CanvasBlockItem, caret: Int, send: @escaping (CanvasEdit) -> Void) {
@@ -148,26 +152,44 @@ final class NoteTyping {
     let shown = ChannelNotes.plain(block.runs)
     text = shown
     synced = shown
-    self.caret = min(max(caret, 0), shown.utf16.count)
+    let place = min(max(caret, 0), shown.utf16.count)
+    selection = place..<place
     self.send = send
   }
 
+  /// The caret, or the end of the selection.
+  var caret: Int { selection.upperBound }
+
   /// The name being typed after an `@`, and where the `@` is.
   var maybeMentionQuery: (query: String, start: UInt32)? {
-    guard block.kind != .code, !isMentioning else { return nil }
+    guard block.kind != .code, !awaitsCaret, selection.isEmpty else { return nil }
     return ChannelNotes.mentionQuery(text, caret: caret, runs: block.runs)
   }
 
-  func moved(caret: Int) {
-    if self.caret != caret { self.caret = caret }
+  /// The formatting and the link at the selection, as the page has them.
+  var format: CanvasFormatItem {
+    canvasFormatAt(
+      runs: block.runs, text: text, start: UInt32(selection.lowerBound), end: UInt32(selection.upperBound))
   }
+
+  func moved(to selection: Range<Int>) {
+    guard self.selection != selection else { return }
+    self.selection = selection
+    picked = [:]
+  }
+
+  func takeKeyboard() { focusRequests += 1 }
 
   /// The user typed: Return splits the block (in code it is a line break).
   func typed(_ next: String, caret: Int) {
-    self.caret = caret
+    selection = caret..<caret
     text = next
     guard next != synced else { return }
-    isMentioning = false
+    awaitsCaret = false
+    let marks = CanvasInlineMark.ordered.compactMap { mark in
+      picked[mark].map { CanvasMarkChange(mark: mark, isOn: $0) }
+    }
+    picked = [:]
     if block.kind != .code, let lineBreak = next.firstIndex(where: \.isNewline) {
       // The first line break splits the block; further ones (a paste) become spaces.
       let split = next[..<lineBreak].utf16.count
@@ -177,20 +199,56 @@ final class NoteTyping {
       send(.enter(blockId: block.id, base: synced, text: joined, caret: UInt32(split)))
       synced = joined
       text = joined
-      self.caret = split
+      selection = split..<split
       return
     }
-    send(.type(blockId: block.id, base: synced, text: next))
+    send(.type(blockId: block.id, base: synced, text: next, marks: marks))
     synced = next
   }
 
   /// The user picked a member for the `@` they type.
   func mention(_ userId: String) {
     guard let typed = maybeMentionQuery else { return }
-    isMentioning = true
+    awaitsCaret = true
     send(
       .mention(
         blockId: block.id, base: synced, text: text, start: typed.start, caret: UInt32(caret), userId: userId))
+  }
+
+  /// What the buttons show as on: the formatting of the text there (`inText`) and what was picked over it.
+  func active(over inText: [CanvasInlineMark]) -> Set<CanvasInlineMark> {
+    Set(CanvasInlineMark.ordered.filter { picked[$0] ?? inText.contains($0) })
+  }
+
+  /// A formatting button: formats the selection, or with only a caret what is typed next.
+  func toggle(_ mark: CanvasInlineMark, over inText: [CanvasInlineMark]) {
+    guard selection.isEmpty else {
+      send(
+        .toggleMark(
+          blockId: block.id, base: synced, text: text, start: UInt32(selection.lowerBound),
+          end: UInt32(selection.upperBound), mark: mark))
+      return
+    }
+    let isOn = !(picked[mark] ?? inText.contains(mark))
+    // Back to what the text there has anyway: nothing picked.
+    picked[mark] = isOn == inText.contains(mark) ? nil : isOn
+  }
+
+  /// Links the selection, or puts `label` in at the caret; without one the link there gets the new
+  /// address.
+  func setLink(_ url: String, label: String, hasLink: Bool) {
+    awaitsCaret = selection.isEmpty && !hasLink
+    send(
+      .setLink(
+        blockId: block.id, base: synced, text: text, start: UInt32(selection.lowerBound),
+        end: UInt32(selection.upperBound), url: url, label: label))
+  }
+
+  func removeLink() {
+    send(
+      .removeLink(
+        blockId: block.id, base: synced, text: text, start: UInt32(selection.lowerBound),
+        end: UInt32(selection.upperBound)))
   }
 
   /// The page's block now; `focusCaret` is where the core's last edit put the caret.
@@ -199,13 +257,24 @@ final class NoteTyping {
     guard inFlight == 0, !isComposing else { return }
     let shown = ChannelNotes.plain(block.runs)
     if shown != synced, text == synced {
-      let moved = isMentioning ? focusCaret : Int(canvasCaretAfter(old: synced, new: shown, caret: UInt32(caret)))
+      let old = synced
+      let place = { (at: Int) in
+        let moved = self.awaitsCaret ? focusCaret : Int(canvasCaretAfter(old: old, new: shown, caret: UInt32(at)))
+        return min(max(moved, 0), shown.utf16.count)
+      }
+      let start = place(selection.lowerBound)
+      let end = max(place(selection.upperBound), start)
       synced = shown
       text = shown
-      caret = min(max(moved, 0), shown.utf16.count)
+      selection = start..<end
     }
-    isMentioning = false
+    awaitsCaret = false
   }
+}
+
+extension CanvasInlineMark {
+  /// In the order of the buttons.
+  static let ordered: [CanvasInlineMark] = [.bold, .italic, .strike, .code]
 }
 
 extension AppModel {

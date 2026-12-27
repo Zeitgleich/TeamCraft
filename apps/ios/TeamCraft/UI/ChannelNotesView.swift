@@ -457,7 +457,7 @@ private struct NoteField: View {
   }
 
   var body: some View {
-    NoteTextView(typing: typing, text: typing.text, block: typing.block)
+    NoteTextView(typing: typing, text: typing.text, block: typing.block, focusRequests: typing.focusRequests)
       .onAppear { editor.maybeTyping = typing }
       .onDisappear {
         if editor.maybeTyping === typing { editor.maybeTyping = nil }
@@ -473,8 +473,8 @@ private struct NoteField: View {
   }
 }
 
-/// What the user needs while typing, above the keyboard: the members after an `@`, the block's menu
-/// and "Done".
+/// What the user needs while typing, above the keyboard: the members after an `@`, the block's menu,
+/// the formatting and "Done".
 private struct NoteTypingBar: View {
   let block: CanvasBlockItem
   let blocks: [CanvasBlockItem]
@@ -495,7 +495,12 @@ private struct NoteTypingBar: View {
       }
       HStack {
         NoteBlockMenu(block: block, blocks: blocks, editor: editor)
-        Spacer()
+        // Code has no formatting.
+        if let typing = editor.maybeTyping, typing.block.kind != .code {
+          NoteFormatBar(typing: typing)
+        } else {
+          Spacer()
+        }
         Button("channel_notes_done") { editor.stopEditing() }
       }
       .frame(minHeight: 44)
