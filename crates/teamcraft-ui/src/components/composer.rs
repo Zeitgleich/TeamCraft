@@ -1,3 +1,5 @@
+mod draft_files;
+
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -68,6 +70,8 @@ use crate::tab_handover::PERSIST_DRAFTS_EVENT;
 use crate::unread_divider::DividerEvent;
 use crate::viewport::is_touch_primary;
 use crate::voice_recorder::{ComposerKey, VoiceRecorder};
+
+use self::draft_files::{draft_upload, from_draft, is_sendable, new_draft_id, status_key};
 
 /// How long typing pauses before the draft is stored.
 const DRAFT_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
@@ -2658,28 +2662,6 @@ fn pending_file_in_shell(file: ShellFile) -> PendingFile {
   }
 }
 
-/// Whether a draft's file goes out with the message: not one that failed or expired.
-fn is_sendable(item: &DraftFileItem) -> bool {
-  matches!(
-    item.state,
-    DraftFileState::Ready | DraftFileState::Uploading | DraftFileState::OnThisDevice
-  )
-}
-
-/// What a draft's file's chip says about it, for one that won't go out.
-fn status_key(state: &DraftFileState) -> Option<&'static str> {
-  match state {
-    DraftFileState::Failed | DraftFileState::Unknown => Some("composer-draft-file-failed"),
-    DraftFileState::Expired => Some("composer-draft-file-expired"),
-    DraftFileState::Ready | DraftFileState::Uploading | DraftFileState::OnThisDevice => None,
-  }
-}
-
-/// A fresh ID for a file attached to the draft (the core's draft file IDs are of this form).
-fn new_draft_id() -> String {
-  ClientMessageId::random().to_hex()
-}
-
 /// Sends `message` once its large files are handed over: `handovers` belong to the last of its
 /// files, in order, which are stand-ins until then. A file that can't be handed over is left out
 /// and `report`ed by name; a message left with nothing to send is taken back from the feed.
@@ -2711,42 +2693,6 @@ async fn send_after_handover(
     state.try_write(|backend| backend.withdraw_before_send(&message));
   } else {
     state.try_write(|backend| backend.send_message(message));
-  }
-}
-
-/// What the core reads a file of the draft from, as it is attached (`None`: a large file that is
-/// handed over first).
-fn draft_upload(file: &PendingFile) -> Option<OutgoingFile> {
-  let source = match (&file.content, &file.maybe_staged) {
-    (FileContent::Read(_) | FileContent::Large(_), Some(staged)) => staged.clone(),
-    (FileContent::Read(bytes), None) if !large_files::stages_every_file() => FileSource::Bytes {
-      bytes: bytes.to_vec(),
-    },
-    (FileContent::Read(_) | FileContent::Large(_), None) | (FileContent::Reading(_), _) => return None,
-  };
-  Some(OutgoingFile {
-    file_name: file.name.clone(),
-    media_type: file.media_type.clone(),
-    source,
-    maybe_thumbnail: file.maybe_thumbnail.clone(),
-    maybe_duration_ms: file.maybe_duration_ms,
-    maybe_waveform: None,
-    maybe_draft_id: Some(file.draft_id.clone()),
-    maybe_motion: None,
-  })
-}
-
-/// A file attached on another device (or before this composer opened), sent from the draft.
-fn from_draft(item: &DraftFileItem) -> OutgoingFile {
-  OutgoingFile {
-    file_name: item.file_name.clone(),
-    media_type: item.media_type.clone(),
-    source: FileSource::Draft { id: item.id.clone() },
-    maybe_thumbnail: None,
-    maybe_duration_ms: None,
-    maybe_waveform: None,
-    maybe_draft_id: None,
-    maybe_motion: None,
   }
 }
 
