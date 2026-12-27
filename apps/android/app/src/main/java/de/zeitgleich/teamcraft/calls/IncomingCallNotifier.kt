@@ -15,6 +15,9 @@ import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.notifications.NotificationChannels
+import de.zeitgleich.teamcraft.notifications.NotificationPrivacy
+import de.zeitgleich.teamcraft.notifications.limitedNotification
+import de.zeitgleich.teamcraft.notifications.namelessNotification
 import de.zeitgleich.teamcraft.ui.MainActivity
 
 /**
@@ -25,9 +28,10 @@ import de.zeitgleich.teamcraft.ui.MainActivity
 class IncomingCallNotifier(private val context: Context) {
   private val manager = NotificationManagerCompat.from(context)
 
-  fun show(ring: IncomingRing) {
+  fun show(ring: IncomingRing, privacy: NotificationPrivacy) {
     if (!canPost()) return
-    val notification = if (ring.isVerified) callNotification(ring) else unverifiedNotification(ring)
+    val shown = ring.limitedTo(privacy, context.getString(R.string.app_name))
+    val notification = if (ring.isVerified) callNotification(shown, privacy) else unverifiedNotification(shown, privacy)
     // Rings until answered, declined or cancelled, like a phone call.
     notification.flags = notification.flags or Notification.FLAG_INSISTENT
     try {
@@ -52,7 +56,7 @@ class IncomingCallNotifier(private val context: Context) {
   fun showJoinFailed(failure: JoinFailure) {
     if (!canPost()) return
     val text = context.getString(failure.text)
-    val notification = NotificationCompat.Builder(context, NotificationChannels.CALLS)
+    val notification = namelessNotification(context, NotificationChannels.CALLS)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(context.getString(R.string.call_join_failed_title))
       .setContentText(text)
@@ -68,7 +72,7 @@ class IncomingCallNotifier(private val context: Context) {
     }
   }
 
-  private fun callNotification(ring: IncomingRing): Notification {
+  private fun callNotification(ring: IncomingRing, privacy: NotificationPrivacy): Notification {
     val caller = Person.Builder()
       .setName(ring.maybeCallerName ?: ring.displayName)
       .setImportant(true)
@@ -81,7 +85,7 @@ class IncomingCallNotifier(private val context: Context) {
       Intent(context, CallActionReceiver::class.java).setAction(CallActionReceiver.ACTION_DECLINE),
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
-    return NotificationCompat.Builder(context, NotificationChannels.INCOMING_CALLS)
+    return limitedNotification(context, NotificationChannels.INCOMING_CALLS, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(ring.displayName)
       .setContentText(context.getString(R.string.call_incoming))
@@ -101,9 +105,9 @@ class IncomingCallNotifier(private val context: Context) {
    * A ring for a conversation the device doesn't know: it rings, but answering needs the app
    * (tapping opens it), so the server alone can't make the phone join a call.
    */
-  private fun unverifiedNotification(ring: IncomingRing): Notification {
+  private fun unverifiedNotification(ring: IncomingRing, privacy: NotificationPrivacy): Notification {
     val open = openApp()
-    return NotificationCompat.Builder(context, NotificationChannels.INCOMING_CALLS)
+    return limitedNotification(context, NotificationChannels.INCOMING_CALLS, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(ring.displayName)
       .setContentText(context.getString(R.string.call_incoming))

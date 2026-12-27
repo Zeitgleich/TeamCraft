@@ -371,10 +371,16 @@ pub trait ChatBackend {
   /// member whose app signs in with another account than the noted one. Needs
   /// [`Self::can_sign_workspace`].
   fn forget_provider_account(&self, _user: UserId) {}
-  /// What desktop and browser notifications may show (the verified workspace policy). A backend
-  /// that does not know the policy answers with the strictest mode.
+  /// What desktop and browser notifications may show (the verified workspace policy); `None` while
+  /// the backend doesn't know it.
+  fn maybe_push_content_mode(&self) -> Option<teamcraft_proto::PushContentMode> {
+    None
+  }
+  /// [`Self::maybe_push_content_mode`], the strictest mode while it isn't known.
   fn push_content_mode(&self) -> teamcraft_proto::PushContentMode {
-    teamcraft_proto::PushContentMode::Generic
+    self
+      .maybe_push_content_mode()
+      .unwrap_or(teamcraft_proto::PushContentMode::Generic)
   }
   /// The owners of the roster this device verified (admin.md §2.3); `None` when the backend has
   /// verified none.

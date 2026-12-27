@@ -20,32 +20,32 @@ use leptos::leptos_dom::helpers::{TimeoutHandle, set_timeout_with_handle};
 use leptos::prelude::*;
 use teamcraft_client_api::actions::{MessagePriority, OutgoingMessage};
 use teamcraft_client_api::activity::{JoinRequest, JoinRequestStanding};
-use teamcraft_client_api::call_window::CallWindow;
+use teamcraft_client_api::call_window::{CallWindow, CallWindowTheme};
 use teamcraft_client_api::live::LiveMeetingNoticeDismissal;
 use teamcraft_client_api::os_notify::{
   NOTIFICATION_ACTION_EVENT, NotificationAction, NotificationActionEvent, NotificationButton,
-  NotificationPicture, NotificationSound, NotificationTag, OsNotification, OsNotificationKind, ReplyField,
-  TagTarget,
+  NotificationPicture, NotificationTag, OsNotificationKind, ReplyField, TagTarget,
 };
 use teamcraft_proto::{CanvasPageId, PushContentMode};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
 use crate::auth::tauri;
+use crate::backend::Backend;
 use crate::call_alerts::{
-  CallAlert, CallAlerts, RingDecision, RingInput, decide_missed, decide_ring, decide_ring_unknown,
-  may_name_names, ring_end,
+  CallAlert, CallAlerts, RingDecision, RingInput, decide_missed, decide_ring, decide_ring_unknown, ring_end,
 };
 use crate::calls::{CallKind, CallPhase, CallRequest, IncomingCall};
 use crate::clock::{local_utc_offset_minutes, now_ms};
 use crate::i18n::I18n;
 use crate::join_request_alerts::{AlertChanges, JoinRequestAlerts, tag as join_request_tag};
+use crate::limited_notification::{self, LimitedNotification, Words};
 use crate::meeting_reminders::{
   DueReminder, FiredReminders, ReminderKind, ReminderSchedule, ReminderSettings,
 };
 use crate::meetings::MeetingsHub;
 use crate::message_sounds::{MessageSounds, notification_sound};
-use crate::model::{ConversationId, PageMention, TimestampMs, UserId};
+use crate::model::{ConversationId, PageMention, TimestampMs, User, UserId};
 use crate::notification_pictures::picture_of;
 use crate::notifier::{
   Decision, NotificationTitle, Notifier, PageMentionWatch, PictureSubject, ReadWatcher, all_conversations,
@@ -70,6 +70,8 @@ const FIRED_REMINDERS_KEY: &str = "teamcraft.meeting_reminders.";
 const TAB_FOCUS_KEY: &str = "teamcraft.focused_conversation.";
 /// Storage key prefix of the join requests this device notified about; the user ID follows.
 const JOIN_REQUESTS_KEY: &str = "teamcraft.join_request_alerts.";
+/// The incoming-call window's avatar colour when the policy hides who calls.
+const UNNAMED_CALLER_HUE: u16 = 0;
 
 /// Ringing calls of this device, shared by the watcher and the call handler (which tells it when
 /// the user accepted or declined here).
@@ -80,6 +82,7 @@ pub struct CallAlertsCell(StoredValue<CallAlerts, LocalStorage>);
 pub fn start(state: AppState, i18n: I18n) {
   let calls = CallAlertsCell(StoredValue::new_local(CallAlerts::default()));
   provide_context(calls);
+  limited_notification::watch_policy(state);
   watch_messages(state, i18n, MessageSounds::provide());
   watch_join_requests(state, i18n);
   // The browser rings too (#2492): before, only the desktop watched for ringing calls, so a call
@@ -161,8 +164,8 @@ fn watch_messages(state: AppState, i18n: I18n, sounds: MessageSounds) {
       sounds.on_notifications(&prefs, is_in_call);
     }
     let sound = notification_sound(prefs.message_sound);
+    let mode = state.read(|backend| backend.push_content_mode());
     for notification in notifications {
-      let is_generic = notification.title == NotificationTitle::Generic;
       // A source's name always says it's a bot.
       let shown = |name: &String| {
         if notification.is_source {
@@ -171,42 +174,40 @@ fn watch_messages(state: AppState, i18n: I18n, sounds: MessageSounds) {
           name.clone()
         }
       };
-      let title = match &notification.title {
-        NotificationTitle::Generic => i18n.t("notify-new-message"),
-        NotificationTitle::Sender(name) => shown(name),
-        NotificationTitle::InChannel { sender, channel } => i18n.t_with(
-          "notify-in-channel",
-          &[("name", &shown(sender)), ("channel", channel)],
-        ),
-        NotificationTitle::ThreadReply { sender } => {
-          i18n.t_with("notify-thread-reply", &[("name", &shown(sender))])
+      let named = || Words {
+        title: match &notification.title {
+          NotificationTitle::Sender(name) => shown(name),
+          NotificationTitle::InChannel { sender, channel } => i18n.t_with(
+            "notify-in-channel",
+            &[("name", &shown(sender)), ("channel", channel)],
+          ),
+          NotificationTitle::ThreadReply { sender } => {
+            i18n.t_with("notify-thread-reply", &[("name", &shown(sender))])
+          },
         },
+        // Without the text the body says what happened; with neither, the title does.
+        maybe_body: Some(i18n.t("notify-new-message")),
+        maybe_picture: state.read(|backend| picture_of(backend, notification.picture)),
       };
-      // A generic notification is only its title; otherwise the fallback body says what happened.
-      let maybe_body = notification
-        .body
-        .or_else(|| (!is_generic).then(|| i18n.t("notify-new-message")));
       // Browsers have no text field in notifications.
       let maybe_reply = (notification.can_reply && tauri::is_available()).then(|| ReplyField {
         placeholder: i18n.t("notify-reply-placeholder"),
         send_label: i18n.t("notify-action-send"),
       });
-      let maybe_picture = notification
-        .maybe_picture
-        .and_then(|subject| state.read(|backend| picture_of(backend, subject)));
-      let shown = OsNotification {
-        tag: NotificationTag::conversation(notification.conversation),
-        kind: OsNotificationKind::Message,
-        title,
-        maybe_body,
-        actions: vec![button(
-          NotificationAction::MarkRead,
-          i18n.t("notify-action-mark-read"),
-        )],
-        maybe_reply,
-        maybe_picture,
-        sound,
-      };
+      let shown = LimitedNotification::new(
+        &mode,
+        NotificationTag::conversation(notification.conversation),
+        OsNotificationKind::Message,
+        i18n.t("notify-new-message"),
+      )
+      .with_names(named)
+      .with_text(|| notification.body.clone())
+      .with_actions(vec![button(
+        NotificationAction::MarkRead,
+        i18n.t("notify-action-mark-read"),
+      )])
+      .with_reply(maybe_reply)
+      .with_sound(sound);
       leptos::task::spawn_local(async move { tauri::show_notification(&shown).await });
     }
   });
@@ -230,7 +231,7 @@ fn page_mention_notifications(
   state: AppState,
   i18n: I18n,
   mentioned: Vec<PageMention>,
-) -> Vec<OsNotification> {
+) -> Vec<LimitedNotification> {
   let prefs = state.settings.prefs.get_untracked().notifications;
   let me = state.me();
   let current = state.current_conversation_id();
@@ -253,31 +254,27 @@ fn page_mention_notifications(
       ) {
         return None;
       }
-      let is_generic = matches!(mode, PushContentMode::Generic | PushContentMode::Unknown(_));
-      let (title, maybe_body, maybe_picture) = if is_generic {
-        (i18n.t("notify-new-message"), None, None)
-      } else {
+      let named = || {
         let sender = state
           .read(|backend| backend.user(mention.by))
           .map(|user| user.display_name)
           .unwrap_or_default();
         let subject = picture_subject(&conversation, mention.by);
-        (
-          conversation.name.clone(),
-          Some(i18n.t_with("notify-mentioned-in-notes", &[("name", &sender)])),
-          state.read(|backend| picture_of(backend, subject)),
-        )
+        Words {
+          title: conversation.name.clone(),
+          maybe_body: Some(i18n.t_with("notify-mentioned-in-notes", &[("name", &sender)])),
+          maybe_picture: state.read(|backend| picture_of(backend, subject)),
+        }
       };
-      Some(OsNotification {
-        tag: NotificationTag::notes(conversation.id, mention.maybe_page.as_ref()),
-        kind: OsNotificationKind::Message,
-        title,
-        maybe_body,
-        actions: Vec::new(),
-        maybe_reply: None,
-        maybe_picture,
-        sound,
-      })
+      let notification = LimitedNotification::new(
+        &mode,
+        NotificationTag::notes(conversation.id, mention.maybe_page.as_ref()),
+        OsNotificationKind::Message,
+        i18n.t("notify-new-message"),
+      )
+      .with_names(named)
+      .with_sound(sound);
+      Some(notification)
     })
     .collect()
 }
@@ -312,10 +309,17 @@ fn watch_join_requests(state: AppState, i18n: I18n) {
     if changes == AlertChanges::default() {
       return;
     }
-    let shown: Vec<OsNotification> = changes
+    let mode = state.read(|backend| backend.push_content_mode());
+    let shown: Vec<LimitedNotification> = changes
       .new
       .iter()
-      .map(|request| join_request_notification(state, i18n, request))
+      .map(|request| {
+        state.read(|backend| {
+          join_request_notification(i18n, request, &mode, || {
+            named_join_request(backend, i18n, request)
+          })
+        })
+      })
       .collect();
     let gone = changes.gone;
     leptos::task::spawn_local(async move {
@@ -329,34 +333,49 @@ fn watch_join_requests(state: AppState, i18n: I18n) {
   });
 }
 
-fn join_request_notification(state: AppState, i18n: I18n, request: &JoinRequest) -> OsNotification {
-  let channel = state
-    .read(|backend| backend.conversation(request.conversation))
-    .map(|conversation| format!("#{}", conversation.name))
-    .unwrap_or_default();
+/// The answers are only there with the names: nobody decides about a person they can't see. Without
+/// them a click opens Activity.
+fn join_request_notification(
+  i18n: I18n,
+  request: &JoinRequest,
+  mode: &PushContentMode,
+  named: impl FnOnce() -> Words,
+) -> LimitedNotification {
   let mut actions = Vec::new();
-  if request.standing == JoinRequestStanding::Approvable {
+  if mode.shows_names() {
+    if request.standing == JoinRequestStanding::Approvable {
+      actions.push(button(
+        NotificationAction::Approve,
+        i18n.t("join-request-approve"),
+      ));
+    }
     actions.push(button(
-      NotificationAction::Approve,
-      i18n.t("join-request-approve"),
+      NotificationAction::Decline,
+      i18n.t("join-request-decline"),
     ));
   }
-  actions.push(button(
-    NotificationAction::Decline,
-    i18n.t("join-request-decline"),
-  ));
-  OsNotification {
-    tag: join_request_tag(request),
-    kind: OsNotificationKind::JoinRequest,
+  LimitedNotification::new(
+    mode,
+    join_request_tag(request),
+    OsNotificationKind::JoinRequest,
+    i18n.t("notify-join-request-unnamed"),
+  )
+  .with_names(named)
+  .with_actions(actions)
+}
+
+fn named_join_request(backend: &dyn Backend, i18n: I18n, request: &JoinRequest) -> Words {
+  let channel = backend
+    .conversation(request.conversation)
+    .map(|conversation| format!("#{}", conversation.name))
+    .unwrap_or_default();
+  Words {
     title: i18n.t_with(
       "notify-join-request",
       &[("name", &named(request)), ("channel", &channel)],
     ),
     maybe_body: Some(i18n.t("notify-join-request-body")),
-    actions,
-    maybe_reply: None,
-    maybe_picture: person_picture_if_named(state, request.user),
-    sound: NotificationSound::System,
+    maybe_picture: picture_of(backend, PictureSubject::Person(request.user)),
   }
 }
 
@@ -423,6 +442,21 @@ fn watch_calls(state: AppState, i18n: I18n, cell: CallAlertsCell) {
       for alert in alerts.unwrap_or_default() {
         apply_call_alert(state, i18n, &here, alert);
       }
+    });
+  }
+  // A policy that changes while it rings: worded again (the same tag replaces what shows).
+  {
+    let here = here.clone();
+    let mode = Memo::new(move |_| state.read(|backend| backend.push_content_mode()));
+    Effect::new(move |maybe_before: Option<PushContentMode>| {
+      let mode = mode.get();
+      if maybe_before.is_some_and(|before| before != mode) {
+        let is_surfaced = !std::mem::take(&mut here.borrow_mut().surfaced).is_empty();
+        if is_surfaced && !is_window_in_front() {
+          untrack(|| surface_ringing(state, i18n, &here));
+        }
+      }
+      mode
     });
   }
   for event in ["blur", "visibilitychange"] {
@@ -614,34 +648,7 @@ fn with_ring_input<T>(
   Some(decide(&input))
 }
 
-/// The caller's name where the workspace policy allows names on the lock screen.
-fn caller_name(state: AppState, call: &IncomingCall) -> Option<String> {
-  let mode = state.read(|backend| backend.push_content_mode());
-  if !may_name_names(&mode) {
-    return None;
-  }
-  state.read(|backend| backend.user(call.caller).map(|user| user.display_name))
-}
-
-/// The person's avatar (#543) where the workspace policy allows names on the lock screen: a face
-/// names the person as the name does.
-fn person_picture_if_named(state: AppState, user: UserId) -> Option<NotificationPicture> {
-  let mode = state.read(|backend| backend.push_content_mode());
-  if !may_name_names(&mode) {
-    return None;
-  }
-  state.read(|backend| picture_of(backend, PictureSubject::Person(user)))
-}
-
-fn incoming_call_notification(state: AppState, i18n: I18n, call: &IncomingCall) -> OsNotification {
-  let maybe_body = caller_name(state, call).map(|name| {
-    let key = if call.with_video {
-      "incoming-video"
-    } else {
-      "incoming-audio"
-    };
-    i18n.t_with(key, &[("name", &name)])
-  });
+fn incoming_call_notification(state: AppState, i18n: I18n, call: &IncomingCall) -> LimitedNotification {
   let mut actions = vec![button(
     NotificationAction::AcceptAudio,
     i18n.t("incoming-accept-audio"),
@@ -654,15 +661,81 @@ fn incoming_call_notification(state: AppState, i18n: I18n, call: &IncomingCall) 
     ));
   }
   actions.push(button(NotificationAction::Decline, i18n.t("incoming-decline")));
-  OsNotification {
-    tag: NotificationTag::call(call.conversation),
-    kind: OsNotificationKind::IncomingCall,
-    title: i18n.t("incoming-title"),
-    maybe_body,
-    actions,
-    maybe_reply: None,
-    maybe_picture: person_picture_if_named(state, call.caller),
-    sound: NotificationSound::System,
+  state.read(|backend| {
+    call_notification(
+      i18n,
+      &backend.push_content_mode(),
+      NotificationTag::call(call.conversation),
+      OsNotificationKind::IncomingCall,
+      "incoming-title",
+      || CallerWords::of(backend, call, incoming_text_key(call)),
+    )
+    .with_actions(actions)
+  })
+}
+
+fn missed_call_notification(state: AppState, i18n: I18n, call: &IncomingCall) -> LimitedNotification {
+  state.read(|backend| {
+    call_notification(
+      i18n,
+      &backend.push_content_mode(),
+      NotificationTag::missed_call(call.conversation),
+      OsNotificationKind::MissedCall,
+      "notify-missed-call",
+      || CallerWords::of(backend, call, "notify-missed-call-from"),
+    )
+    .with_actions(vec![button(
+      NotificationAction::CallBack,
+      i18n.t("notify-action-call-back"),
+    )])
+  })
+}
+
+/// Who calls, for the second line of a call's notification.
+struct CallerWords {
+  /// The text that names the caller.
+  key: &'static str,
+  /// `None` for somebody this device doesn't know.
+  maybe_name: Option<String>,
+  maybe_picture: Option<NotificationPicture>,
+}
+
+impl CallerWords {
+  fn of(backend: &dyn Backend, call: &IncomingCall, key: &'static str) -> Self {
+    Self {
+      key,
+      maybe_name: backend.user(call.caller).map(|user| user.display_name),
+      maybe_picture: picture_of(backend, PictureSubject::Person(call.caller)),
+    }
+  }
+}
+
+fn call_notification(
+  i18n: I18n,
+  mode: &PushContentMode,
+  tag: NotificationTag,
+  kind: OsNotificationKind,
+  title_key: &str,
+  caller: impl FnOnce() -> CallerWords,
+) -> LimitedNotification {
+  let title = i18n.t(title_key);
+  LimitedNotification::new(mode, tag, kind, title.clone()).with_names(|| {
+    let caller = caller();
+    Words {
+      title,
+      maybe_body: caller
+        .maybe_name
+        .map(|name| i18n.t_with(caller.key, &[("name", &name)])),
+      maybe_picture: caller.maybe_picture,
+    }
+  })
+}
+
+fn incoming_text_key(call: &IncomingCall) -> &'static str {
+  if call.with_video {
+    "incoming-video"
+  } else {
+    "incoming-audio"
   }
 }
 
@@ -670,39 +743,35 @@ fn incoming_call_notification(state: AppState, i18n: I18n, call: &IncomingCall) 
 /// the caller is unknown (the notification shows instead).
 fn call_window(state: AppState, i18n: I18n, call: &IncomingCall) -> Option<CallWindow> {
   let caller = state.read(|backend| backend.user(call.caller))?;
-  let key = if call.with_video {
-    "incoming-video"
-  } else {
-    "incoming-audio"
-  };
+  let mode = state.read(|backend| backend.push_content_mode());
   let theme = crate::call_mini::window_theme(state.settings.theme.get_untracked());
-  Some(CallWindow {
+  Some(call_window_for(i18n, call, &caller, &mode, theme))
+}
+
+/// The window shows above other apps, where others may look: the workspace policy limits it like
+/// the notification. Without names it says that somebody calls, on a neutral avatar.
+fn call_window_for(
+  i18n: I18n,
+  call: &IncomingCall,
+  caller: &User,
+  mode: &PushContentMode,
+  theme: CallWindowTheme,
+) -> CallWindow {
+  let (text, initials, avatar_hue) = if mode.shows_names() {
+    let text = i18n.t_with(incoming_text_key(call), &[("name", &caller.display_name)]);
+    (text, caller.initials(), caller.avatar_hue)
+  } else {
+    (i18n.t("notify-call-unknown"), String::new(), UNNAMED_CALLER_HUE)
+  };
+  CallWindow {
     tag: NotificationTag::call(call.conversation),
     title: i18n.t("incoming-title"),
-    text: i18n.t_with(key, &[("name", &caller.display_name)]),
-    initials: caller.initials(),
-    avatar_hue: caller.avatar_hue,
+    text,
+    initials,
+    avatar_hue,
     decline_label: i18n.t("incoming-decline"),
     accept_label: i18n.t("incoming-accept-audio"),
     theme,
-  })
-}
-
-fn missed_call_notification(state: AppState, i18n: I18n, call: &IncomingCall) -> OsNotification {
-  let maybe_body =
-    caller_name(state, call).map(|name| i18n.t_with("notify-missed-call-from", &[("name", &name)]));
-  OsNotification {
-    tag: NotificationTag::missed_call(call.conversation),
-    kind: OsNotificationKind::MissedCall,
-    title: i18n.t("notify-missed-call"),
-    maybe_body,
-    actions: vec![button(
-      NotificationAction::CallBack,
-      i18n.t("notify-action-call-back"),
-    )],
-    maybe_reply: None,
-    maybe_picture: person_picture_if_named(state, call.caller),
-    sound: NotificationSound::System,
   }
 }
 
@@ -982,7 +1051,7 @@ fn remind_due(state: AppState, i18n: I18n, hub: MeetingsHub) {
   let mode = state.read(|backend| backend.push_content_mode());
   for reminder in &due {
     fired.insert(reminder);
-    let shown = meeting_notification(i18n, reminder, server_now, may_name_names(&mode));
+    let shown = meeting_notification(i18n, reminder, server_now, &mode);
     leptos::task::spawn_local(async move { tauri::show_notification(&shown).await });
   }
   fired.forget_old(server_now);
@@ -993,23 +1062,28 @@ fn meeting_notification(
   i18n: I18n,
   reminder: &DueReminder,
   server_now: TimestampMs,
-  may_name: bool,
-) -> OsNotification {
+  mode: &PushContentMode,
+) -> LimitedNotification {
   let minutes = ((reminder.starts_at - server_now).max(0) + 59_999) / 60_000;
   let title = match reminder.kind {
     ReminderKind::Before => i18n.t_with("notify-meeting-soon", &[("minutes", &minutes.to_string())]),
     ReminderKind::AtStart => i18n.t("notify-meeting-now"),
   };
-  OsNotification {
-    tag: NotificationTag::meeting(reminder.meeting),
-    kind: OsNotificationKind::MeetingReminder,
+  LimitedNotification::new(
+    mode,
+    NotificationTag::meeting(reminder.meeting),
+    OsNotificationKind::MeetingReminder,
+    title.clone(),
+  )
+  .with_names(|| Words {
     title,
-    maybe_body: may_name.then(|| reminder.title.clone()),
-    actions: vec![button(NotificationAction::JoinMeeting, i18n.t("meetings-join"))],
-    maybe_reply: None,
+    maybe_body: Some(reminder.title.clone()),
     maybe_picture: None,
-    sound: NotificationSound::System,
-  }
+  })
+  .with_actions(vec![button(
+    NotificationAction::JoinMeeting,
+    i18n.t("meetings-join"),
+  )])
 }
 
 fn reminder_settings(state: AppState) -> ReminderSettings {
@@ -1361,5 +1435,141 @@ fn on_window_event(event: &str, callback: impl Fn() + 'static) {
   {
     // Lives as long as the page.
     closure.forget();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::backend::ChatBackend;
+  use crate::i18n::Locale;
+  use crate::mock::MockBackend;
+  use crate::model::id_from_raw;
+
+  const NOW: TimestampMs = 1_792_540_800_000;
+
+  #[test]
+  fn a_join_request_names_and_answers_only_with_names() {
+    each_mode(|i18n, mode| {
+      let request = JoinRequest {
+        conversation: id_from_raw(1),
+        user: id_from_raw(2),
+        user_name: "Alice".into(),
+        maybe_username: None,
+        requested_at: NOW,
+        expires_at: NOW + 1,
+        standing: JoinRequestStanding::Approvable,
+      };
+      let shown = join_request_notification(i18n, &request, mode, || Words {
+        title: "Alice asks to join #planning".into(),
+        maybe_body: Some("As a workspace admin.".into()),
+        maybe_picture: Some(picture()),
+      });
+      if mode.shows_names() {
+        assert_eq!(shown.worded().title, "Alice asks to join #planning", "{mode:?}");
+        assert_eq!(shown.worded().actions.len(), 2, "{mode:?}");
+      } else {
+        assert_eq!(shown.worded().title, "An admin asks to join a private channel");
+        assert_eq!(shown.worded().maybe_body, None, "{mode:?}");
+        assert_eq!(shown.worded().maybe_picture, None, "{mode:?}");
+        assert!(shown.worded().actions.is_empty(), "{mode:?}");
+      }
+    });
+  }
+
+  #[test]
+  fn a_call_names_the_caller_only_with_names() {
+    each_mode(|i18n, mode| {
+      for (kind, title, key) in [
+        (
+          OsNotificationKind::IncomingCall,
+          "incoming-title",
+          "incoming-audio",
+        ),
+        (
+          OsNotificationKind::MissedCall,
+          "notify-missed-call",
+          "notify-missed-call-from",
+        ),
+      ] {
+        let shown = call_notification(i18n, mode, NotificationTag::call(1), kind, title, || {
+          CallerWords {
+            key,
+            maybe_name: Some("Alice".into()),
+            maybe_picture: Some(picture()),
+          }
+        });
+        assert_eq!(shown.worded().title, i18n.t(title), "{mode:?}");
+        let maybe_body = mode.shows_names().then(|| i18n.t_with(key, &[("name", "Alice")]));
+        assert_eq!(shown.worded().maybe_body, maybe_body, "{mode:?}");
+        assert_eq!(
+          shown.worded().maybe_picture.is_some(),
+          mode.shows_names(),
+          "{mode:?}"
+        );
+      }
+    });
+  }
+
+  #[test]
+  fn the_call_window_follows_the_policy_like_the_notification() {
+    let backend = MockBackend::new(NOW);
+    let caller = backend.me();
+    each_mode(|i18n, mode| {
+      let call = IncomingCall {
+        conversation: id_from_raw(1),
+        caller: caller.id,
+        call: id_from_raw(3),
+        with_video: true,
+      };
+      let window = call_window_for(i18n, &call, &caller, mode, CallWindowTheme::System);
+      if mode.shows_names() {
+        assert!(window.text.contains(&caller.display_name), "{mode:?}");
+        assert_eq!(window.initials, caller.initials(), "{mode:?}");
+        assert_eq!(window.avatar_hue, caller.avatar_hue, "{mode:?}");
+      } else {
+        assert_eq!(window.text, "Someone is calling you", "{mode:?}");
+        assert_eq!(window.initials, "", "{mode:?}");
+        assert_eq!(window.avatar_hue, UNNAMED_CALLER_HUE, "{mode:?}");
+      }
+    });
+  }
+
+  #[test]
+  fn a_meeting_reminder_shows_the_title_only_with_names() {
+    each_mode(|i18n, mode| {
+      let reminder = DueReminder {
+        meeting: id_from_raw(1),
+        kind: ReminderKind::AtStart,
+        title: "Budget".into(),
+        starts_at: NOW,
+      };
+      let shown = meeting_notification(i18n, &reminder, NOW, mode);
+      assert_eq!(shown.worded().title, i18n.t("notify-meeting-now"), "{mode:?}");
+      let maybe_title = mode.shows_names().then_some("Budget");
+      assert_eq!(shown.worded().maybe_body.as_deref(), maybe_title, "{mode:?}");
+    });
+  }
+
+  fn each_mode(check: impl Fn(I18n, &PushContentMode)) {
+    Owner::new().with(|| {
+      let i18n = I18n::new(Locale::En);
+      for mode in [
+        PushContentMode::Full,
+        PushContentMode::Sender,
+        PushContentMode::Generic,
+        PushContentMode::Unknown("later".into()),
+      ] {
+        check(i18n, &mode);
+      }
+    });
+  }
+
+  fn picture() -> NotificationPicture {
+    NotificationPicture {
+      shape: teamcraft_client_api::os_notify::PictureShape::Circle,
+      maybe_key: None,
+      maybe_fallback_png: None,
+    }
   }
 }

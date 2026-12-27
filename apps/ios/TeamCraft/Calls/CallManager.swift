@@ -271,15 +271,52 @@ final class CallManager: NSObject, @unchecked Sendable {
     let uuid = UUID()
     let handle = CXHandle(type: .generic, value: conversationId)
     let action = CXStartCallAction(call: uuid, handle: handle)
-    action.contactIdentifier = displayName
     action.isVideo = withVideo
     wantsVideoStart = withVideo
     activeCall = ActiveCall(
       id: uuid, conversationId: conversationId, displayName: displayName, isOutgoing: true,
       phase: .connecting)
+    // Asked for at once, so that a hang-up always finds a call the system knows; the name follows
+    // when the policy is read, however long the core takes.
+    // notification-policy: names nobody; `nameOutgoing` adds the name
+    action.contactIdentifier = String(localized: "app_name")
     controller.request(CXTransaction(action: action)) { [weak self] error in
-      if error != nil { self?.clear() }
+      guard let self else { return }
+      if error != nil {
+        self.clear()
+      } else {
+        Task { @MainActor in await self.nameOutgoing(uuid, conversationId, displayName) }
+      }
     }
+  }
+
+  /// Gives the system the outgoing call's name, as far as it may show it.
+  @MainActor
+  private func nameOutgoing(_ callId: UUID, _ conversationId: String, _ displayName: String) async {
+    let systemName = await self.systemName(displayName)
+    // Ended meanwhile, or moved to a meeting room, which has its own name (`switchCall`).
+    guard let call = activeCall, call.id == callId, call.conversationId == conversationId else { return }
+    let update = CXCallUpdate()
+    // notification-policy: systemName
+    update.localizedCallerName = systemName
+    provider.reportCall(with: callId, updated: update)
+  }
+
+  /// `name` as the system's call screen may show it (`NotificationPrivacy`).
+  @MainActor
+  private func systemName(_ name: String) async -> String {
+    await AppModel.shared.notificationPrivacy().name(name, or: String(localized: "app_name"))
+  }
+
+  /// The policy, the setting or the app lock got stricter: the system's call screen forgets the
+  /// name; the app's own keeps it.
+  @MainActor
+  func hideCallerName() {
+    guard let call = activeCall else { return }
+    let update = CXCallUpdate()
+    // notification-policy: names nobody
+    update.localizedCallerName = String(localized: "app_name")
+    provider.reportCall(with: call.id, updated: update)
   }
 
   func setMuted(_ isMuted: Bool) {
@@ -609,7 +646,8 @@ final class CallManager: NSObject, @unchecked Sendable {
       }
       let update = CXCallUpdate()
       update.remoteHandle = CXHandle(type: .generic, value: conversationId)
-      update.localizedCallerName = name
+      // notification-policy: systemName
+      update.localizedCallerName = await systemName(name)
       provider.reportCall(with: call.id, updated: update)
     } catch {
       failCall(call, reason: .failed)
@@ -640,9 +678,11 @@ final class CallManager: NSObject, @unchecked Sendable {
   // MARK: Incoming
 
   /// Shows the system's incoming call screen. `completion` runs once CallKit has the call (PushKit
-  /// requires that before it returns).
+  /// requires that before it returns). `systemName` is what the system may show (`systemName(_:)`),
+  /// `displayName` what the app itself does.
   func reportIncoming(
-    conversationId: String, displayName: String, maybeCallId: String? = nil, completion: (() -> Void)? = nil
+    conversationId: String, displayName: String, systemName: String, maybeCallId: String? = nil,
+    completion: (() -> Void)? = nil
   ) {
     if activeCall != nil {
       // Already in a call (or ringing for one): CallKit allows one; a second ring isn't shown.
@@ -652,7 +692,8 @@ final class CallManager: NSObject, @unchecked Sendable {
     let uuid = UUID()
     let update = CXCallUpdate()
     update.remoteHandle = CXHandle(type: .generic, value: conversationId)
-    update.localizedCallerName = displayName
+    // notification-policy: systemName, or what the extension forwarded within the policy
+    update.localizedCallerName = systemName
     update.hasVideo = false
     update.supportsHolding = true
     update.supportsGrouping = false
@@ -891,13 +932,16 @@ extension CallManager: PKPushRegistryDelegate {
       return
     }
     let conversationId = (info[CallForward.conversationKey] as? String) ?? ""
+    // The extension forwards it within what notifications may show.
     let name = (info[CallForward.callerNameKey] as? String) ?? String(localized: "app_name")
     let maybeCallId = info[CallForward.callIdKey] as? String
     if activeCall != nil {
       reportBusyRing(completion: completion)
       return
     }
-    reportIncoming(conversationId: conversationId, displayName: name, maybeCallId: maybeCallId, completion: completion)
+    reportIncoming(
+      conversationId: conversationId, displayName: name, systemName: name, maybeCallId: maybeCallId,
+      completion: completion)
   }
 
   /// CallKit holds one call: a VoIP push during a call is reported and ended at once, only to
@@ -905,6 +949,7 @@ extension CallManager: PKPushRegistryDelegate {
   private func reportBusyRing(completion: @escaping () -> Void) {
     let uuid = UUID()
     let update = CXCallUpdate()
+    // notification-policy: names nobody
     update.localizedCallerName = String(localized: "call_incoming_placeholder")
     provider.reportNewIncomingCall(with: uuid, update: update) { [weak self] error in
       completion()
@@ -919,6 +964,7 @@ extension CallManager: PKPushRegistryDelegate {
     }
     let uuid = UUID()
     let update = CXCallUpdate()
+    // notification-policy: names nobody
     update.localizedCallerName = String(localized: "call_incoming_placeholder")
     update.hasVideo = false
     update.supportsHolding = true
@@ -959,9 +1005,12 @@ extension CallManager: PKPushRegistryDelegate {
     call.maybeCallId = notification.maybeCallId
     call.displayName = name
     activeCall = call
+    let systemName = await self.systemName(name)
+    guard activeCall?.id == uuid else { return }
     let update = CXCallUpdate()
     update.remoteHandle = CXHandle(type: .generic, value: notification.conversationId)
-    update.localizedCallerName = name
+    // notification-policy: systemName, or what the extension forwarded within the policy
+    update.localizedCallerName = systemName
     provider.reportCall(with: uuid, updated: update)
     // Answered while it was being opened: join now.
     joinIfReady()
@@ -1046,7 +1095,8 @@ extension CallManager: CallListener {
   func onIncomingCall(call: IncomingCallInfo) {
     Task { @MainActor in
       let name = await AppModel.shared.conversationName(call.conversationId)
-      self.reportIncoming(conversationId: call.conversationId, displayName: name)
+      self.reportIncoming(
+        conversationId: call.conversationId, displayName: name, systemName: await self.systemName(name))
     }
   }
 

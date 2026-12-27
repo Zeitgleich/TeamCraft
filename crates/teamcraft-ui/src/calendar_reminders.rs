@@ -7,8 +7,8 @@
 //! Handled once, gone everywhere: Done, Snooze and Dismiss go to the core
 //! (`HandleReminder`), which records them in account data; when the planned list no longer has a
 //! shown reminder (handled here or on another device), its notification is withdrawn. Texts follow
-//! the user's notification preview setting: without names the notification says only that a
-//! reminder is due.
+//! the workspace policy ([`crate::limited_notification`]): without names the notification says only
+//! that a reminder is due.
 //!
 //! Only [`start`] and [`handle_action`] are in the signed-in app: they watch the core's marks and
 //! hand each turn to the planner, which is in a module of its own (`calendar_reminders`,
@@ -27,14 +27,14 @@ use teamcraft_client_api::calendar::view::{
   CalendarChangeNotice, CalendarCommand, EntryChange, EntryKindView, EntryRef, ReminderAction, ReminderView,
 };
 use teamcraft_client_api::os_notify::{
-  NotificationAction, NotificationButton, NotificationSound, NotificationTag, OsNotification,
-  OsNotificationKind,
+  NotificationAction, NotificationButton, NotificationTag, OsNotificationKind,
 };
+use teamcraft_proto::PushContentMode;
 
 use crate::auth::tauri;
-use crate::call_alerts::may_name_names;
 use crate::clock::{format_time, local_time_zone, now_ms, tomorrow_at};
 use crate::i18n::{I18n, TextPart};
+use crate::limited_notification::{LimitedNotification, Words};
 use crate::meetings::MeetingsHub;
 use crate::settings::{load_string, store_string};
 use crate::state::AppState;
@@ -248,8 +248,7 @@ impl Planner {
     if notices.is_empty() {
       return;
     }
-    let mode = self.state.read(|backend| backend.push_content_mode());
-    let may_name = may_name_names(&mode);
+    let state = self.state;
     for notice in notices {
       let key = format!("{CHANGE_PREFIX}{}", notice.id);
       self
@@ -264,8 +263,10 @@ impl Planner {
       let id = notice.id;
       let i18n = self.i18n;
       leptos::task::spawn_local(async move {
-        if load_texts(i18n).await {
-          let notification = change_notification(i18n, &key, &notice, &author, may_name);
+        if load_texts(i18n).await
+          && let Some(mode) = state.try_read(|backend| backend.push_content_mode())
+        {
+          let notification = change_notification(i18n, &key, &notice, &author, &mode);
           tauri::show_notification(&notification).await;
         }
       });
@@ -299,8 +300,7 @@ impl Planner {
     let mut already: Vec<String> = load_string(&shown_key)
       .and_then(|text| serde_json::from_str(&text).ok())
       .unwrap_or_default();
-    let mode = self.state.read(|backend| backend.push_content_mode());
-    let may_name = may_name_names(&mode);
+    let state = self.state;
     for reminder in planned
       .iter()
       .filter(|reminder| reminder.fire_at_ms <= now + DUE_SLACK_MS)
@@ -316,8 +316,10 @@ impl Planner {
       let i18n = self.i18n;
       let reminder = reminder.clone();
       leptos::task::spawn_local(async move {
-        if load_texts(i18n).await {
-          let notification = notification(i18n, &reminder, now, may_name);
+        if load_texts(i18n).await
+          && let Some(mode) = state.try_read(|backend| backend.push_content_mode())
+        {
+          let notification = notification(i18n, &reminder, now, &mode);
           tauri::show_notification(&notification).await;
         }
       });
@@ -373,10 +375,14 @@ impl Planner {
 }
 
 /// A reminder as a notification (docs/calendar.md §8.1): meetings with Join and Open chat, tasks
-/// with Done, events with Dismiss; Snooze on all. Without names (preview setting) only "Calendar
-/// reminder".
-fn notification(i18n: I18n, reminder: &ReminderView, now: i64, may_name: bool) -> OsNotification {
-  let tag = NotificationTag::calendar(&reminder.id);
+/// with Done, events with Dismiss; Snooze on all. The entry's title is its name; calendar,
+/// organizer and place are content, as on the phones. Without names only "Calendar reminder".
+fn notification(
+  i18n: I18n,
+  reminder: &ReminderView,
+  now: i64,
+  mode: &PushContentMode,
+) -> LimitedNotification {
   let button = |action: NotificationAction, key: &str| NotificationButton {
     action,
     label: i18n.t(key),
@@ -396,70 +402,67 @@ fn notification(i18n: I18n, reminder: &ReminderView, now: i64, may_name: bool) -
       button(NotificationAction::Dismiss, "calendar-reminder-dismiss"),
     ],
   };
-  let (title, maybe_body) = if may_name {
-    (reminder.title.clone(), Some(reminder_body(i18n, reminder, now)))
-  } else {
-    (i18n.t("calendar-reminder-private"), None)
-  };
-  OsNotification {
-    tag,
-    kind: OsNotificationKind::CalendarReminder,
-    title,
-    maybe_body,
-    actions,
-    maybe_reply: None,
+  let time = reminder_time(i18n, reminder, now);
+  LimitedNotification::new(
+    mode,
+    NotificationTag::calendar(&reminder.id),
+    OsNotificationKind::CalendarReminder,
+    i18n.t("calendar-reminder-private"),
+  )
+  .with_names(|| Words {
+    title: reminder.title.clone(),
+    maybe_body: Some(time.clone()),
     maybe_picture: None,
-    sound: NotificationSound::System,
-  }
+  })
+  .with_text(|| Some(reminder_details(i18n, reminder, time.clone())))
+  .with_actions(actions)
 }
 
-/// A change somebody made to a team calendar the user follows.
+/// A change somebody made to a team calendar the user follows: the entry's title is its name, who
+/// changed it in which calendar is content.
 fn change_notification(
   i18n: I18n,
   key: &str,
   notice: &CalendarChangeNotice,
   author: &str,
-  may_name: bool,
-) -> OsNotification {
+  mode: &PushContentMode,
+) -> LimitedNotification {
   let change_key = match notice.change {
     EntryChange::Created => "calendar-change-created",
     EntryChange::Deleted => "calendar-change-deleted",
     EntryChange::Changed | EntryChange::Unknown => "calendar-change-changed",
   };
-  let (title, maybe_body) = if may_name {
+  LimitedNotification::new(
+    mode,
+    NotificationTag::calendar(key),
+    OsNotificationKind::CalendarReminder,
+    i18n.t("calendar-change-private"),
+  )
+  .with_names(|| Words {
+    title: if notice.title.is_empty() {
+      i18n.t("calendar-no-title")
+    } else {
+      notice.title.clone()
+    },
+    // What happened, as the title only names the entry.
+    maybe_body: Some(i18n.t("calendar-change-private")),
+    maybe_picture: None,
+  })
+  .with_text(|| {
     let calendar = if notice.calendar_name.is_empty() {
       i18n.t("calendar-default-name")
     } else {
       notice.calendar_name.clone()
     };
-    (
-      if notice.title.is_empty() {
-        i18n.t("calendar-no-title")
-      } else {
-        notice.title.clone()
-      },
-      Some(i18n.t_with(change_key, &[("name", author), ("calendar", &calendar)])),
-    )
-  } else {
-    (i18n.t("calendar-change-private"), None)
-  };
-  OsNotification {
-    tag: NotificationTag::calendar(key),
-    kind: OsNotificationKind::CalendarReminder,
-    title,
-    maybe_body,
-    actions: Vec::new(),
-    maybe_reply: None,
-    maybe_picture: None,
-    sound: NotificationSound::System,
-  }
+    Some(i18n.t_with(change_key, &[("name", author), ("calendar", &calendar)]))
+  })
 }
 
-/// "In 10 min · 10:00–10:30 · Calendar · Room A", "Due today 17:00", "Overdue since 09:00".
-fn reminder_body(i18n: I18n, reminder: &ReminderView, now: i64) -> String {
+/// "In 10 min · 10:00–10:30", "Due today 17:00", "Overdue since 09:00".
+fn reminder_time(i18n: I18n, reminder: &ReminderView, now: i64) -> String {
   let locale = i18n.locale().tag();
   let start = reminder.occurrence_starts_at_ms;
-  let when = match reminder.kind {
+  match reminder.kind {
     EntryKindView::Task if start < now => i18n.t_with(
       "calendar-reminder-overdue",
       &[("time", &format_time(start, locale))],
@@ -479,8 +482,12 @@ fn reminder_body(i18n: I18n, reminder: &ReminderView, now: i64) -> String {
         i18n.t_count_with("calendar-reminder-in", minutes, &[("span", &span)])
       }
     },
-  };
-  let mut parts = vec![when];
+  }
+}
+
+/// "In 10 min · 10:00–10:30 · Calendar · Room A".
+fn reminder_details(i18n: I18n, reminder: &ReminderView, time: String) -> String {
+  let mut parts = vec![time];
   if !reminder.calendar_name.is_empty() {
     parts.push(reminder.calendar_name.clone());
   } else {
@@ -493,4 +500,94 @@ fn reminder_body(i18n: I18n, reminder: &ReminderView, now: i64) -> String {
     parts.push(location.clone());
   }
   parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::i18n::Locale;
+  use crate::model::id_from_raw;
+  use teamcraft_proto::CalendarEventId;
+
+  const START: i64 = 1_792_540_800_000;
+
+  #[test]
+  fn the_title_is_a_name_and_calendar_organizer_and_place_are_content() {
+    each_mode(|i18n, mode| {
+      let shown = notification(i18n, &reminder(), START, mode);
+      let time = reminder_time(i18n, &reminder(), START);
+      let details = format!("{time} · Team · Organized by Alice · Room A");
+      let (title, maybe_body) = match mode {
+        PushContentMode::Full => ("Budget", Some(details)),
+        PushContentMode::Sender => ("Budget", Some(time)),
+        PushContentMode::Generic | PushContentMode::Unknown(_) => ("Calendar reminder", None),
+      };
+      assert_eq!(shown.worded().title, title, "{mode:?}");
+      assert_eq!(shown.worded().maybe_body, maybe_body, "{mode:?}");
+    });
+  }
+
+  #[test]
+  fn who_changed_an_entry_in_which_calendar_is_content() {
+    each_mode(|i18n, mode| {
+      let notice = CalendarChangeNotice {
+        id: 1,
+        entry: entry(),
+        title: "Budget".into(),
+        calendar_name: "Team".into(),
+        change: EntryChange::Created,
+        changed_by: id_from_raw(2),
+        at_ms: START,
+      };
+      let shown = change_notification(i18n, "change-1", &notice, "Alice", mode);
+      let (title, maybe_body) = match mode {
+        PushContentMode::Full => ("Budget", Some("Alice created an event in Team")),
+        PushContentMode::Sender => ("Budget", Some("Change in a team calendar")),
+        PushContentMode::Generic | PushContentMode::Unknown(_) => ("Change in a team calendar", None),
+      };
+      assert_eq!(shown.worded().title, title, "{mode:?}");
+      assert_eq!(shown.worded().maybe_body.as_deref(), maybe_body, "{mode:?}");
+    });
+  }
+
+  fn each_mode(check: impl Fn(I18n, &PushContentMode)) {
+    Owner::new().with(|| {
+      let i18n = I18n::new(Locale::En);
+      for mode in [
+        PushContentMode::Full,
+        PushContentMode::Sender,
+        PushContentMode::Generic,
+        PushContentMode::Unknown("later".into()),
+      ] {
+        check(i18n, &mode);
+      }
+    });
+  }
+
+  fn reminder() -> ReminderView {
+    ReminderView {
+      id: "a".into(),
+      entry: entry(),
+      kind: EntryKindView::Event,
+      fire_at_ms: START,
+      occurrence_starts_at_ms: START,
+      occurrence_ends_at_ms: START + 1_800_000,
+      is_missed: false,
+      title: "Budget".into(),
+      maybe_location: Some("Room A".into()),
+      calendar_name: "Team".into(),
+      is_all_day: false,
+      maybe_meeting: None,
+      maybe_organizer: Some("Alice".into()),
+      assignees: Vec::new(),
+    }
+  }
+
+  fn entry() -> EntryRef {
+    EntryRef {
+      calendar_id: id_from_raw(1),
+      event_id: CalendarEventId::parse("6f1c1f8e-4c0b-4b8a-9d2e-1a2b3c4d5e6f").unwrap(),
+      maybe_recurrence_key: None,
+    }
+  }
 }

@@ -1,7 +1,6 @@
 package de.zeitgleich.teamcraft.core
 
 import android.content.Context
-import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -15,6 +14,7 @@ import androidx.work.WorkerParameters
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.TeamCraftApplication
 import de.zeitgleich.teamcraft.notifications.NotificationChannels
+import de.zeitgleich.teamcraft.notifications.namelessNotification
 import java.util.concurrent.TimeUnit
 import uniffi.teamcraft_ffi.AccountState
 
@@ -60,7 +60,7 @@ object ScheduledSealWork {
 
     /** Before Android 12, expedited work runs as a foreground service with this notification. */
     override suspend fun getForegroundInfo(): ForegroundInfo {
-      val notification = NotificationCompat.Builder(applicationContext, NotificationChannels.OTHER)
+      val notification = namelessNotification(applicationContext, NotificationChannels.OTHER)
         .setSmallIcon(R.drawable.ic_notification)
         .setContentTitle(applicationContext.getString(R.string.outbox_sending))
         .setSilent(true)

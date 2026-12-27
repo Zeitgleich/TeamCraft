@@ -24,7 +24,6 @@ import de.zeitgleich.teamcraft.core.Attention
 import de.zeitgleich.teamcraft.core.ChatClient
 import de.zeitgleich.teamcraft.core.CoreRepository
 import de.zeitgleich.teamcraft.notifications.NotificationContentPrefs
-import de.zeitgleich.teamcraft.notifications.stricter
 import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.ui.PreviewContent
 import de.zeitgleich.teamcraft.ui.PreviewSender
@@ -66,7 +65,7 @@ class HomeWidgets(
       merge(
         // The first value is the empty map before the first read, not a change; the next ones are.
         attention.rows.drop(1).map {},
-        contentPrefs.content.drop(1).map {},
+        contentPrefs.allowed.drop(1).map {},
         previewWanted.drop(1).map {},
         requests,
       ).debounce(DEBOUNCE_MS).collect { runCatching { refresh() }.onFailure(::reportFailure) }
@@ -154,8 +153,8 @@ class HomeWidgets(
    */
   private suspend fun privacy(): WidgetPrivacy? {
     if (AppLockPrefs.prefs(context).isEnabled) return WidgetPrivacy.LOCKED
-    val workspace = runCatching { core.core().notificationContent().workspace }.getOrNull() ?: return null
-    return widgetPrivacy(stricter(contentPrefs.content.value, workspace), isAppLockOn = false, isPreviewWanted = previewWanted.value)
+    if (runCatching { core.core() }.isFailure) return null
+    return widgetPrivacy(contentPrefs.currentPrivacy(core).content, isAppLockOn = false, isPreviewWanted = previewWanted.value)
   }
 
   /**

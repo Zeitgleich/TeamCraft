@@ -99,6 +99,7 @@ struct DeviceSecuritySection: View {
     SharedContainer().isAppLockOn = isOn
     // The home screen widget hides everything personal while the lock is on (#2076).
     AppModel.shared.homeWidget.storeDidChange(AppModel.shared)
+    Task { await AppModel.shared.notificationLimits.apply(AppModel.shared) }
     // So does the share extension's conversation list (#1037).
     AppModel.shared.shareTargetsUpdater.storeDidChange(AppModel.shared)
   }

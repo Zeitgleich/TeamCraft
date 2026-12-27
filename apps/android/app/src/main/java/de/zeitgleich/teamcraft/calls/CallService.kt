@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.TeamCraftApplication
 import de.zeitgleich.teamcraft.notifications.NotificationChannels
+import de.zeitgleich.teamcraft.notifications.limitedNotification
 import uniffi.teamcraft_ffi.CallPhase
 
 /**
@@ -123,13 +124,15 @@ class CallService : Service() {
    */
   @OptIn(ExperimentalCoroutinesApi::class)
   private fun watchCall(): Job {
-    val calls = TeamCraftApplication.graph(this).calls
+    val graph = TeamCraftApplication.graph(this)
+    val calls = graph.calls
+    val contentPrefs = graph.notificationContent
     return serviceScope.launch {
-      combine(calls.callState, calls.connectedAtMs) { maybeState, maybeConnectedAt -> maybeState to maybeConnectedAt }
+      combine(calls.callState, calls.connectedAtMs, contentPrefs.allowed) { maybeState, maybeConnectedAt, _ -> maybeState to maybeConnectedAt }
         .mapLatest { (maybeState, maybeConnectedAt) ->
           val isRunning = maybeState != null && maybeState.phase != CallPhase.ENDED
           shown.copy(
-            maybeName = maybeState?.conversationId?.let { calls.displayName(it) },
+            maybeName = maybeState?.conversationId?.takeIf { contentPrefs.privacy().showsNames }?.let { calls.displayName(it) },
             isMuted = maybeState?.isMuted == true,
             // The chronometer counts from a wall-clock time; the controller keeps the uptime.
             maybeStartedAtMs = maybeConnectedAt?.takeIf { isRunning }?.let {
@@ -173,9 +176,10 @@ class CallService : Service() {
       Intent(this, CallActivity::class.java),
       PendingIntent.FLAG_IMMUTABLE,
     )
-    val name = shown.maybeName ?: getString(R.string.call_ongoing)
+    val privacy = TeamCraftApplication.graph(this).notificationContent.privacy()
+    val name = shown.maybeName?.takeIf { privacy.showsNames } ?: getString(R.string.call_ongoing)
     val caller = Person.Builder().setName(name).build()
-    val builder = NotificationCompat.Builder(this, NotificationChannels.CALLS)
+    val builder = limitedNotification(this, NotificationChannels.CALLS, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(name)
       .setContentIntent(open)

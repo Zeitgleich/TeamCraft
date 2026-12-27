@@ -30,12 +30,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.CoreRepository
+import de.zeitgleich.teamcraft.notifications.NotificationContentPrefs
 import de.zeitgleich.teamcraft.ui.listName
 import uniffi.teamcraft_ffi.CallEndReason
 import uniffi.teamcraft_ffi.CallListener
@@ -64,6 +66,7 @@ import uniffi.teamcraft_ffi.VideoTrackInfo
 class CallController(
   private val context: Context,
   private val core: CoreRepository,
+  private val contentPrefs: NotificationContentPrefs,
   private val scope: CoroutineScope,
 ) {
   private val callsManager = CallsManager(context)
@@ -190,6 +193,7 @@ class CallController(
     moves.start()
     followDirectSetting()
     followPresenceSounds()
+    followNotificationLimit()
     isStarted = true
   }
 
@@ -198,6 +202,17 @@ class CallController(
     scope.launch {
       CallSoundPrefs.directAllowedChanges.collect { maybeAllowed ->
         if (maybeAllowed != null) core.core().setCallDirectConnections(maybeAllowed)
+      }
+    }
+  }
+
+  /** The policy or the setting got stricter while a call rings: the ring goes on without the names. */
+  private fun followNotificationLimit() {
+    scope.launch {
+      contentPrefs.allowed.drop(1).collect {
+        val current = ringing.value ?: return@collect
+        val limited = current.limitedTo(contentPrefs.privacy(), context.getString(R.string.app_name))
+        if (limited != current && ringing.compareAndSet(current, limited)) incomingNotifier.show(limited, contentPrefs.privacy())
       }
     }
   }
@@ -216,8 +231,9 @@ class CallController(
    * incoming-call notification with its full-screen intent, and a Telecom call so headsets, car
    * kits and Android Auto can answer. Ignored while this device is in a call or another rings.
    */
-  fun ring(incoming: IncomingRing) {
+  fun ring(ring: IncomingRing) {
     if (maybeSession != null || joining.value) return
+    val incoming = ring.limitedTo(contentPrefs.privacy(), context.getString(R.string.app_name))
     val current = ringing.value
     if (current != null) {
       // The gateway and a wake-up may report the same ring; another conversation's waits.
@@ -226,7 +242,7 @@ class CallController(
       // The device verified the ring only now: offer answering from here on.
       if (maybeMerged.isVerified && !current.isVerified) {
         Log.i(TAG, "ring: verified by a second report")
-        incomingNotifier.show(maybeMerged)
+        incomingNotifier.show(maybeMerged, contentPrefs.privacy())
         showIncomingIfInFront(maybeMerged)
         reportToTelecom(maybeMerged)
       }
@@ -234,7 +250,7 @@ class CallController(
     }
     ringing.value = incoming
     Log.i(TAG, "ring: shown (verified ${incoming.isVerified})")
-    incomingNotifier.show(incoming)
+    incomingNotifier.show(incoming, contentPrefs.privacy())
     showIncomingIfInFront(incoming)
     maybeRingTimeout?.cancel()
     maybeRingTimeout = scope.launch {
@@ -702,8 +718,10 @@ class CallController(
     // The previous call's ended state would end this one right away (see endWithEngine).
     if (state.value?.phase == CallPhase.ENDED) state.value = null
     val isVideo = direction == CallAttributesCompat.DIRECTION_OUTGOING && options.isCameraOn
+    // notification-policy: the display name below
     val attributes = CallAttributesCompat(
-      displayName = displayName,
+      // Shown by cars, headsets and the system's call screens: a name like the notification's.
+      displayName = if (contentPrefs.privacy().showsNames) displayName else context.getString(R.string.app_name),
       address = Uri.fromParts(URI_SCHEME, conversationId, null),
       direction = direction,
       callType = if (isVideo) CallAttributesCompat.CALL_TYPE_VIDEO_CALL else CallAttributesCompat.CALL_TYPE_AUDIO_CALL,
@@ -1162,6 +1180,7 @@ class CallController(
 
     override fun onIncomingCall(call: IncomingCallInfo) {
       scope.launch {
+        contentPrefs.currentPrivacy(core)
         val maybeName = conversationNameOf(call.conversationId)
         ring(
           IncomingRing(

@@ -65,7 +65,7 @@ class MessageNotificationSpecTest {
     )
     assertEquals("look", captioned.text)
     // Hidden content hides the picture with the text.
-    val senderOnly = MessagePrivacy.of(NotificationContent.SENDER_ONLY, isAppLockOn = false, isVerified = true)
+    val senderOnly = NotificationPrivacy.of(NotificationContent.SENDER_ONLY, isAppLockOn = false, isVerified = true)
     assertNull(build(direct(line("1000", "Alice", "look").copy(maybePicture = picture)), senderOnly)!!.maybeConversation)
   }
 
@@ -121,7 +121,7 @@ class MessageNotificationSpecTest {
 
   @Test
   fun anUnverifiedConversationOffersNoActions() {
-    val privacy = MessagePrivacy.of(NotificationContent.CONTENT, isAppLockOn = false, isVerified = false)
+    val privacy = NotificationPrivacy.of(NotificationContent.CONTENT, isAppLockOn = false, isVerified = false)
     assertEquals(emptyList<MessageAction>(), build(direct(line("1000", "Alice", "hi")), privacy)!!.actions)
   }
 
@@ -134,7 +134,7 @@ class MessageNotificationSpecTest {
   // App lock, "sender only" and "nothing": still one notification, with as much as allowed.
   @Test
   fun senderOnlyNamesWhoWroteInTitleAndText() {
-    val privacy = MessagePrivacy.of(NotificationContent.SENDER_ONLY, isAppLockOn = false, isVerified = true)
+    val privacy = NotificationPrivacy.of(NotificationContent.SENDER_ONLY, isAppLockOn = false, isVerified = true)
     val spec = build(direct(line("1000", "Alice", "secret")), privacy)!!
     assertEquals("Alice", spec.title)
     assertEquals("from Alice", spec.text)
@@ -146,7 +146,7 @@ class MessageNotificationSpecTest {
 
   @Test
   fun theAppLockShowsTheSenderWithoutTextActionsOrShortcut() {
-    val privacy = MessagePrivacy.of(NotificationContent.CONTENT, isAppLockOn = true, isVerified = true)
+    val privacy = NotificationPrivacy.of(NotificationContent.CONTENT, isAppLockOn = true, isVerified = true)
     val spec = build(channel(line("1000", "Alice", "secret"), line("2000", "Bob", "secret")), privacy)!!
     assertEquals("Project A", spec.title)
     assertEquals("2 from Bob, Alice", spec.text)
@@ -162,7 +162,7 @@ class MessageNotificationSpecTest {
 
   @Test
   fun nothingShowsOnlyNewMessage() {
-    val privacy = MessagePrivacy.of(NotificationContent.NOTHING, isAppLockOn = false, isVerified = true)
+    val privacy = NotificationPrivacy.of(NotificationContent.NOTHING, isAppLockOn = false, isVerified = true)
     val one = build(direct(line("1000", "Alice", "secret")), privacy)!!
     assertEquals("App", one.title)
     assertEquals("New message", one.text)
@@ -209,7 +209,7 @@ class MessageNotificationSpecTest {
 
   @Test
   fun withNamesHiddenTheSummaryCounts() {
-    val privacy = MessagePrivacy.of(NotificationContent.NOTHING, isAppLockOn = false, isVerified = false)
+    val privacy = NotificationPrivacy.of(NotificationContent.NOTHING, isAppLockOn = false, isVerified = false)
     val conversations = listOf(channel(line("1000", "Alice", "hi")), direct(line("2000", "Bob", "hey"), line("3000", "Bob", "?")))
     val spec = summary(conversations, isShown = false, privacy = privacy)!!
     assertEquals("3 new", spec.text)
@@ -421,15 +421,15 @@ class MessageNotificationSpecTest {
   @Test
   fun aDirectMessageBubblesOnlyWhenOptedInAndAllowedAndShowingContent() {
     val entry = direct(line("1000", "Alice", "lunch?"))
-    fun isBubble(entry: ConversationNotification, privacy: MessagePrivacy, canBubble: Boolean) =
+    fun isBubble(entry: ConversationNotification, privacy: NotificationPrivacy, canBubble: Boolean) =
       MessageNotificationSpecs.conversation(entry, privacy, true, LABELS, canBubble)!!.isBubble
     assertTrue(isBubble(entry, content(), canBubble = true))
     // Not opted in, or the system does not allow it: the caller passes false.
     assertFalse(isBubble(entry, content(), canBubble = false))
     // Content hidden by the setting, or by the app lock: the bubble would show what the shade hides.
-    val senderOnly = MessagePrivacy.of(NotificationContent.SENDER_ONLY, isAppLockOn = false, isVerified = true)
-    val nothing = MessagePrivacy.of(NotificationContent.NOTHING, isAppLockOn = false, isVerified = true)
-    val locked = MessagePrivacy.of(NotificationContent.CONTENT, isAppLockOn = true, isVerified = true)
+    val senderOnly = NotificationPrivacy.of(NotificationContent.SENDER_ONLY, isAppLockOn = false, isVerified = true)
+    val nothing = NotificationPrivacy.of(NotificationContent.NOTHING, isAppLockOn = false, isVerified = true)
+    val locked = NotificationPrivacy.of(NotificationContent.CONTENT, isAppLockOn = true, isVerified = true)
     for (hidden in listOf(senderOnly, nothing, locked)) assertFalse(isBubble(entry, hidden, canBubble = true))
     // Channels never bubble, even when asked.
     assertFalse(isBubble(channel(line("1000", "Alice", "first")), content(), canBubble = true))
@@ -447,7 +447,7 @@ class MessageNotificationSpecTest {
     )
     // A DM never shows a channel's picture; without names there is no shortcut to show one on.
     assertNull(spec(direct(line("1000", "Alice", "hi")).copy(maybeChannelImageVersion = "v3")).maybeShortcut!!.maybeChannelImageVersion)
-    val hidden = MessagePrivacy.of(NotificationContent.NOTHING, isAppLockOn = false, isVerified = true)
+    val hidden = NotificationPrivacy.of(NotificationContent.NOTHING, isAppLockOn = false, isVerified = true)
     assertNull(build(entry, hidden)!!.maybeShortcut)
   }
 
@@ -458,7 +458,7 @@ class MessageNotificationSpecTest {
   private fun summary(
     conversations: List<ConversationNotification>,
     isShown: Boolean,
-    privacy: MessagePrivacy = content(),
+    privacy: NotificationPrivacy = content(),
   ) = MessageNotificationSpecs.summary(conversations, privacy, maybeBadge = 7, isShown = isShown, labels = LABELS) { "$it conversations" }
 
   companion object {
@@ -475,12 +475,12 @@ class MessageNotificationSpecTest {
       attachment = { kind, name -> "$kind $name" },
     )
 
-    fun content() = MessagePrivacy.of(NotificationContent.CONTENT, isAppLockOn = false, isVerified = true)
+    fun content() = NotificationPrivacy.of(NotificationContent.CONTENT, isAppLockOn = false, isVerified = true)
 
     fun spec(entry: ConversationNotification, isAlerting: Boolean = true): MessageNotificationSpec =
       build(entry, content(), isAlerting)!!
 
-    fun build(entry: ConversationNotification, privacy: MessagePrivacy, isAlerting: Boolean = true) =
+    fun build(entry: ConversationNotification, privacy: NotificationPrivacy, isAlerting: Boolean = true) =
       MessageNotificationSpecs.conversation(entry, privacy, isAlerting, LABELS)
 
     const val NOW = 1_000_000L

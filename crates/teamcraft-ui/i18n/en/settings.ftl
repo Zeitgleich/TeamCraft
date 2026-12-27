@@ -353,6 +353,7 @@ notify-thread-reply = { $name } replied in a thread
 notify-mentioned-in-notes = { $name } mentioned you in the notes
 notify-mentioned-in-notes-unnamed = You were mentioned in the notes
 notify-join-request = { $name } asks to join { $channel }
+notify-join-request-unnamed = An admin asks to join a private channel
 notify-join-request-body = As a workspace admin. Approve shares only what is posted from now on; to share the earlier history, approve in Activity.
 notify-reply-placeholder = Reply…
 notify-action-send = Send

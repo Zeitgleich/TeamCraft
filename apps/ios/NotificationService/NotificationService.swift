@@ -72,10 +72,12 @@ final class NotificationService: UNNotificationServiceExtension {
     else {
       return builder.generic(from: original, keepsSealed: true)
     }
-    let notification = decrypted.notification
+    // The core limited it by the policy and the setting; behind the app lock it names nobody.
+    let isAppLockOn = SharedContainer().isAppLockOn
+    let notification = isAppLockOn ? decrypted.notification.withoutNames : decrypted.notification
     let flags = PushFlags(notification)
-    // App lock on: the lock screen must not show what the locked app hides. Calls still ring.
-    if SharedContainer().isAppLockOn && notification.kind == .message
+    // A message says only "New message" then. Calls still ring.
+    if isAppLockOn && notification.kind == .message
       && !(flags.isDuplicate || flags.maybeSuppression != nil)
     {
       await DeliveredNotifications.setBadge(flags.maybeBadge)

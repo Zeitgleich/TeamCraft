@@ -14,7 +14,7 @@ pub use teamcraft_client_api::notify::{
   GroupMentionReach, group_mention_reach, needs_channel_confirmation, needs_group_confirmation,
 };
 use teamcraft_client_api::notify::{MentionCandidate, MentionRule, MentionRules};
-use teamcraft_proto::{ChannelMentions, DndCandidate, PushContentMode};
+use teamcraft_proto::{ChannelMentions, DndCandidate};
 
 use crate::model::{
   Conversation, ConversationId, ConversationKind, Message, MessageId, PageMention, PresenceStatus, SpaceId,
@@ -189,7 +189,7 @@ pub fn mention_rule(me: &User, prefs: &NotificationPrefs, channel_mentions: &Cha
   )
 }
 
-/// What to show.
+/// What to show, before the workspace policy limits it ([`crate::limited_notification`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
   pub conversation: ConversationId,
@@ -201,8 +201,8 @@ pub struct Notification {
   /// A reply from the notification goes to the conversation: offered for messages in conversations
   /// the user may post in, not for thread replies (the answer belongs in the thread).
   pub can_reply: bool,
-  /// Whose or which picture shows beside the text (#543); `None` where the policy hides names.
-  pub maybe_picture: Option<PictureSubject>,
+  /// Whose or which picture shows beside the text (#543).
+  pub picture: PictureSubject,
 }
 
 /// What a notification's picture stands for, as messaging apps show it (#543): who wrote in a
@@ -220,8 +220,6 @@ pub enum PictureSubject {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NotificationTitle {
-  /// The workspace policy allows no names: "New message".
-  Generic,
   /// A direct message: just the sender.
   Sender(String),
   InChannel {
@@ -545,7 +543,6 @@ pub fn notifications_for(
   let me = backend.me();
   let now = now_ms();
   let utc_offset_minutes = local_utc_offset_minutes(now);
-  let mode = backend.push_content_mode();
   found
     .into_iter()
     .filter_map(|item| {
@@ -591,10 +588,9 @@ pub fn notifications_for(
         is_source,
         body: prefs.show_preview.then(|| preview(&item.message.body)),
         can_reply: item.kind == CandidateKind::Message && item.conversation.can_post,
-        maybe_picture: Some(picture_subject(&item.conversation, item.message.author)),
+        picture: picture_subject(&item.conversation, item.message.author),
       })
     })
-    .map(|notification| limited_to(notification, &mode))
     .collect()
 }
 
@@ -618,69 +614,17 @@ fn is_urgent(backend: &dyn crate::backend::Backend, message: &Message) -> bool {
     .is_some_and(|extras| extras.priority == MessagePriority::Urgent)
 }
 
-/// Cuts a notification down to what the verified workspace policy allows on a lock screen, whatever
-/// the person's own "show message text" choice (the policy only ever takes away). An unknown mode
-/// counts as the strictest. A picture names who or where as a name does, so it goes with the names.
-pub fn limited_to(mut notification: Notification, mode: &PushContentMode) -> Notification {
-  match mode {
-    PushContentMode::Full => {},
-    PushContentMode::Sender => notification.body = None,
-    PushContentMode::Generic | PushContentMode::Unknown(_) => {
-      notification.body = None;
-      notification.title = NotificationTitle::Generic;
-      notification.maybe_picture = None;
-    },
-  }
-  notification
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  fn shown() -> Notification {
-    Notification {
-      conversation: id_from_raw(1),
-      is_source: false,
-      title: NotificationTitle::InChannel {
-        sender: "Alice".into(),
-        channel: "planning".into(),
-      },
-      body: Some("lunch at noon?".into()),
-      can_reply: true,
-      maybe_picture: Some(PictureSubject::Place {
-        conversation: id_from_raw(1),
-        maybe_space: None,
-      }),
-    }
-  }
 
   #[test]
   fn a_backend_without_a_verified_policy_allows_only_generic_notifications() {
     let backend = crate::mock::MockBackend::new(NOW);
     assert_eq!(
       crate::backend::ChatBackend::push_content_mode(&backend),
-      PushContentMode::Generic
+      teamcraft_proto::PushContentMode::Generic
     );
-  }
-
-  #[test]
-  fn the_policy_limits_what_a_desktop_notification_shows() {
-    assert_eq!(limited_to(shown(), &PushContentMode::Full), shown());
-    let sender = limited_to(shown(), &PushContentMode::Sender);
-    assert_eq!(sender.body, None);
-    assert_eq!(sender.title, shown().title);
-    assert_eq!(
-      sender.maybe_picture,
-      shown().maybe_picture,
-      "names show, so pictures do"
-    );
-    for mode in [PushContentMode::Generic, PushContentMode::Unknown("x".into())] {
-      let generic = limited_to(shown(), &mode);
-      assert_eq!(generic.body, None);
-      assert_eq!(generic.title, NotificationTitle::Generic);
-      assert_eq!(generic.maybe_picture, None, "no face or place without a name");
-    }
   }
 
   #[test]

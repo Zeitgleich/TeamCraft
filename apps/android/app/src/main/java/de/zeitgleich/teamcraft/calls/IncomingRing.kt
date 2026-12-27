@@ -1,5 +1,7 @@
 package de.zeitgleich.teamcraft.calls
 
+import de.zeitgleich.teamcraft.notifications.NotificationPrivacy
+
 /**
  * A call ringing on this device: from a `call` wake-up (with the call's ID) or from the gateway
  * while the app runs (without one).
@@ -16,6 +18,13 @@ data class IncomingRing(
    */
   val isVerified: Boolean,
 ) {
+  /**
+   * The ring within what notifications may show: without names the app stands for the caller, on the
+   * notification, the screen over the lock screen and what Telecom hands to cars and headsets.
+   */
+  fun limitedTo(privacy: NotificationPrivacy, appName: String): IncomingRing =
+    if (privacy.showsNames) this else copy(displayName = appName, maybeCallerName = null)
+
   /**
    * Whether a `dismiss` wake-up for `callId` ends this ring. Only the same call: a late dismissal
    * of an earlier call must not silence a new one (a gateway ring ends through the gateway).

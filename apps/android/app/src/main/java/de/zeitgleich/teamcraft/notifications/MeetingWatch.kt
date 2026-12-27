@@ -14,7 +14,6 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.CoreRepository
-import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.ui.MainActivity
 import de.zeitgleich.teamcraft.ui.MainViewModel
 import kotlinx.coroutines.CancellationException
@@ -49,6 +48,7 @@ import uniffi.teamcraft_ffi.TeamCraftException
 class MeetingWatch(
   private val core: CoreRepository,
   private val notifier: LinkArrivalNotifier,
+  private val contentPrefs: NotificationContentPrefs,
   private val callState: StateFlow<CallStateInfo?>,
   private val scope: CoroutineScope,
 ) {
@@ -109,7 +109,10 @@ class MeetingWatch(
         chat.markAdmitter()
         isAdmitterMarked = true
       }
-      chat.meetingWatch().forEach(notifier::show)
+      val arrivals = chat.meetingWatch()
+      if (arrivals.isEmpty()) return
+      contentPrefs.currentPrivacy(core)
+      arrivals.forEach { notifier.show(it) }
     } catch (error: TeamCraftException) {
       // Offline or refused: the next change or foreground tries again.
       Log.i(TAG, "meeting watch: ${error.javaClass.simpleName}")
@@ -127,8 +130,8 @@ class MeetingWatch(
 /**
  * Says that somebody was let into a meeting by this device without a click (#2258): one
  * notification per person and meeting, with "Remove" (as desktop's notice has it), which takes them
- * out of the meeting chat and its encryption. Follows the content setting and the app lock as
- * message notifications do: the lock screen says only that somebody joined.
+ * out of the meeting chat and its encryption. Follows the setting, the policy and the app
+ * lock as message notifications do: the lock screen says only that somebody joined.
  */
 class LinkArrivalNotifier(
   private val context: Context,
@@ -139,7 +142,7 @@ class LinkArrivalNotifier(
   /** Shows [arrival]; [maybeProblem] says why "Remove" didn't go through. */
   fun show(arrival: LinkArrival, @StringRes maybeProblem: Int? = null) {
     if (!canPost()) return
-    val privacy = MessagePrivacy.of(contentPrefs.content.value, isAppLockOn(), isVerified = true)
+    val privacy = contentPrefs.privacy()
     val publicTitle = context.getString(R.string.link_arrival_hidden_title)
     val publicText = context.getString(R.string.link_arrival_hidden_text)
     val title = if (privacy.showsNames) context.getString(R.string.link_arrival_title, arrival.displayName) else publicTitle
@@ -148,7 +151,7 @@ class LinkArrivalNotifier(
       privacy.showsNames -> context.getString(R.string.link_arrival_text, arrival.meetingTitle)
       else -> publicText
     }
-    val builder = NotificationCompat.Builder(context, NotificationChannels.MEETINGS)
+    val builder = limitedNotification(context, NotificationChannels.MEETINGS, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setCategory(NotificationCompat.CATEGORY_EVENT)
       .setContentTitle(title)
@@ -160,7 +163,7 @@ class LinkArrivalNotifier(
       .setContentIntent(openIntent(arrival.conversationId))
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setPublicVersion(
-        NotificationCompat.Builder(context, NotificationChannels.MEETINGS)
+        namelessNotification(context, NotificationChannels.MEETINGS)
           .setSmallIcon(R.drawable.ic_notification)
           .setContentTitle(publicTitle)
           .setContentText(publicText)
@@ -221,8 +224,6 @@ class LinkArrivalNotifier(
       .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
   }
-
-  private fun isAppLockOn(): Boolean = AppLockPrefs.prefs(context).isEnabled
 
   private fun canPost(): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||

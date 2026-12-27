@@ -123,11 +123,12 @@ its clock (below).
 | Not on this device (new device, retention) | "Message not on this device"                                                |
 
 The user set the reminder, so it always fires; silence would look like a bug. A notification that is
-already on the screen keeps its text until it is dismissed.
+already on the screen keeps its text until it is dismissed, or until the workspace policy gets stricter
+(notifications.md, "One decision for every notification").
 
 What a notification shows is the strictest of the workspace policy, the device's setting for message
 notifications and the app lock: the text (the user's own note too), only the conversation's name, or
-just "Reminder". A phone that can't read the policy shows only "Reminder". The toast inside the open
+just "Reminder". A device that never read the policy shows only "Reminder". The toast inside the open
 app shows the text.
 
 ## Where the code is

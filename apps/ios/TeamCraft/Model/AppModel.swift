@@ -276,6 +276,8 @@ final class AppModel {
   @ObservationIgnored let calendarReminders = CalendarReminders()
   /// Schedules the user's own reminders (docs/reminders.md).
   @ObservationIgnored let ownReminders = OwnReminders()
+  /// What is on screen follows a policy, setting or app lock that gets stricter (#2823).
+  @ObservationIgnored let notificationLimits = NotificationLimits()
   /// The open reminders as `ownReminders` read them last; nil until the first read.
   var maybeReminders: ReminderOverview?
   /// A reminder without a message to open was tapped: the chat list shows the reminders.
@@ -1650,6 +1652,7 @@ final class AppModel {
     homeWidget.storeDidChange(self)
     calendarReminders.storeDidChange(self)
     ownReminders.storeDidChange(self)
+    notificationLimits.storeDidChange(self)
     shareTargetsUpdater.storeDidChange(self)
     followTyping()
     calls.storeDidChange()
@@ -2207,6 +2210,7 @@ final class AppModel {
     container.wipeDownloads()
     container.pruneUploads(olderThan: 0)
     homeWidget.clear()
+    notificationLimits.forget()
     shareTargetsUpdater.clear()
     attentionTotals = nil
     attentionRows = [:]

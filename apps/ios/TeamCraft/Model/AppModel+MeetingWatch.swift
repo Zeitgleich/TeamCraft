@@ -57,7 +57,8 @@ extension AppModel {
       try await core.removeLinkArrival(conversationId: arrival.conversationId, userId: arrival.userId)
       center.removeDeliveredNotifications(withIdentifiers: [notificationId])
     } catch {
-      let notice = LinkArrivalNotice(arrival, showsNames: await joinRequestShowsNames(core), isFailed: true)
+      let showsNames = await NotificationPrivacy.current(core).showsNames
+      let notice = LinkArrivalNotice(arrival, showsNames: showsNames, isFailed: true)
       try? await center.add(notice.request())
     }
   }
@@ -72,7 +73,7 @@ extension AppModel {
     }
     // Offline or refused: the next change or foreground tries again.
     guard let arrivals = try? await core.meetingWatch(), !arrivals.isEmpty else { return }
-    let showsNames = await joinRequestShowsNames(core)
+    let showsNames = await NotificationPrivacy.current(core).showsNames
     let center = UNUserNotificationCenter.current()
     for arrival in arrivals {
       try? await center.add(LinkArrivalNotice(arrival, showsNames: showsNames).request())
@@ -112,6 +113,7 @@ struct LinkArrivalNotice {
   /// The request to hand to the notification center. The tag over its identifier marks it as this
   /// app's own: "Remove" is refused without it. A tap opens the meeting's chat like a message.
   func request() -> UNNotificationRequest {
+    // notification-policy: the title and body were chosen by NotificationPrivacy
     let content = UNMutableNotificationContent()
     content.title = title
     content.body = body

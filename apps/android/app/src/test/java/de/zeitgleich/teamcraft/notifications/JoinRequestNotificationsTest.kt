@@ -30,11 +30,11 @@ class JoinRequestNotificationsTest {
     assertEquals(emptyList<JoinRequestNotificationAction>(), hidden.actions)
     val locked = JoinRequestNotifications.spec(
       JoinRequestStanding.APPROVABLE,
-      MessagePrivacy.of(NotificationContent.CONTENT, isAppLockOn = true, isVerified = true),
+      NotificationPrivacy.of(NotificationContent.CONTENT, isAppLockOn = true, isVerified = true),
     )
     assertTrue("the app lock still names who asks", locked.showsNames)
     assertEquals(emptyList<JoinRequestNotificationAction>(), locked.actions)
   }
 
-  private fun privacy(content: NotificationContent) = MessagePrivacy.of(content, isAppLockOn = false, isVerified = true)
+  private fun privacy(content: NotificationContent) = NotificationPrivacy.of(content, isAppLockOn = false, isVerified = true)
 }

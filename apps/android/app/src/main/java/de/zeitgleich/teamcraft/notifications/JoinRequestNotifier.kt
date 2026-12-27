@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.core.CoreRepository
-import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.ui.JoinStep
 import de.zeitgleich.teamcraft.ui.joinOutcomeMessage
 import de.zeitgleich.teamcraft.ui.MainActivity
@@ -47,7 +46,7 @@ class JoinRequestNotifier(
   /** Shows [request]; [maybeProblem] says why a decision from the notification didn't go through. */
   fun show(request: JoinRequestItem, @StringRes maybeProblem: Int? = null) {
     if (!canPost()) return
-    val privacy = MessagePrivacy.of(contentPrefs.content.value, isAppLockOn(), isVerified = true)
+    val privacy = contentPrefs.privacy()
     val spec = JoinRequestNotifications.spec(request.standing, privacy)
     val publicTitle = context.getString(R.string.join_request_notification_hidden_title)
     val publicText = context.getString(R.string.join_request_notification_hidden_text)
@@ -60,7 +59,7 @@ class JoinRequestNotifier(
         context.getString(R.string.join_request_owner_not_signed)
       else -> context.getString(R.string.join_request_not_admin)
     }
-    val builder = NotificationCompat.Builder(context, NotificationChannels.JOIN_REQUESTS)
+    val builder = limitedNotification(context, NotificationChannels.JOIN_REQUESTS, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setCategory(NotificationCompat.CATEGORY_SOCIAL)
       .setContentTitle(title)
@@ -75,7 +74,7 @@ class JoinRequestNotifier(
       // The lock screen says that somebody asks, not who or for which channel.
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setPublicVersion(
-        NotificationCompat.Builder(context, NotificationChannels.JOIN_REQUESTS)
+        namelessNotification(context, NotificationChannels.JOIN_REQUESTS)
           .setSmallIcon(R.drawable.ic_notification)
           .setContentTitle(publicTitle)
           .setContentText(publicText)
@@ -162,8 +161,6 @@ class JoinRequestNotifier(
     return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
   }
 
-  private fun isAppLockOn(): Boolean = AppLockPrefs.prefs(context).isEnabled
-
   private fun canPost(): Boolean =
     Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
       ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -184,6 +181,7 @@ class JoinRequestNotifier(
 class JoinRequestWatcher(
   private val core: CoreRepository,
   private val notifier: JoinRequestNotifier,
+  private val contentPrefs: NotificationContentPrefs,
   private val scope: CoroutineScope,
 ) {
   @OptIn(FlowPreview::class)
@@ -197,6 +195,8 @@ class JoinRequestWatcher(
     // A failed read changes nothing; the next change asks again.
     val changes = runCatching { core.core().joinRequestAlerts() }.getOrNull() ?: return
     changes.goneTags.forEach(notifier::withdraw)
+    if (changes.new.isEmpty()) return
+    contentPrefs.currentPrivacy(core)
     changes.new.forEach { notifier.show(it) }
   }
 
@@ -211,13 +211,13 @@ enum class JoinRequestNotificationAction { APPROVE, DECLINE }
 /** What a join request's notification shows and offers. */
 data class JoinRequestNotificationSpec(val showsNames: Boolean, val actions: List<JoinRequestNotificationAction>)
 
-/** Pure, unit-tested: the notification follows the content setting and the app lock like messages do. */
+/** Pure, unit-tested: the notification follows the setting, the policy and the app lock like messages do. */
 object JoinRequestNotifications {
   /**
    * Names only where the setting shows names; actions only where they are allowed (not behind the
    * app lock, not without knowing who asks) and Approve only for an admin of the fresh roster.
    */
-  fun spec(standing: JoinRequestStanding, privacy: MessagePrivacy): JoinRequestNotificationSpec {
+  fun spec(standing: JoinRequestStanding, privacy: NotificationPrivacy): JoinRequestNotificationSpec {
     val actions = when {
       !privacy.offersActions -> emptyList()
       standing == JoinRequestStanding.APPROVABLE ->

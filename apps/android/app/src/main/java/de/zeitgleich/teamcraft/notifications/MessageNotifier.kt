@@ -30,7 +30,6 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import de.zeitgleich.teamcraft.R
-import de.zeitgleich.teamcraft.security.AppLockPrefs
 import de.zeitgleich.teamcraft.ui.BubbleActivity
 import de.zeitgleich.teamcraft.ui.MainActivity
 import de.zeitgleich.teamcraft.ui.ShareShortcuts
@@ -301,7 +300,7 @@ class MessageNotifier(
       if (!PushRetry.isQuietNoteDue(maybeLastQuietNoteAtMs, nowMs)) return
       maybeLastQuietNoteAtMs = nowMs
     }
-    val notification = NotificationCompat.Builder(context, NotificationChannels.OTHER)
+    val notification = namelessNotification(context, NotificationChannels.OTHER)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(context.getString(R.string.push_fetching))
       .setCategory(NotificationCompat.CATEGORY_STATUS)
@@ -321,7 +320,7 @@ class MessageNotifier(
    */
   fun showUnreadable() {
     if (!canPost()) return
-    val notification = NotificationCompat.Builder(context, NotificationChannels.MESSAGES)
+    val notification = namelessNotification(context, NotificationChannels.MESSAGES)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(context.getString(R.string.app_name))
       .setContentText(context.getString(R.string.notification_new_message))
@@ -505,10 +504,11 @@ class MessageNotifier(
   /** A ring the device's own mute/DND check kept quiet: a silent note that somebody called. */
   fun showQuietCall(name: String) {
     if (!canPost()) return
-    val notification = NotificationCompat.Builder(context, NotificationChannels.OTHER)
+    val privacy = contentPrefs.privacy()
+    val notification = limitedNotification(context, NotificationChannels.OTHER, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(context.getString(R.string.call_missed))
-      .setContentText(name)
+      .setContentText(name.takeIf { privacy.showsNames })
       .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
       .setSilent(true)
       .setAutoCancel(true)
@@ -526,7 +526,8 @@ class MessageNotifier(
   fun showMeeting(notification: PushNotification) {
     if (!canPost()) return
     val isStart = notification.kind == PushNotificationKind.MEETING_START
-    val name = notification.maybeConversationName?.takeIf { it.isNotBlank() }
+    val privacy = contentPrefs.privacy()
+    val name = notification.maybeConversationName?.takeIf { privacy.showsNames && it.isNotBlank() }
     val minutes = notification.maybeMeetingMinutes?.toInt() ?: 0
     val title = when {
       isStart && name != null -> context.getString(R.string.meeting_notification_started, name)
@@ -537,7 +538,7 @@ class MessageNotifier(
     val conversationId = notification.conversationId
     val maybeMeetingId = notification.maybeMeetingId
     val maybeStartsAtMs = notification.maybeMeetingStartsAtMs
-    val builder = NotificationCompat.Builder(context, NotificationChannels.MEETINGS)
+    val builder = limitedNotification(context, NotificationChannels.MEETINGS, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(title)
       .setCategory(NotificationCompat.CATEGORY_EVENT)
@@ -586,7 +587,8 @@ class MessageNotifier(
   fun showMeetingHost(notification: PushNotification) {
     if (!canPost()) return
     val isHandover = notification.kind == PushNotificationKind.MEETING_HANDOVER
-    val name = notification.maybeConversationName?.takeIf { it.isNotBlank() }
+    val privacy = contentPrefs.privacy()
+    val name = notification.maybeConversationName?.takeIf { privacy.showsNames && it.isNotBlank() }
     val title = when {
       isHandover && name != null -> context.getString(R.string.meeting_notification_handover, name)
       isHandover -> context.getString(R.string.meeting_notification_handover_unnamed)
@@ -594,7 +596,7 @@ class MessageNotifier(
       else -> context.getString(R.string.meeting_notification_co_host_unnamed)
     }
     val conversationId = notification.conversationId
-    val built = NotificationCompat.Builder(context, NotificationChannels.MEETINGS)
+    val built = limitedNotification(context, NotificationChannels.MEETINGS, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(title)
       .setCategory(NotificationCompat.CATEGORY_EVENT)
@@ -611,13 +613,14 @@ class MessageNotifier(
    */
   fun showLobbyLeftWaiting(conversationId: String, meetingTitle: String, waiting: Int, handOver: PendingIntent) {
     if (!canPost()) return
-    val name = meetingTitle.takeIf { it.isNotBlank() }
+    val privacy = contentPrefs.privacy()
+    val name = meetingTitle.takeIf { privacy.showsNames && it.isNotBlank() }
     val title = if (name != null) {
       context.resources.getQuantityString(R.plurals.lobby_left_title, waiting, name)
     } else {
       context.resources.getQuantityString(R.plurals.lobby_left_title_unnamed, waiting)
     }
-    val built = NotificationCompat.Builder(context, NotificationChannels.MEETINGS)
+    val built = limitedNotification(context, NotificationChannels.MEETINGS, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(title)
       .setContentText(context.resources.getQuantityString(R.plurals.lobby_left_body, waiting, waiting))
@@ -646,7 +649,7 @@ class MessageNotifier(
     val maybeDelaySeconds = maybeSentAtMs?.let { ((System.currentTimeMillis() - it).coerceAtLeast(0) + 500) / 1000 }
     val text = maybeDelaySeconds?.let { context.getString(R.string.test_push_received_after, it) }
       ?: context.getString(R.string.test_push_received)
-    val notification = NotificationCompat.Builder(context, NotificationChannels.OTHER)
+    val notification = namelessNotification(context, NotificationChannels.OTHER)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(context.getString(R.string.test_push_title))
       .setContentText(text)
@@ -758,17 +761,17 @@ class MessageNotifier(
 
   private fun post(entry: ConversationNotification, alerting: NotificationAlerting) {
     if (!canPost()) return
-    val privacy = MessagePrivacy.of(contentPrefs.content.value, isAppLockOn(), entry.isVerified)
+    val privacy = contentPrefs.privacy(entry.isVerified)
     val spec = spec(entry, privacy, alerting) ?: return
     val revision = revisions.incrementAndGet()
     dropDismissedBubble(entry.conversationId)
-    postSafely(entry.conversationId, MESSAGE_ID, build(spec, revision))
+    postSafely(entry.conversationId, MESSAGE_ID, build(spec, privacy, revision))
     confirmLater(entry.conversationId, revision, alerting)
     spec.maybeShortcut?.let(::pushShortcut)
     if (privacy.showsNames) fetchPictures(entry)
   }
 
-  private fun spec(entry: ConversationNotification, privacy: MessagePrivacy, alerting: NotificationAlerting) =
+  private fun spec(entry: ConversationNotification, privacy: NotificationPrivacy, alerting: NotificationAlerting) =
     MessageNotificationSpecs.conversation(
       entry,
       privacy,
@@ -807,10 +810,10 @@ class MessageNotifier(
     val entry = shown().conversations[conversationId] ?: return
     val activeRevision = activeRevision(conversationId) ?: return
     val alerting = pending.repostAs(activeRevision) ?: return
-    val privacy = MessagePrivacy.of(contentPrefs.content.value, isAppLockOn(), entry.isVerified)
+    val privacy = contentPrefs.privacy(entry.isVerified)
     val spec = spec(entry, privacy, alerting) ?: return
     Log.i(TAG, "a notification update did not get through; posted again: $alerting")
-    postSafely(conversationId, MESSAGE_ID, build(spec, revisions.incrementAndGet()))
+    postSafely(conversationId, MESSAGE_ID, build(spec, privacy, revisions.incrementAndGet()))
   }
 
   private fun activeRevision(conversationId: String): Long? {
@@ -820,7 +823,7 @@ class MessageNotifier(
       ?.notification?.extras?.getLong(EXTRA_REVISION, 0)
   }
 
-  private fun build(spec: MessageNotificationSpec, revision: Long): Notification {
+  private fun build(spec: MessageNotificationSpec, privacy: NotificationPrivacy, revision: Long): Notification {
     val isAlerting = spec.alerting == NotificationAlerting.ALERT
     // A conversation the user adjusted under the old channel keeps its own settings there.
     val channel = if (spec.channel == NotificationChannels.MESSAGES) {
@@ -828,7 +831,7 @@ class MessageNotifier(
     } else {
       spec.channel
     }
-    val builder = NotificationCompat.Builder(context, channel)
+    val builder = limitedNotification(context, channel, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       // Also with MessagingStyle: watch bridges that read only title and text show these.
@@ -1041,7 +1044,7 @@ class MessageNotifier(
     }
     if (!canPost()) return
     // Names only (none when names are hidden): the summary may show where the text does not.
-    val privacy = MessagePrivacy.of(contentPrefs.content.value, isAppLockOn(), isVerified = false)
+    val privacy = contentPrefs.privacy(isVerified = false)
     val isShown = isSummaryShown()
     val spec = MessageNotificationSpecs.summary(
       conversations = shown.conversations.values,
@@ -1054,7 +1057,7 @@ class MessageNotifier(
     if (isShown && spec == maybeLastSummary) return
     val inbox = NotificationCompat.InboxStyle().setBigContentTitle(spec.title)
     spec.lines.forEach(inbox::addLine)
-    val summary = NotificationCompat.Builder(context, NotificationChannels.MESSAGES)
+    val summary = limitedNotification(context, NotificationChannels.MESSAGES, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(spec.title)
       .setContentText(spec.text)
@@ -1133,14 +1136,12 @@ class MessageNotifier(
     }
   }
 
-  private fun isAppLockOn(): Boolean = AppLockPrefs.prefs(context).isEnabled
-
   /**
    * What the lock screen shows while it hides sensitive content: who wrote, never what (no names
    * when the setting hides them). Watch bridges that follow the lock screen's privacy show this
    * too while the phone is locked.
    */
-  private fun publicVersion(channel: String, title: String, text: String) = NotificationCompat.Builder(context, channel)
+  private fun publicVersion(channel: String, title: String, text: String) = namelessNotification(context, channel)
     .setSmallIcon(R.drawable.ic_notification)
     .setContentTitle(title)
     .setContentText(text)
@@ -1169,7 +1170,7 @@ class MessageNotifier(
    * authentication through `dismissKeyguardThenExecute` and then closes the shade
    * (`StatusBarRemoteInputCallback.handleRemoteViewClick`, Android 12+), also on an unlocked phone,
    * so the user never saw the action work. Neither shows or sends content; the notification's
-   * actions are only offered while the app lock is off ([MessagePrivacy.offersActions]).
+   * actions are only offered while the app lock is off ([NotificationPrivacy.offersActions]).
    */
   private fun markReadAction(conversationId: String, maybeNewestMessageId: String?): NotificationCompat.Action {
     val pending = actionIntent(
@@ -1233,6 +1234,9 @@ class MessageNotifier(
     const val MESSAGE_ID = 1
     private const val SUMMARY_ID = 2
     private const val OTHER_ID = 3
+
+    /** What [repostAll] words again. */
+    val REPOSTED_IDS = setOf(MESSAGE_ID, SUMMARY_ID)
     private const val MEETING_ID = 5
     private const val MEETING_TAG_PREFIX = "meeting:"
     private const val LOBBY_LEFT_TAG_PREFIX = "lobby-left:"

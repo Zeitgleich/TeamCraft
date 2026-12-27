@@ -388,6 +388,31 @@ wire_enum! {
   }
 }
 
+/// The one reading of the policy: every notification asks these two, on every platform. A mode this
+/// version doesn't know counts as the strictest.
+impl PushContentMode {
+  /// People, conversations and titles may show.
+  pub fn shows_names(&self) -> bool {
+    match self {
+      Self::Full | Self::Sender => true,
+      Self::Generic | Self::Unknown(_) => false,
+    }
+  }
+
+  /// What was written, and everything else beyond the names, may show.
+  pub fn shows_text(&self) -> bool {
+    match self {
+      Self::Full => true,
+      Self::Sender | Self::Generic | Self::Unknown(_) => false,
+    }
+  }
+
+  /// Whether something `other` allowed may not show under this mode.
+  pub fn is_stricter_than(&self, other: &Self) -> bool {
+    (self.shows_names(), self.shows_text()) < (other.shows_names(), other.shows_text())
+  }
+}
+
 /// Days before a guest's expiry that notices go out unless the policy says otherwise (issue #212).
 pub const DEFAULT_GUEST_NOTICE_DAYS: [u32; 2] = [14, 3];
 /// How far a sponsor may extend their guest unless the policy says otherwise (issue #212): room for
@@ -1287,6 +1312,31 @@ pub struct WorkspacePolicyResponse {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_policy_shows_names_and_text_by_mode_and_nothing_when_unknown() {
+    let unknown = PushContentMode::Unknown("newer".to_owned());
+    let shown = |mode: &PushContentMode| (mode.shows_names(), mode.shows_text());
+    assert_eq!(shown(&PushContentMode::Full), (true, true));
+    assert_eq!(shown(&PushContentMode::Sender), (true, false));
+    assert_eq!(shown(&PushContentMode::Generic), (false, false));
+    assert_eq!(shown(&unknown), (false, false));
+    let from_most_to_least = [
+      PushContentMode::Full,
+      PushContentMode::Sender,
+      PushContentMode::Generic,
+    ];
+    for (rank, mode) in from_most_to_least.iter().enumerate() {
+      for (other_rank, other) in from_most_to_least.iter().enumerate() {
+        assert_eq!(
+          mode.is_stricter_than(other),
+          rank > other_rank,
+          "{mode:?} and {other:?}"
+        );
+      }
+      assert!(!mode.is_stricter_than(&unknown));
+    }
+  }
 
   #[test]
   fn default_policy_round_trips_and_is_conservative() {

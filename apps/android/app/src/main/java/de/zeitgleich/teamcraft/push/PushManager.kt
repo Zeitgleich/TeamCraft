@@ -26,6 +26,7 @@ import de.zeitgleich.teamcraft.notifications.PushRetry
 import de.zeitgleich.teamcraft.server.ManagedConfig
 import uniffi.teamcraft_ffi.PushNotification
 import uniffi.teamcraft_ffi.PushService
+import uniffi.teamcraft_ffi.TeamCraft
 import uniffi.teamcraft_ffi.TeamCraftException
 
 /**
@@ -50,15 +51,13 @@ class PushManager(
     opener = object : WakeUpOpener {
       override suspend fun openSoon(payload: ByteArray): PushNotification {
         val core = core.core()
-        core.setMentionSettings(mentionPrefs.settings.value)
-        core.setNotificationContent(contentPrefs.content.value)
+        prepare(core)
         return core.notificationForPushRetry(payload, utcOffsetMinutes())
       }
 
       override suspend fun openLate(payload: ByteArray): PushNotification {
         val core = core.core()
-        core.setMentionSettings(mentionPrefs.settings.value)
-        core.setNotificationContent(contentPrefs.content.value)
+        prepare(core)
         return core.notificationForLatePush(payload, utcOffsetMinutes())
       }
 
@@ -196,6 +195,14 @@ class PushManager(
     return run
   }
 
+  /** What the core needs to know of this device before it opens a wake-up, and the notifiers of the policy. */
+  private suspend fun prepare(core: TeamCraft) {
+    // Keywords and the first name are matched on the device (the server can't read the text).
+    core.setMentionSettings(mentionPrefs.settings.value)
+    core.setNotificationContent(contentPrefs.content.value)
+    contentPrefs.updateWorkspace(core.notificationContent().workspace)
+  }
+
   /**
    * Opens a wake-up and shows its notification. Never logs the payload or the text. `isVisible`:
    * the push service delivered it as one that must show something (FCM high priority: never a
@@ -209,9 +216,7 @@ class PushManager(
       return
     }
     catching {
-      // Keywords and the first name are matched on the device (the server can't read the text).
-      core.setMentionSettings(mentionPrefs.settings.value)
-      core.setNotificationContent(contentPrefs.content.value)
+      prepare(core)
       when (kind) {
         WakeUpRun.FIRST -> core.notificationForPush(payload, utcOffsetMinutes())
         WakeUpRun.RESUMED -> core.notificationForLatePush(payload, utcOffsetMinutes())

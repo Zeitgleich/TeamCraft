@@ -77,7 +77,8 @@ extension AppModel {
       center.removeDeliveredNotifications(withIdentifiers: [notificationId])
       return
     }
-    let notice = JoinRequestNotice(request, showsNames: await joinRequestShowsNames(core), maybeNote: note)
+    let showsNames = await NotificationPrivacy.current(core).showsNames
+    let notice = JoinRequestNotice(request, showsNames: showsNames, maybeNote: note)
     try? await center.add(notice.request(for: request))
   }
 
@@ -107,17 +108,15 @@ extension AppModel {
       center.removePendingNotificationRequests(withIdentifiers: changes.goneTags)
     }
     guard !changes.new.isEmpty else { return }
-    let showsNames = await joinRequestShowsNames(core)
+    let showsNames = await NotificationPrivacy.current(core).showsNames
     for request in changes.new {
       try? await center.add(JoinRequestNotice(request, showsNames: showsNames).request(for: request))
     }
   }
 
-  /// Names (and so the actions) only where messages would show them: not behind the app lock, and
-  /// not while this device or the workspace policy shows nothing in notifications. The meeting
-  /// watch's notices follow it too.
-  func joinRequestShowsNames(_ core: TeamCraft) async -> Bool {
-    guard !SharedContainer().isAppLockOn, let settings = try? await core.notificationContent() else { return false }
-    return settings.device != .nothing && settings.workspace != .nothing
+  /// What a notification posted now may show; the strictest without a core.
+  func notificationPrivacy() async -> NotificationPrivacy {
+    guard let core = try? await core() else { return NotificationPrivacy(nil, isAppLockOn: false) }
+    return await NotificationPrivacy.current(core)
   }
 }

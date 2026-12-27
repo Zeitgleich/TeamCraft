@@ -153,7 +153,7 @@ class CalendarReminders(
       if (error is CancellationException) throw error
       emptyMap()
     }
-    val privacy = MessagePrivacy.ofReminders(context, core, contentPrefs.content.value)
+    val privacy = contentPrefs.currentPrivacy(core)
     notices.forEach { notice ->
       if (canPost()) {
         val who = names[notice.changedBy] ?: context.getString(R.string.calendar_notice_someone)
@@ -177,16 +177,23 @@ class CalendarReminders(
           .putExtra(EXTRA_STARTS_AT_MS, 0L)
           .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
           .apply { notice.entry.maybeRecurrenceKey?.let { putExtra(EXTRA_RECURRENCE_KEY, it) } }
-        val builder = NotificationCompat.Builder(context, NotificationChannels.CALENDAR_REMINDERS)
+        val builder = limitedNotification(context, NotificationChannels.CALENDAR_REMINDERS, privacy)
           .setSmallIcon(R.drawable.ic_notification)
           .setCategory(NotificationCompat.CATEGORY_EVENT)
-          .setContentTitle(if (privacy.showsNames) notice.calendarName.ifBlank { context.getString(R.string.calendar_default_name) } else hidden)
-          .setContentText(if (privacy.showsContent) text else hidden)
+          // The event's title is a name; the calendar and who changed what are content, as in a reminder.
+          .setContentTitle(
+            when {
+              privacy.showsContent -> notice.calendarName.ifBlank { context.getString(R.string.calendar_default_name) }
+              privacy.showsNames -> title
+              else -> hidden
+            },
+          )
+          .setContentText(if (privacy.showsContent) text else hidden.takeIf { privacy.showsNames })
           .setSilent(true)
           .setAutoCancel(true)
           .setWhen(notice.atMs)
           .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
-          .setPublicVersion(NotificationCompat.Builder(context, NotificationChannels.CALENDAR_REMINDERS).setSmallIcon(R.drawable.ic_notification).setContentTitle(hidden).build())
+          .setPublicVersion(namelessNotification(context, NotificationChannels.CALENDAR_REMINDERS).setSmallIcon(R.drawable.ic_notification).setContentTitle(hidden).build())
           // An entry that is gone opens the calendar only.
           .apply { if (notice.change != "deleted") setContentIntent(PendingIntent.getActivity(context, ("notice" + notice.id).hashCode(), open, FLAGS)) }
         try {
@@ -220,13 +227,13 @@ class CalendarReminders(
   /** Posts one reminder; `false` when notifications can't be posted. */
   private suspend fun post(reminder: CalendarReminder, nowMs: Long): Boolean {
     if (!canPost()) return false
-    val privacy = MessagePrivacy.ofReminders(context, core, contentPrefs.content.value)
+    val privacy = contentPrefs.currentPrivacy(core)
     val texts = ReminderTexts(context, reminder, nowMs)
     val publicTitle = context.getString(R.string.calendar_reminder_hidden_title)
     val title = if (privacy.showsNames) reminder.title.ifBlank { context.getString(R.string.calendar_untitled) } else publicTitle
     // Location, calendar and organizer only with the full preview (§8.1, "Text privacy").
     val text = if (privacy.showsContent) texts.full else texts.time
-    val builder = NotificationCompat.Builder(context, NotificationChannels.CALENDAR_REMINDERS)
+    val builder = limitedNotification(context, NotificationChannels.CALENDAR_REMINDERS, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setCategory(if (reminder.maybeMeetingId != null) NotificationCompat.CATEGORY_EVENT else NotificationCompat.CATEGORY_REMINDER)
       .setContentTitle(title)
@@ -242,7 +249,7 @@ class CalendarReminders(
       .setDeleteIntent(broadcast(reminder, ACTION_DISMISS))
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setPublicVersion(
-        NotificationCompat.Builder(context, NotificationChannels.CALENDAR_REMINDERS)
+        namelessNotification(context, NotificationChannels.CALENDAR_REMINDERS)
           .setSmallIcon(R.drawable.ic_notification)
           .setContentTitle(publicTitle)
           .setContentText(texts.time)
@@ -287,7 +294,7 @@ class CalendarReminders(
     if (!canPost()) return
     shown.groupBy(::groupOf).forEach { (group, inGroup) ->
       if (inGroup.size < 2) return@forEach
-      val summary = NotificationCompat.Builder(context, NotificationChannels.CALENDAR_REMINDERS)
+      val summary = namelessNotification(context, NotificationChannels.CALENDAR_REMINDERS)
         .setSmallIcon(R.drawable.ic_notification)
         .setContentTitle(context.resources.getQuantityString(R.plurals.calendar_reminder_summary, inGroup.size, inGroup.size))
         .setGroup(group)

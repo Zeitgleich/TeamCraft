@@ -160,7 +160,12 @@ fn IncomingCallWindow() -> impl IntoView {
       <div class="incoming is-window" data-tauri-drag-region role="alertdialog" aria-labelledby="incoming-title" aria-describedby="incoming-text">
         <div class="incoming-ring" aria-hidden="true">
           <span class="avatar avatar-lg" style:--hue=window.avatar_hue.to_string()>
-            <span class="avatar-initials">{window.initials}</span>
+            // No initials: the workspace policy hides who calls.
+            {if window.initials.is_empty() {
+              view! { <Icon name=IconName::Phone /> }.into_any()
+            } else {
+              view! { <span class="avatar-initials">{window.initials}</span> }.into_any()
+            }}
           </span>
         </div>
         <div class="incoming-body" data-tauri-drag-region>

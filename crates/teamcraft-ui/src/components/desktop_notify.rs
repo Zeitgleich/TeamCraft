@@ -11,17 +11,17 @@ use std::future::Future;
 
 use leptos::prelude::*;
 use teamcraft_client_api::os_notify::{
-  DesktopNotifyState, NotificationTag, NotifyPermission, NotifyPlatform, OsNotification, OsNotificationKind,
+  DesktopNotifyState, NotificationTag, NotifyPermission, NotifyPlatform, OsNotificationKind,
 };
 
 use crate::auth::tauri;
-use crate::call_alerts::may_name_names;
 use crate::clock::now_ms;
 use crate::components::icons::{Icon, IconName};
 use crate::components::notification_prompt::{SNOOZED_KEY_PREFIX, is_snoozed};
 use crate::components::pending_button::PendingButton;
 use crate::feedback::{ActionFailure, FailureKind, PendingAction};
 use crate::i18n::{I18n, use_i18n};
+use crate::limited_notification::{LimitedNotification, Words};
 use crate::model::UserId;
 use crate::notification_pictures::picture_of;
 use crate::notifier::PictureSubject;
@@ -62,7 +62,7 @@ pub trait NotifyAdapter {
 
 /// The shell: `notification_allow`, and the test notification through `notify_user`.
 struct ShellAdapter {
-  test: OsNotification,
+  test: LimitedNotification,
 }
 
 impl NotifyAdapter for ShellAdapter {
@@ -198,28 +198,28 @@ pub fn use_desktop_notify_state() -> RwSignal<Option<DesktopNotifyState>> {
 
 /// The test notification: the user's own picture, as a direct message shows its sender's (#543),
 /// where names may show.
-pub fn test_notification(state: AppState, i18n: I18n) -> OsNotification {
-  let maybe_picture = state.read(|backend| {
-    may_name_names(&backend.push_content_mode())
-      .then(|| picture_of(backend, PictureSubject::Person(backend.me().id)))
-      .flatten()
-  });
-  OsNotification {
-    tag: NotificationTag::reminder(TEST_TAG),
-    kind: OsNotificationKind::Reminder,
-    title: i18n.t("notif-test-title"),
-    maybe_body: Some(i18n.t("notif-test-body")),
-    actions: Vec::new(),
-    maybe_reply: None,
-    maybe_picture,
-    sound: Default::default(),
-  }
+pub fn test_notification(state: AppState, i18n: I18n) -> LimitedNotification {
+  let (title, body) = (i18n.t("notif-test-title"), i18n.t("notif-test-body"));
+  state.read(|backend| {
+    LimitedNotification::new(
+      &backend.push_content_mode(),
+      NotificationTag::reminder(TEST_TAG),
+      OsNotificationKind::Reminder,
+      title.clone(),
+    )
+    .with_plain_body(body.clone())
+    .with_names(|| Words {
+      title,
+      maybe_body: Some(body),
+      maybe_picture: picture_of(backend, PictureSubject::Person(backend.me().id)),
+    })
+  })
 }
 
 /// Runs "Turn on" from a click: the platform's step, then remembers that it was done here.
 pub async fn turn_on_from_click(
   me: UserId,
-  test: OsNotification,
+  test: LimitedNotification,
 ) -> Result<(DesktopOutcome, DesktopNotifyState), ActionFailure> {
   let result = turn_on(&ShellAdapter { test }).await?;
   if matches!(result.0, DesktopOutcome::On | DesktopOutcome::TestShown) {

@@ -80,6 +80,7 @@ struct NotificationContentView: View {
       try await model.core().setNotificationContent(content: chosen)
       isFailed = false
       model.homeWidget.storeDidChange(model)
+      await model.notificationLimits.apply(model)
     } catch {
       isFailed = true
     }

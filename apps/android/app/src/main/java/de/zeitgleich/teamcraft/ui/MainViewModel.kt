@@ -1895,12 +1895,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   /** Sets how much notifications show; those already in the shade follow at once. */
   fun setNotificationContent(content: NotificationContent) {
+    // [NotificationLimits] rewords what shows.
     graph.notificationContent.update(content)
-    viewModelScope.launch {
-      // The notifier's lock and the system's services: off the main thread, as in [markRead].
-      withContext(Dispatchers.IO) { graph.notifier.repostAll() }
-      read { setNotificationContent(content) }
-    }
+    viewModelScope.launch { read { setNotificationContent(content) } }
   }
 
   /** The workspace policy's limit for notifications; `null` when the core can't answer. */
