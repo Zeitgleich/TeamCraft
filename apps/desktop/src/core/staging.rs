@@ -9,6 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::dropped_files::open_regular;
+use crate::private_files::{create_private_dir, create_private_file};
 
 /// Largest chunk the webview may send at once.
 pub const MAX_CHUNK_BYTES: usize = 16 * 1024 * 1024;
@@ -72,24 +73,6 @@ pub fn copy_file(directory: &Path, id: &str, source: &Path) -> Result<PathBuf, S
     return Err(error.into());
   }
   Ok(path)
-}
-
-/// The staged copies are plaintext: only this user may list the directory (unix: 0700).
-fn create_private_dir(directory: &Path) -> std::io::Result<()> {
-  let mut builder = std::fs::DirBuilder::new();
-  builder.recursive(true);
-  #[cfg(unix)]
-  std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-  builder.create(directory)
-}
-
-/// A new (or emptied) staged copy only this user may read (unix: 0600).
-fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
-  let mut options = OpenOptions::new();
-  options.write(true).create(true).truncate(true);
-  #[cfg(unix)]
-  std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-  options.open(path)
 }
 
 #[cfg(test)]

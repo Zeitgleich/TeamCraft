@@ -43,7 +43,7 @@ use teamcraft_media::call_recording_video::{VideoRecordingConfig, VideoRecording
 use teamcraft_proto::{ConversationId, DeviceId, MAX_RECORDING_MINUTES};
 
 use super::{CallState, lock};
-use crate::video_playback::create_private_dir;
+use crate::private_files::create_private_dir;
 
 /// Names tried in the upload folder before posting gives up.
 const MAX_STAGING_NAMES: u32 = 100;

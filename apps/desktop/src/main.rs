@@ -32,6 +32,7 @@ mod global_keys;
 mod message_sound;
 mod mute_shortcut;
 mod notifications;
+mod private_files;
 mod reconnect;
 mod ringtone;
 mod shared_files;
