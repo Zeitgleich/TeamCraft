@@ -27,8 +27,8 @@
 //! of waiting for that lock in SQLite, whose busy timeout would refuse a write with `database is
 //! locked` once a slow sync outlasted it (issue #2651).
 
-use std::cell::Cell;
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::ffi::c_int;
 use std::fmt;
 use std::path::Path;
@@ -38,7 +38,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
-use rusqlite::hooks::Wal;
 use rusqlite::{Connection, OpenFlags};
 #[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
 use teamcraft_web_sqlite::rusqlite;
@@ -46,11 +45,10 @@ use teamcraft_web_sqlite::rusqlite;
 use super::StoreError;
 use super::closing_connection::ClosingConnection;
 use super::sql_group::sqlite_error;
-use super::sqlite_log::{LOG_PRAGMAS, PURGE_INTERVAL, checkpoint_truncate_now};
+use super::sqlite_log::{
+  BACKFILL_PAGES, LOG_PRAGMAS, PURGE_INTERVAL, checkpoint_truncate_now, note_log_pages, take_log_pages,
+};
 
-/// Pages in the log after which a commit asks for a passive checkpoint: SQLite's own default for
-/// its automatic checkpoint.
-const BACKFILL_PAGES: c_int = 1000;
 /// The default of [`LogPurgeLimits::max_delay`]: how late a due purge may run while readers keep
 /// the log. Short against the time somebody needs to take a phone and copy its files, long against
 /// a read group's length, so writes are rarely held back.
@@ -201,12 +199,6 @@ enum Step {
 /// one, reports its transactions to the writer's purge.
 static PURGES: Mutex<Vec<(String, Weak<LogPurge>)>> = Mutex::new(Vec::new());
 
-thread_local! {
-  /// Pages in the log after this thread's last commit on a writing connection, from SQLite's
-  /// write-ahead log hook (which takes no state of its own); 0 once read.
-  static LOG_PAGES: Cell<c_int> = const { Cell::new(0) };
-}
-
 impl Default for LogPurgeLimits {
   fn default() -> Self {
     Self {
@@ -265,7 +257,7 @@ impl LogPurger {
   /// After a commit on the writing connection, on the thread that committed: asks for a passive
   /// checkpoint once the log is long.
   pub(crate) fn after_commit(&self) {
-    let log_pages = LOG_PAGES.with(|pages| pages.replace(0));
+    let log_pages = take_log_pages();
     #[cfg(not(target_arch = "wasm32"))]
     self.volume.note(log_pages);
     if log_pages >= BACKFILL_PAGES {
@@ -853,12 +845,6 @@ fn open_connection(
   connection.execute_batch(LOG_PRAGMAS).map_err(sqlite_error)?;
   connection.busy_timeout(Duration::ZERO).map_err(sqlite_error)?;
   Ok(connection)
-}
-
-/// SQLite's write-ahead log hook on the writing connection, after each commit.
-fn note_log_pages(_wal: &Wal, pages: c_int) -> rusqlite::Result<()> {
-  LOG_PAGES.with(|cell| cell.set(pages));
-  Ok(())
 }
 
 fn register(path: &Path, purge: &Arc<LogPurge>) {

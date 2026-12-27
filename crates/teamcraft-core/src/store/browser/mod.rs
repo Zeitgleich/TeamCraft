@@ -6,6 +6,8 @@ mod browser_key;
 mod browser_store;
 mod dpop_key;
 pub(crate) mod idb;
+#[cfg(feature = "web-sqlite")]
+mod idle_purge;
 mod indexed_db;
 mod opfs;
 mod own_sound;

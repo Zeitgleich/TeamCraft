@@ -9078,7 +9078,14 @@ their catalog are only read by the move now, and go with S8.
   key: the browser's VFSs have no shared memory). The worker has no thread for the log purge of
   §4.3.1, so the connection truncates the log itself (`wal_checkpoint(TRUNCATE)`): at once on
   `purge_freed` (or when the open group of writes ends), at most every 30 s for
-  `purge_freed_soon`, and when the store is closed.
+  `purge_freed_soon`, and when the store is closed. In the core's worker a commit waits for no sync
+  (issue #2768, `inline_purge`): the purge for `purge_freed_soon`, and writing back a log of 500
+  pages, wait for a second without writes. The former waits at most 10 s beyond its 30 s, then a
+  commit runs it. The idle moment also begins the new log with a write that changes nothing (the
+  database's first page as it is). Commits that never pause keep the log at 1,000 pages (8 MiB),
+  SQLite's own default: the one that reaches them writes it back. The page being hidden runs what is
+  due at once. A tab killed before a purge leaves the log, with the old versions in it, to the next
+  start's.
 - **In the page** (a member's or a meeting guest's core, whose page has no sync access handles; S7): the same
   store in memory, mirrored to IndexedDB page by page (`relaxed-idb` VFS, vendored in
   `crates/vendor/sqlite-wasm-vfs`, database `teamcraft-sql-page-<database name>`, one object store

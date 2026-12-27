@@ -5,9 +5,12 @@
 //! have connections of their own (issue #1476), whose snapshots a purge on the writer's connection
 //! would have to wait for.
 
+use std::cell::Cell;
+use std::ffi::c_int;
 use std::time::Duration;
 
 use rusqlite::Connection;
+use rusqlite::hooks::Wal;
 #[cfg(all(feature = "web-sqlite", target_arch = "wasm32"))]
 use teamcraft_web_sqlite::rusqlite;
 
@@ -29,7 +32,7 @@ pub(crate) const LOG_PRAGMAS: &str = "PRAGMA journal_mode = WAL; PRAGMA synchron
 /// exclusively (`locking_mode = EXCLUSIVE`, set before the key, `sqlite::BEFORE_KEY_PRAGMAS`) and
 /// keeps the log's index in its own memory; it also keeps its page cache between transactions. The
 /// worker has no thread for the purge: the connection truncates the log itself
-/// (`sqlite::InlinePurge`).
+/// (`inline_purge`).
 #[cfg(target_arch = "wasm32")]
 pub(crate) const LOG_PRAGMAS: &str =
   "PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;";
@@ -37,6 +40,15 @@ pub(crate) const LOG_PRAGMAS: &str =
 /// checkpoint costs two or three syncs, and the MLS storage is saved for every processed message.
 /// Old snapshots can stay in the log this long while the app runs (docs/e2ee.md §4.3.1).
 pub(crate) const PURGE_INTERVAL: Duration = Duration::from_secs(30);
+/// Pages in the log from which on it is written back: SQLite's own default for its automatic
+/// checkpoint.
+pub(crate) const BACKFILL_PAGES: c_int = 1000;
+
+thread_local! {
+  /// Pages in the log after this thread's last commit on a connection with [`note_log_pages`], from
+  /// SQLite's write-ahead log hook (which takes no state of its own); 0 once read.
+  static LOG_PAGES: Cell<c_int> = const { Cell::new(0) };
+}
 
 /// `PRAGMA wal_checkpoint(TRUNCATE)` with the connection's own busy timeout; `true` only if it ran
 /// to the end: not blocked by a reader or writer (`busy`) and every frame of the log written back.
@@ -48,4 +60,15 @@ pub(crate) fn checkpoint_truncate_now(connection: &Connection) -> Result<bool, S
     .map_err(sqlite_error)?;
   // Without a log (a database that is not in WAL mode) SQLite answers -1 for both counts.
   Ok(busy == 0 && log_frames == checkpointed_frames)
+}
+
+/// SQLite's write-ahead log hook on the writing connection, after each commit.
+pub(crate) fn note_log_pages(_wal: &Wal, pages: c_int) -> rusqlite::Result<()> {
+  LOG_PAGES.with(|cell| cell.set(pages));
+  Ok(())
+}
+
+/// Pages in the log after the commit that just ended on this thread; 0 if it appended none.
+pub(crate) fn take_log_pages() -> c_int {
+  LOG_PAGES.with(|pages| pages.replace(0))
 }

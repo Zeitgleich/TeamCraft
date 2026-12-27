@@ -14,6 +14,8 @@ use std::cell::Cell;
 use std::future::Future;
 #[cfg(feature = "web-sqlite")]
 use std::pin::Pin;
+#[cfg(feature = "web-sqlite")]
+use std::rc::Rc;
 
 use super::BrowserStore;
 use crate::store::StoreError;
@@ -26,13 +28,18 @@ trait SqlHandle {
   fn local(&self) -> &(dyn LocalStore + 'static);
   fn write_health(&self) -> WriteHealth;
   fn forget_lost_writes(&self);
-  fn purge_freed_soon(&self);
+  /// The page is hidden or goes away.
+  fn purge_when_hidden(&self);
   /// Resolves once every commit so far is on disk: at once on OPFS, after the IndexedDB mirror's
   /// queue in the page.
   fn mirrored(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>>;
   /// Whether the store runs in the page, on the IndexedDB mirror.
   fn is_in_page(&self) -> bool;
 }
+
+/// The SQL store in the member core's worker, whose log is purged in idle moments (`idle_purge`).
+#[cfg(feature = "web-sqlite")]
+struct WorkerSqlStore(Rc<SqlCipherStore>);
 
 /// A SQL store in the page (a member's or a meeting guest's core): the store and its IndexedDB
 /// mirror.
@@ -102,8 +109,13 @@ impl WebStore {
   /// The SQL store opened in the member core's worker.
   #[cfg(feature = "web-sqlite")]
   pub fn sql(store: SqlCipherStore) -> Self {
+    let store = Rc::new(store);
+    if let Err(error) = super::idle_purge::purge_when_idle(&store) {
+      // The store then purges in its commits, as without this.
+      tracing::warn!(%error, "the local store's log is not purged in idle moments");
+    }
     Self::Sql(SqlWebStore {
-      store: Box::new(store),
+      store: Box::new(WorkerSqlStore(store)),
       is_quota_full: Cell::new(false),
     })
   }
@@ -148,12 +160,12 @@ impl WebStore {
   }
 
   /// The page is being hidden, frozen or unloaded: the sealed store saves what it can now; the SQL
-  /// store writes its log back soon (its commits are in the log already).
+  /// store purges its log if that is due (its commits are in the log already).
   pub fn write_now(&self) {
     match self {
       Self::Sealed(store) => store.write_now(),
       #[cfg(feature = "web-sqlite")]
-      Self::Sql(store) => store.store.purge_freed_soon(),
+      Self::Sql(store) => store.store.purge_when_hidden(),
     }
   }
 
@@ -179,21 +191,21 @@ impl WebStore {
 }
 
 #[cfg(feature = "web-sqlite")]
-impl SqlHandle for SqlCipherStore {
+impl SqlHandle for WorkerSqlStore {
   fn local(&self) -> &(dyn LocalStore + 'static) {
-    self
+    &*self.0
   }
 
   fn write_health(&self) -> WriteHealth {
-    SqlCipherStore::write_health(self)
+    self.0.write_health()
   }
 
   fn forget_lost_writes(&self) {
-    SqlCipherStore::forget_lost_writes(self);
+    self.0.forget_lost_writes();
   }
 
-  fn purge_freed_soon(&self) {
-    LocalStore::purge_freed_soon(self);
+  fn purge_when_hidden(&self) {
+    self.0.purge_when_hidden();
   }
 
   fn mirrored(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {
@@ -219,8 +231,8 @@ impl SqlHandle for PageSqlStore {
     self.store.forget_lost_writes();
   }
 
-  fn purge_freed_soon(&self) {
-    LocalStore::purge_freed_soon(&self.store);
+  fn purge_when_hidden(&self) {
+    self.store.purge_when_hidden();
   }
 
   fn mirrored(&self) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> {

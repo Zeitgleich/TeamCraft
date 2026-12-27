@@ -20,6 +20,7 @@ mod common;
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::large_workspace::{Seeded, Shape};
 use rand_core::{OsRng, RngCore};
@@ -27,7 +28,7 @@ use teamcraft_core::row_flags::UnreadRules;
 use teamcraft_core::store::{
   DEFAULT_MESSAGE_CACHE_BYTES, FeedSide, IndexedDbStore, LocalStore, MessageContent, MessageFilter,
   MessageOrder, OpfsStore, SqlCipherLimits, SqlCipherStore, StoreError, StoredMessage, Table, TrackedStore,
-  delete_sql_store, open_sql_store, release_sql_store_files, write_group,
+  WebStore as WorkerStore, delete_sql_store, open_sql_store, release_sql_store_files, write_group,
 };
 #[cfg(feature = "test-hooks")]
 use teamcraft_core::store::{restore_sql_store_image_for_tests, sql_store_disk_image_for_tests};
@@ -46,6 +47,18 @@ const PAGE_ROWS: usize = 50;
 const WRITTEN_MESSAGES: i64 = 1_000;
 /// How often each step is measured; the median is reported.
 const RUNS: usize = 3;
+/// Runs of `bench_sql_write_cost`: enough that the checkpoints fall into several of them.
+#[cfg(feature = "test-hooks")]
+const WRITE_COST_RUNS: i64 = 9;
+/// The bursts of `bench_send_latency`, their sends, and the pause after each: long enough that
+/// the store gets its idle moment.
+const SEND_BURSTS: usize = 40;
+const SENDS_PER_BURST: usize = 25;
+const BURST_PAUSE: Duration = Duration::from_millis(1_500);
+/// A send that took this long waited for the disk (a sync), not for SQL.
+const SLOW_SEND_MS: f64 = 10.0;
+/// The MLS state a send saves beside its message, about a small group's.
+const MLS_STATE_BYTES: usize = 8 * 1024;
 /// The web-sized shape of the large workspace: the same 300 conversations and structure as
 /// [`Shape::LARGE`], a third of its messages (the longest conversation 9,000 rows). The IndexedDB
 /// store holds every record's ciphertext in memory, and the whole run fits a test's time.
@@ -58,15 +71,28 @@ const PAGE_BYTES: u64 = 8192;
 /// Messages per committed group in the crash tests.
 #[cfg(feature = "test-hooks")]
 const CRASH_GROUP_ROWS: u8 = 40;
+/// `inline_purge::MAX_LOG_PAGES`: the most pages the log holds before a commit writes it back.
+const MAX_LOG_PAGES: u64 = 1_000;
+/// A log long enough for the next idle moment to write it back, and short of the bound.
+const IDLE_LOG_PAGES: u64 = 640;
+/// Pages a group of [`write_log_pages`] appends at least.
+const LOG_GROUP_PAGES: u64 = 40;
+/// Longer than the pause the store takes for idle, with room for the syncs of a busy machine.
+const IDLE_WAIT: Duration = Duration::from_secs(3);
+/// What the purge of an idle moment may leave in the log: the header and a frame or two.
+const FRESH_LOG_BYTES: u64 = 4 * PAGE_BYTES;
+/// Opens per log length of `bench_open_with_a_log`.
+#[cfg(feature = "test-hooks")]
+const OPEN_RUNS: usize = 9;
 /// Records the tamper tests write: several pages of them.
 const TAMPER_RECORDS: usize = 200;
-/// A JavaScript helper: the pool file that holds the database (its header names `/store.db`).
-const DATABASE_FILE_JS: &str = "const databaseFile = async (path) => { let dir = await navigator.storage.getDirectory(); \
+/// A JavaScript helper: the pool file whose header names `name` (`/store.db`: the database).
+const POOL_FILE_JS: &str = "const poolFile = async (path, name) => { let dir = await navigator.storage.getDirectory(); \
   for (const part of path.split('/')) dir = await dir.getDirectoryHandle(part); \
-  const wanted = new TextEncoder().encode('/store.db\\0'); \
+  const wanted = new TextEncoder().encode(name + '\\0'); \
   for await (const [, handle] of dir.entries()) { if (handle.kind !== 'file') continue; \
   const head = new Uint8Array(await (await handle.getFile()).slice(0, wanted.length).arrayBuffer()); \
-  if (head.every((byte, at) => byte === wanted[at])) return handle; } throw new Error('no database file'); };";
+  if (head.every((byte, at) => byte === wanted[at])) return handle; } throw new Error(`no file ${name}`); };";
 /// What the encryption test looks for in the files.
 const MARKER: &str = "a plaintext marker that must never reach the disk";
 
@@ -325,6 +351,166 @@ async fn a_torn_commit_keeps_the_commits_before_it() {
   delete_sql_store(&name).await.unwrap();
 }
 
+/// The worker's store purges its log in idle moments (#2768): no commit of a burst waits for a
+/// sync, not even once the log is long; the pause after it writes the log back and truncates it,
+/// and the first commit after that doesn't sync either.
+#[wasm_bindgen_test]
+async fn a_commit_never_waits_for_a_sync() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = worker_store(&name, &key).await;
+  // A debounced purge whose interval has just begun: the long log below doesn't wait for it.
+  store.purge_freed().unwrap();
+  store.purge_freed_soon();
+  store.put(Table::Users, "before", b"the burst").unwrap();
+  teamcraft_core::platform::sleep(Duration::ZERO).await;
+  let syncs = Syncs::watch();
+  write_log_pages(&store, IDLE_LOG_PAGES);
+  assert_eq!(syncs.count(), 0, "in the burst");
+  assert!(log_bytes(&name).await > IDLE_LOG_PAGES * PAGE_BYTES);
+
+  teamcraft_core::platform::sleep(IDLE_WAIT).await;
+  assert!(syncs.count() >= 2, "the log and the database, in the pause");
+  assert!(log_bytes(&name).await <= FRESH_LOG_BYTES, "truncated");
+
+  let in_pause = syncs.count();
+  store.put(Table::Users, "after", b"the pause").unwrap();
+  assert_eq!(syncs.count(), in_pause, "the first commit of the new log");
+  drop(store);
+  release_sql_store_files(&name).unwrap();
+  let reopened = open(&name, &key).await;
+  assert_eq!(
+    reopened.get(Table::Users, "after").unwrap().as_deref(),
+    Some(&b"the pause"[..])
+  );
+  close(reopened, &name);
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// Writes without a pause, or a timer that never runs (a frozen tab), keep the log at its bound.
+#[wasm_bindgen_test]
+async fn the_log_is_bounded_without_an_idle_moment() {
+  let name = database_name();
+  let store = worker_store(&name, &SymmetricKey::generate(&mut OsRng)).await;
+  // Never hands the thread back: no timer runs.
+  write_log_pages(&store, 3 * MAX_LOG_PAGES);
+  let log = log_bytes(&name).await;
+  assert!(log > (MAX_LOG_PAGES - LOG_GROUP_PAGES) * PAGE_BYTES, "{log}");
+  assert!(log < (MAX_LOG_PAGES + 2 * LOG_GROUP_PAGES) * PAGE_BYTES, "{log}");
+  drop(store);
+  release_sql_store_files(&name).unwrap();
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// A tab killed between the commits and the purge, or in the middle of it (some pages of the
+/// database written back, the log still whole), keeps every commit.
+#[cfg(feature = "test-hooks")]
+#[wasm_bindgen_test]
+async fn a_tab_killed_before_or_in_the_purge_keeps_every_commit() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = worker_store(&name, &key).await;
+  write_messages(&store, 7, 1..=CRASH_GROUP_ROWS);
+  store.purge_freed().unwrap();
+  write_messages(&store, 8, 1..=CRASH_GROUP_ROWS);
+  write_log_pages(&store, IDLE_LOG_PAGES);
+  let records = store.list(Table::Users).unwrap().len();
+  let (before, journal) = sql_store_disk_image_for_tests(&name).unwrap();
+  teamcraft_core::platform::sleep(IDLE_WAIT).await;
+  let (after, new_journal) = sql_store_disk_image_for_tests(&name).unwrap();
+  assert!(new_journal.len() < journal.len(), "the purge ran");
+
+  let page = usize::try_from(PAGE_BYTES).unwrap();
+  let half = before.len() / page / 2 * page;
+  let torn: Vec<u8> = after[..half].iter().chain(&before[half..]).copied().collect();
+  let other_half: Vec<u8> = before[..half].iter().chain(&after[half..]).copied().collect();
+  for (database, journal) in [
+    (&before, &journal),
+    (&torn, &journal),
+    (&other_half, &journal),
+    (&after, &journal),
+    (&after, &new_journal),
+    (&after, &Vec::new()),
+  ] {
+    let after_crash = restore_crash_image(&key, database, journal).await;
+    for conversation in [7, 8] {
+      assert_eq!(
+        bodies(&after_crash.1, conversation).len(),
+        usize::from(CRASH_GROUP_ROWS)
+      );
+    }
+    assert_eq!(after_crash.1.list(Table::Users).unwrap().len(), records);
+    after_crash.close().await;
+  }
+  drop(store);
+  release_sql_store_files(&name).unwrap();
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// The page being hidden purges a long log at once; a store that closes right after a burst leaves
+/// no log, and its timer doesn't keep it open.
+#[wasm_bindgen_test]
+async fn a_hidden_or_closed_store_leaves_no_long_log() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = worker_store(&name, &key).await;
+  write_log_pages(&store, IDLE_LOG_PAGES);
+  store.write_now();
+  assert!(log_bytes(&name).await <= FRESH_LOG_BYTES, "hidden");
+  write_log_pages(&store, IDLE_LOG_PAGES);
+  drop(store);
+  // Fails while the store is open.
+  release_sql_store_files(&name).unwrap();
+  let reopened = open(&name, &key).await;
+  assert!(!reopened.list(Table::Users).unwrap().is_empty());
+  close(reopened, &name);
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// What a start pays for the log a killed tab left: the open and a first read, with logs up to the
+/// bound (docs/performance.md, #2768).
+#[cfg(feature = "test-hooks")]
+#[wasm_bindgen_test]
+#[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+async fn bench_open_with_a_log() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = worker_store(&name, &key).await;
+  store.purge_freed().unwrap();
+  // A group appends a few pages more than its records: the last log stays short of the bound.
+  for pages in [0, MAX_LOG_PAGES / 4, MAX_LOG_PAGES / 2, MAX_LOG_PAGES * 4 / 5] {
+    if pages > 0 {
+      write_log_pages(&store, pages);
+    }
+    let (database, journal) = sql_store_disk_image_for_tests(&name).unwrap();
+    store.purge_freed().unwrap();
+    let mut runs = Vec::new();
+    for _ in 0..OPEN_RUNS {
+      let copy = database_name();
+      restore_sql_store_image_for_tests(&copy, &database, &journal)
+        .await
+        .unwrap();
+      let started = Instant::now();
+      let opened = open(&copy, &key).await;
+      opened.get(Table::Users, "0").unwrap();
+      runs.push(millis(started));
+      close(opened, &copy);
+      delete_sql_store(&copy).await.unwrap();
+    }
+    runs.sort_by(f64::total_cmp);
+    console_log!(
+      "BENCH open with a log of {:.1} MiB: median {:.1} ms, {:.1} to {:.1}",
+      mib(journal.len() as f64),
+      runs[OPEN_RUNS / 2],
+      runs[0],
+      runs[OPEN_RUNS - 1]
+    );
+  }
+  drop(store);
+  release_sql_store_files(&name).unwrap();
+  delete_sql_store(&name).await.unwrap();
+}
+
 /// The SQL store against today's web stores, through the same `LocalStore` API and the UI's
 /// reads (docs/unread-model.md §9). Opens are in this worker: the first one installs the pool or
 /// opens the files for the first time; later ones open them again after closing (a handover's or
@@ -358,40 +544,100 @@ async fn bench_sql_write_cost() {
   let encrypted = Arc::new(teamcraft_core::store::open_encrypted_in_memory_for_tests(&key).unwrap());
   let _ = Seeded::build(WEB_SHAPE, Arc::clone(&encrypted)).await;
   let encrypted = Arc::into_inner(encrypted).unwrap();
-  for (label, store) in [
-    ("opfs", &opfs),
-    ("memory, encrypted", &encrypted),
-    ("memory", &memory),
-  ] {
-    if let Some(rules) = UnreadRules::from_store(store) {
-      store.set_row_classifier(Arc::new(rules)).unwrap();
-    }
-    let mut runs = Vec::new();
-    for run in 0..RUNS {
-      let first = WEB_SHAPE.rows_of(0) + i64::try_from(run).unwrap() * WRITTEN_MESSAGES;
-      let started = Instant::now();
-      for page_start in (first..first + WRITTEN_MESSAGES).step_by(PAGE_ROWS) {
-        write_group(store, || {
-          for n in page_start..page_start + i64::try_from(PAGE_ROWS).unwrap() {
-            store.upsert_message(&seeded.later_row(0, n))?;
-          }
-          Ok::<_, StoreError>(())
-        })
-        .unwrap();
-      }
-      runs.push(millis(started));
-    }
-    runs.sort_by(f64::total_cmp);
-    let groups = WRITTEN_MESSAGES as f64 / PAGE_ROWS as f64;
-    console_log!(
-      "BENCH sql writes {label}: 1,000 messages in groups of 50, committed {:.1} ms ({:.2} ms per group)",
-      runs[runs.len() / 2],
-      runs[runs.len() / 2] / groups
-    );
+  let opfs = WorkerStore::sql(opfs);
+  time_writes("opfs", &opfs, &seeded);
+  time_writes("memory, encrypted", &encrypted, &seeded);
+  time_writes("memory", &memory, &seeded);
+  drop(opfs);
+  release_sql_store_files(&name).unwrap();
+  delete_sql_store(&name).await.unwrap();
+}
+
+/// The writes of `bench_sql_write_cost` on one store, without handing the thread back.
+#[cfg(feature = "test-hooks")]
+fn time_writes(label: &str, store: &impl LocalStore, seeded: &Seeded) {
+  if let Some(rules) = UnreadRules::from_store(store) {
+    store.set_row_classifier(Arc::new(rules)).unwrap();
   }
-  drop(memory);
-  drop(encrypted);
-  close(opfs, &name);
+  let mut runs = Vec::new();
+  for run in 0..WRITE_COST_RUNS {
+    let first = WEB_SHAPE.rows_of(0) + run * WRITTEN_MESSAGES;
+    let started = Instant::now();
+    for page_start in (first..first + WRITTEN_MESSAGES).step_by(PAGE_ROWS) {
+      write_group(store, || {
+        for n in page_start..page_start + i64::try_from(PAGE_ROWS).unwrap() {
+          store.upsert_message(&seeded.later_row(0, n))?;
+        }
+        Ok::<_, StoreError>(())
+      })
+      .unwrap();
+    }
+    runs.push(millis(started));
+  }
+  runs.sort_by(f64::total_cmp);
+  let median = runs[runs.len() / 2];
+  let groups = WRITTEN_MESSAGES as f64 / PAGE_ROWS as f64;
+  console_log!(
+    "BENCH sql writes {label}: 1,000 messages in groups of 50, committed {median:.1} ms, {:.1} to {:.1} ({:.2} ms per group)",
+    runs[0],
+    runs[runs.len() - 1],
+    median / groups
+  );
+}
+
+/// What a send waits for in the worker's store: one message and the MLS state per group, the purge
+/// asked for as the MLS storage does, in bursts with a pause between them, as people write. Reports
+/// the spread, not only the median: a checkpoint's syncs hit few sends, but hard (#2768).
+#[wasm_bindgen_test]
+#[ignore = "benchmark; run alone in release with --include-ignored --nocapture"]
+async fn bench_send_latency() {
+  let name = database_name();
+  let key = SymmetricKey::generate(&mut OsRng);
+  let store = Arc::new(open(&name, &key).await);
+  let seeded = Seeded::build(WEB_SHAPE, Arc::clone(&store)).await;
+  let store = Arc::into_inner(store).unwrap();
+  if let Some(rules) = UnreadRules::from_store(&store) {
+    store.set_row_classifier(Arc::new(rules)).unwrap();
+  }
+  store.purge_freed().unwrap();
+  // As the core holds it: with whatever it does between the commits.
+  let store = WorkerStore::sql(store);
+  let syncs = Syncs::watch();
+  let mut waited_for = 0;
+  let mut sends = Vec::new();
+  let mut row = WEB_SHAPE.rows_of(0);
+  for burst in 0..SEND_BURSTS {
+    for send in 0..SENDS_PER_BURST {
+      let state = [u8::try_from((burst + send) % 251).unwrap(); MLS_STATE_BYTES];
+      let synced = syncs.count();
+      let started = Instant::now();
+      write_group(&store, || {
+        store.upsert_message(&seeded.later_row(0, row))?;
+        store.put(Table::MlsStorage, "bench", &state)
+      })
+      .unwrap();
+      store.purge_freed_soon();
+      sends.push(millis(started));
+      waited_for += syncs.count() - synced;
+      row += 1;
+    }
+    teamcraft_core::platform::sleep(BURST_PAUSE).await;
+  }
+  let total: f64 = sends.iter().sum();
+  let slow = sends.iter().filter(|send| **send >= SLOW_SEND_MS).count();
+  sends.sort_by(f64::total_cmp);
+  let at = |share: f64| sends[((sends.len() - 1) as f64 * share) as usize];
+  console_log!(
+    "BENCH sends: {} in bursts of {SENDS_PER_BURST}, total {total:.0} ms, median {:.2}, p95 {:.2}, p99 {:.2}, max {:.1} ms, {slow} of {SLOW_SEND_MS} ms or more; {waited_for} of {} syncs in a send",
+    sends.len(),
+    at(0.5),
+    at(0.95),
+    at(0.99),
+    at(1.0),
+    syncs.count(),
+  );
+  drop(store);
+  release_sql_store_files(&name).unwrap();
   delete_sql_store(&name).await.unwrap();
 }
 
@@ -694,6 +940,55 @@ async fn open(name: &str, key: &SymmetricKey) -> SqlCipherStore {
     .unwrap()
 }
 
+/// The store as the core's worker holds it: its log is purged in idle moments.
+async fn worker_store(name: &str, key: &SymmetricKey) -> WorkerStore {
+  WorkerStore::sql(open(name, key).await)
+}
+
+/// Commits groups that append at least `pages` pages to the log, without handing the thread back.
+fn write_log_pages(store: &impl LocalStore, pages: u64) {
+  let mut record = vec![0; usize::try_from(PAGE_BYTES).unwrap()];
+  for _ in 0..pages.div_ceil(LOG_GROUP_PAGES) {
+    // New content every time: SQLite doesn't write a page that stays as it was.
+    OsRng.fill_bytes(&mut record);
+    write_group(store, || {
+      // A record as large as a page takes one of its own.
+      (0..LOG_GROUP_PAGES).try_for_each(|n| store.put(Table::Users, &n.to_string(), &record))
+    })
+    .unwrap();
+  }
+}
+
+/// The write-ahead log's length: of the pool's files the one named so.
+async fn log_bytes(name: &str) -> u64 {
+  pool_file_bytes(name, "/store.db-wal").await
+}
+
+/// Counts the syncs of every sync access handle in this worker, until dropped.
+struct Syncs;
+
+impl Syncs {
+  fn watch() -> Self {
+    js_sys::eval(
+      "(() => { const handle = FileSystemSyncAccessHandle.prototype; const flush = handle.flush; \
+       globalThis.syncs = { count: 0, restore: () => { handle.flush = flush; } }; \
+       handle.flush = function () { globalThis.syncs.count += 1; return flush.call(this); }; })()",
+    )
+    .unwrap();
+    Self
+  }
+
+  fn count(&self) -> u32 {
+    js_sys::eval("globalThis.syncs.count").unwrap().as_f64().unwrap() as u32
+  }
+}
+
+impl Drop for Syncs {
+  fn drop(&mut self) {
+    js_sys::eval("globalThis.syncs.restore()").unwrap();
+  }
+}
+
 fn close(store: SqlCipherStore, name: &str) {
   drop(store);
   release_sql_store_files(name).unwrap();
@@ -724,7 +1019,7 @@ async fn restore_crash_image(key: &SymmetricKey, database: &[u8], journal: &[u8]
 
 /// One committed group of messages in `conversation`, a few log frames each.
 #[cfg(feature = "test-hooks")]
-fn write_messages(store: &SqlCipherStore, conversation: i64, clients: std::ops::RangeInclusive<u8>) {
+fn write_messages(store: &impl LocalStore, conversation: i64, clients: std::ops::RangeInclusive<u8>) {
   write_group(store, || {
     for client in clients {
       store.upsert_message(&message(conversation, client, &crash_body(client)))?;
@@ -772,15 +1067,23 @@ async fn database_pages(name: &str) -> u32 {
 }
 
 async fn database_file_bytes(name: &str) -> u64 {
+  pool_file_bytes(name, "/store.db").await
+}
+
+/// The bytes the pool file named `file` holds (after its header).
+async fn pool_file_bytes(name: &str, file: &str) -> u64 {
   let size = js_sys::Function::new_with_args(
-    "path",
+    "path, name",
     &format!(
-      "{DATABASE_FILE_JS} return (async () => {{ const file = await databaseFile(path); \
+      "{POOL_FILE_JS} return (async () => {{ const file = await poolFile(path, name); \
      return (await file.getFile()).size - 4096; }})();"
     ),
   );
   let path = format!("teamcraft-sql/{name}/.opaque");
-  let promise: js_sys::Promise = size.call1(&JsValue::NULL, &path.into()).unwrap().into();
+  let promise: js_sys::Promise = size
+    .call2(&JsValue::NULL, &path.into(), &file.into())
+    .unwrap()
+    .into();
   JsFuture::from(promise).await.unwrap().as_f64().unwrap() as u64
 }
 
@@ -790,7 +1093,7 @@ async fn tamper(name: &str, mode: &str, first: u32, second: u32) {
   let tamper = js_sys::Function::new_with_args(
     "path, mode, first, second, pageBytes",
     &format!(
-      "{DATABASE_FILE_JS} return (async () => {{ const file = await databaseFile(path); \
+      "{POOL_FILE_JS} return (async () => {{ const file = await poolFile(path, '/store.db'); \
      const access = await file.createSyncAccessHandle(); \
      const at = (page) => 4096 + page * pageBytes; \
      if (mode === 'flip') {{ const byte = new Uint8Array(1); const offset = at(first) + pageBytes / 2; \
