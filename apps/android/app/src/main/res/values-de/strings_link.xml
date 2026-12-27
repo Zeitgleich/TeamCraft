@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <string name="link_qr_description">QR-Code mit dem Verknüpfungscode</string>
   <string name="link_scan_qr">QR-Code scannen</string>
   <string name="link_scan_hint">Richte die Kamera auf den QR-Code des anderen Geräts.</string>
   <string name="link_camera_denied">Der Kamerazugriff wurde verweigert. Erlaube ihn in den Systemeinstellungen oder nutze einen anderen Weg auf diesem Bildschirm.</string>

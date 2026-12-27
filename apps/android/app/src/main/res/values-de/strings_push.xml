@@ -163,7 +163,6 @@
   <string name="push_fcm">Google Firebase Cloud Messaging</string>
   <string name="push_unifiedpush">UnifiedPush</string>
   <string name="push_none">Kein Push-Dienst verfügbar. Installiere einen UnifiedPush-Distributor, um Benachrichtigungen bei geschlossener App zu erhalten.</string>
-  <string name="push_registered">Benachrichtigungen sind eingerichtet.</string>
   <string name="notification_channel_messages">Kanalnachrichten</string>
   <string name="notification_channel_messages_earlier">Kanalnachrichten (frühere Einstellungen)</string>
   <string name="notification_channel_messages_earlier_description">Unterhaltungen, die du angepasst hast, bevor Kanalnachrichten so laut wurden wie Direktnachrichten. Ändere sie hier oder wähle die Unterhaltung unter „Unterhaltungen“.</string>

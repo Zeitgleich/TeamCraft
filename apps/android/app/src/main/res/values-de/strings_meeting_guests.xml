@@ -13,5 +13,4 @@
   <string name="meeting_new_link_confirm">Neuen Link erstellen</string>
   <string name="meeting_new_link_keep">Link behalten</string>
   <string name="meeting_link_renewed">Neuer Link erstellt: Der alte funktioniert nicht mehr.</string>
-  <string name="meeting_new_link_failed">Der neue Link konnte nicht erstellt werden. Versuche es erneut.</string>
 </resources>

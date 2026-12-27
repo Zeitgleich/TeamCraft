@@ -203,17 +203,12 @@ start-join-heading = Spaces, denen du beitreten kannst
 # Startseiten (Issue #585)
 page-today = Heute
 page-yesterday = Gestern
-saved-count = { $count ->
-    [one] { $count } gespeicherte Nachricht
-   *[other] { $count } gespeicherte Nachrichten
-  }
 
 # Shell (Issue #299)
 sidebar-filter = Unterhaltungen filtern
 rail-create = Erstellen
 rail-create-short = Neu
 rail-focus = Fokusmodus: Benachrichtigungen pausieren
-rail-focus-short = Fokus
 focus-30-minutes = Für 30 Minuten
 
 # Dateien-Ansicht und Einrichtungs-Checkliste (Issue #301)

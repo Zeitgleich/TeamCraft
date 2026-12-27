@@ -203,17 +203,12 @@ start-join-heading = Spaces you can join
 # Home pages (issue #585)
 page-today = Today
 page-yesterday = Yesterday
-saved-count = { $count ->
-    [one] { $count } saved message
-   *[other] { $count } saved messages
-  }
 
 # Shell (issue #299)
 sidebar-filter = Filter conversations
 rail-create = Create
 rail-create-short = Create
 rail-focus = Focus mode: pause notifications
-rail-focus-short = Focus
 focus-30-minutes = For 30 minutes
 
 # Files view and setup checklist (issue #301)

@@ -407,11 +407,9 @@ select.tv-level { min-width: 0; }
 .ansi-underline { text-decoration: underline; }
 .ansi-strike { text-decoration: line-through; }
 .file-error { color: var(--danger); font-size: var(--text-2xs); letter-spacing: var(--tracking-2xs); }
-/* A file going up or down: bar, how far ("37 %", "12 MB / 48 MB") and, for uploads, cancel */
+/* A file going up or down: bar and how far ("37 %", "12 MB / 48 MB") */
 .file-transfer { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .file-transfer .file-progress { flex: 1; margin-top: 0; }
-.file-transfer .upload-cancel { width: 24px; height: 24px; }
-.file-transfer .upload-cancel svg { width: 14px; height: 14px; }
 .file-meta .link-btn { align-self: flex-start; font-size: var(--text-2xs); letter-spacing: var(--tracking-2xs); }
 .file-action { flex: none; }
 .files-list { display: flex; flex-direction: column; gap: .5rem; padding: .5rem 1rem; }

@@ -9,7 +9,6 @@
   <string name="schedule_monday">Monday morning</string>
   <string name="schedule_custom_label">Send at</string>
   <string name="schedule_confirm">Schedule</string>
-  <string name="schedule_done">Scheduled.</string>
   <string name="schedule_error_empty">Write something first.</string>
   <string name="schedule_error_past">Pick a time in the future.</string>
   <string name="schedule_error_far">That is further ahead than your workspace allows.</string>

@@ -51,7 +51,6 @@
   <string name="calendar_mark_suspicious">Signed with a replaced key – check with the author</string>
   <string name="calendar_mark_read_only">You can’t change this entry</string>
   <string name="calendar_mark_repeats">Repeats</string>
-  <string name="calendar_mark_meeting">Online meeting</string>
   <string name="calendar_failed_not_allowed">Not saved: you may not change this calendar</string>
   <string name="calendar_failed_gone">Not saved: the calendar is gone</string>
   <string name="calendar_failed_archived">Not saved: the calendar is archived</string>

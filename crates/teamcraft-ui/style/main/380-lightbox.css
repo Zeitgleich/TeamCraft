@@ -104,7 +104,6 @@
 .lightbox-top, .lightbox-strip, .lightbox-controls, .lightbox-thread, .lightbox-loading, .lightbox-status { transition: opacity var(--dur-fast) var(--ease-standard); }
 .lightbox.is-lifted :is(.lightbox-top, .lightbox-strip, .lightbox-controls, .lightbox-thread, .lightbox-loading, .lightbox-status, .lightbox-nav) { opacity: 0; pointer-events: none; }
 .lightbox-status { position: absolute; left: 50%; bottom: 24px; z-index: 2; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-radius: var(--radius-pill); background: rgba(0, 0, 0, .7); font-size: var(--text-base); }
-.lightbox-progress { width: 6rem; }
 .lightbox-error { color: #ffb4a8; }
 /* A video the webview can't play (#804): a card over the video's placeholder */
 .lightbox-unplayable { transition: opacity var(--dur-fast) var(--ease-standard); position: absolute; left: 50%; top: 50%; z-index: 2; transform: translate(-50%, -50%); width: min(26rem, calc(100% - 32px)); display: flex; flex-direction: column; gap: 6px; padding: 16px 18px; border-radius: 14px; background: rgba(20, 20, 22, .78); backdrop-filter: blur(20px) saturate(140%); box-shadow: 0 12px 40px rgba(0, 0, 0, .45); text-align: center; }

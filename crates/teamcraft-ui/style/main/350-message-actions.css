@@ -16,8 +16,6 @@ button.msg-quote-jump:hover { color: var(--text); }
 .reply-banner .quote-thumb { width: 1.75rem; height: 1.75rem; border-radius: 4px; }
 .msg-forwarded { display: flex; align-items: center; gap: .35rem; color: var(--text-muted); font-size: var(--text-xs); letter-spacing: var(--tracking-xs); }
 .msg-deleted { color: var(--text-muted); }
-.edit-history { margin: .25rem 0; padding-inline-start: 1.2rem; color: var(--text-muted); font-size: var(--text-sm); }
-.edit-history time { margin-inline-end: .5rem; }
 .msg-edit { display: flex; flex-direction: column; gap: .35rem; }
 .msg-edit-actions { display: flex; gap: .35rem; justify-content: flex-end; }
 .badge-pin, .badge-saved, .badge-important { margin-inline-start: .35rem; }

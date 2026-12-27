@@ -93,7 +93,6 @@ members-count = { $count ->
   }
 bookmarks-label = Lesezeichen des Kanals
 bookmarks-add = Lesezeichen hinzufügen
-bookmarks-add-soon = Lesezeichen können noch nicht bearbeitet werden
 
 ## Nachrichten
 system-joined = { $name } ist dem Kanal beigetreten.

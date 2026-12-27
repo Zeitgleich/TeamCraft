@@ -3474,8 +3474,8 @@ After #2530 a busy channel still cost the phones work it didn't need to:
   conversation and a shared one (`ViewRevisions`, `store/view_revisions.rs`) that every committed
   write moves: the written conversation's when the record belongs to one, the shared one for
   people, spaces and anything it can't place, nothing for records no screen reads (MLS state, the
-  search index, the sidebar's tallies, the sync cursors). The screen asks for its conversation's
-  pair (`conversation_revision`, a getter over memory) and reads again only when it moved; a few
+  search index, the sidebar's tallies, the sync cursors). The app asks what moved
+  (`view_moves_since`, a getter over memory) and a screen reads again only when its own did; a few
   small records outside the store (key catch-up, calls, join requests, older history while it is
   on its way) are read on every change. Desktop and web asked the open conversation's extras, pins
   and unseen reactions again about once a second for the same reason; the snapshot changes now say

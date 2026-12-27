@@ -18,29 +18,6 @@ use teamcraft_proto::{
   TestPushOutcome as TestPushOutcomeProto, TestPushResponse,
 };
 
-/// Where what one conversation's screen reads stands (issue #2533,
-/// [`crate::TeamCraft::conversation_revision`]): the screen reads again only once it differs from
-/// the one its last pass read at.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct ConversationRevision {
-  /// Moves with the conversation's own messages and records.
-  pub conversation: u64,
-  /// Moves with what every conversation's screen may read (names, spaces, the workspace).
-  pub shared: u64,
-  /// Moves with people's presence and custom status, shown next to names.
-  pub presence: u64,
-}
-
-impl From<teamcraft_core::store::ViewRevision> for ConversationRevision {
-  fn from(revision: teamcraft_core::store::ViewRevision) -> Self {
-    Self {
-      conversation: revision.conversation,
-      shared: revision.shared,
-      presence: revision.presence,
-    }
-  }
-}
-
 /// What moved of the screens' numbers since a reader's last look ([`crate::TeamCraft::view_moves_since`],
 /// issue #2533): one call per change for all of an app's screens, instead of one per screen.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]

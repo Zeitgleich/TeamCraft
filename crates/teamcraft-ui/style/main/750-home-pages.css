@@ -154,26 +154,6 @@
   color: var(--on-accent);
 }
 
-.page-row-actions {
-  flex: none;
-  display: flex;
-  gap: 2px;
-  padding-inline-end: var(--space-2);
-}
-
-/* Actions of a directory row appear on hover and focus; touch screens always show them. */
-@media (hover: hover) and (pointer: fine) {
-  .page-row-actions {
-    opacity: 0;
-    transition: opacity 120ms ease-out;
-  }
-
-  .page-row:hover .page-row-actions,
-  .page-row:focus-within .page-row-actions {
-    opacity: 1;
-  }
-}
-
 .page-portrait {
   flex: none;
   display: inline-flex;

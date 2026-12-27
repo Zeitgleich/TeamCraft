@@ -63,7 +63,6 @@ file-save-unwritable = Die Datei konnte dort nicht geschrieben werden. Wähle ei
 file-too-large = Datei ist zu groß
 file-retry = Erneut versuchen
 file-upload-stalled = Hochladen fehlgeschlagen. Es wird alle paar Minuten erneut versucht, und die Nachricht wartet, bis die Datei gesendet ist.
-file-uploading = Wird hochgeladen…
 file-cancel-upload = Hochladen abbrechen
 file-progress-percent = { $percent } %
 file-progress-bytes = { $done } / { $total }

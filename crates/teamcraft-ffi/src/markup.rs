@@ -96,12 +96,6 @@ pub fn message_markup(body: String) -> Vec<MarkupBlock> {
   markdown::parse(&body).into_iter().map(block).collect()
 }
 
-/// Whether a message body is long enough to start collapsed (the same limit as desktop and web).
-#[uniffi::export]
-pub fn is_long_message(body: String) -> bool {
-  markdown::is_long(&body)
-}
-
 fn block(block: Block) -> MarkupBlock {
   match block {
     Block::Paragraph(lines) => MarkupBlock::Paragraph {

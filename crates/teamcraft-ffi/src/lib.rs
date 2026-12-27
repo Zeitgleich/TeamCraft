@@ -110,9 +110,7 @@ pub use http_fetch::{
 pub use join_requests::{
   JoinHistory, JoinRequestAlertChanges, JoinRequestItem, JoinRequestOutcome, JoinRequestStanding,
 };
-pub use markup::{
-  MarkupBlock, MarkupLine, MarkupListKind, MarkupRun, MarkupRunKind, is_long_message, message_markup,
-};
+pub use markup::{MarkupBlock, MarkupLine, MarkupListKind, MarkupRun, MarkupRunKind, message_markup};
 pub use media_viewer::{
   AlbumLayout, MediaScope, MediaViewer, MediaViewerItem, MediaViewerLimits, MediaViewerState,
   OriginalDownload, album_layout, fetches_original_automatically, media_viewer_limits,
@@ -161,14 +159,14 @@ pub use text_preview::{
 use tokio::sync::mpsc;
 pub use types::{
   AccountState, AppActivity, AppConfig, BrandAccent, BrandLinks, ConnectionState, ConversationItem,
-  ConversationKind, ConversationOutboxItem, ConversationRevision, EmojiSuggestion, FeedEdge, FeedWindowSpan,
-  FirstSyncItem, FirstSyncStageItem, GroupMentionReachItem, KeyCatchUpItem, LeaveChoice, LinkPlatform,
-  LinkRequestItem, LoginBrand, MentionSettings, MentionableGroupItem, MentionableGroupKindItem,
-  NetworkInterception, NetworkProxy, NotificationAttachmentKind, NotificationContent,
-  NotificationContentSettings, NotificationGap, NotificationSuppression, NotifiedConversation,
-  NotifiedMessage, OrgRecoveryStart, PendingWorkItem, Presence, PushDiagnosticsInfo, PushNotification,
-  PushNotificationKind, PushService, SegmentPrefetchMode, SegmentPrefetchResult, SpaceMenuItem, StoreProblem,
-  TestPushOutcome, TestPushResult, ViewMovesItem,
+  ConversationKind, ConversationOutboxItem, EmojiSuggestion, FeedEdge, FeedWindowSpan, FirstSyncItem,
+  FirstSyncStageItem, GroupMentionReachItem, KeyCatchUpItem, LeaveChoice, LinkPlatform, LinkRequestItem,
+  LoginBrand, MentionSettings, MentionableGroupItem, MentionableGroupKindItem, NetworkInterception,
+  NetworkProxy, NotificationAttachmentKind, NotificationContent, NotificationContentSettings,
+  NotificationGap, NotificationSuppression, NotifiedConversation, NotifiedMessage, OrgRecoveryStart,
+  PendingWorkItem, Presence, PushDiagnosticsInfo, PushNotification, PushNotificationKind, PushService,
+  SegmentPrefetchMode, SegmentPrefetchResult, SpaceMenuItem, StoreProblem, TestPushOutcome, TestPushResult,
+  ViewMovesItem,
 };
 
 /// A decline the network lost is sent again after 1, 2, 4 and 8 s: within the ring's 30 s (#2500).
@@ -432,19 +430,6 @@ impl TeamCraft {
     self.connection.get().into()
   }
 
-  /// Where what `conversation_id`'s screen reads stands (issue #2533): its messages, their
-  /// reactions, files and receipts, pins, unseen reactions, older history, names. After a change
-  /// ([`EventListener::on_change`]) a screen of the conversation reads again only when this differs
-  /// from what it read at: a busy channel elsewhere no longer makes it read everything again. A
-  /// cheap getter over memory; it never waits. An error (the engine stopped or is opening): read.
-  pub fn conversation_revision(
-    &self,
-    conversation_id: String,
-  ) -> Result<ConversationRevision, TeamCraftError> {
-    let conversation = engine::parse_id(&conversation_id)?;
-    Ok(self.view_revisions()?.of(conversation).into())
-  }
-
   /// What moved since `since` (0, or the `at` of the last answer): the conversations whose numbers
   /// moved, and whether the shared one did. An app asks it once per change and tells its screens
   /// itself (issue #2533); a first call (0) says everything moved. Numbers are unique for the
@@ -452,12 +437,6 @@ impl TeamCraft {
   /// (the engine stopped or is opening): read as if everything moved.
   pub fn view_moves_since(&self, since: u64) -> Result<ViewMovesItem, TeamCraftError> {
     Ok(self.view_revisions()?.moved_since(since).into())
-  }
-
-  /// [`ConversationRevision::shared`] alone: what every screen may read (people, spaces, the
-  /// workspace, custom emoji), for a screen that shows no one conversation. Never waits.
-  pub fn shared_revision(&self) -> Result<u64, TeamCraftError> {
-    Ok(self.view_revisions()?.shared())
   }
 
   /// Why the local store can't be read, while it can't (issue #414): the app leaves for the
@@ -1112,19 +1091,9 @@ impl TeamCraft {
       })
       .await?;
     self
-      .space_deletion_preview(space_id)
+      .read(move |reads| reads.space_deletion_preview(&space_id))
       .await?
       .ok_or_else(|| TeamCraftError::InvalidInput("the space's deletion was not prepared".into()))
-  }
-
-  /// What [`Self::prepare_space_deletion`] listed for the space, while it stands.
-  pub async fn space_deletion_preview(
-    &self,
-    space_id: String,
-  ) -> Result<Option<SpaceDeletionPreview>, TeamCraftError> {
-    self
-      .read(move |reads| reads.space_deletion_preview(&space_id))
-      .await
   }
 
   /// Marks every unread channel of the space as read (queued offline like `mark_read`).
@@ -2200,13 +2169,8 @@ impl TeamCraft {
     if !is_member {
       return Ok(NotetakerAddition::MoveToRoom);
     }
-    self.ask_notetaker_in(conversation_id).await?;
-    Ok(NotetakerAddition::AskedIn)
-  }
-
-  /// Asks the notetaker into the call of `conversation_id`, where it is a member (a `join`
-  /// `this_call`, e2ee.md §8.2). The notetaker takes it only from a user the policy allows.
-  pub async fn ask_notetaker_in(&self, conversation_id: String) -> Result<(), TeamCraftError> {
+    // A `join` `this_call` (e2ee.md §8.2): the notetaker takes it only from a user the policy
+    // allows.
     let conversation = engine::parse_id(&conversation_id)?;
     let action = ChatAction::RequestNotetaker {
       conversation,
@@ -2214,7 +2178,8 @@ impl TeamCraft {
         scope: teamcraft_proto::NotetakerScope::ThisCall,
       },
     };
-    self.act_locally(move |reads| reads.apply_action(action)).await
+    self.act_locally(move |reads| reads.apply_action(action)).await?;
+    Ok(NotetakerAddition::AskedIn)
   }
 
   /// "Remove notetaker": sends it away from the call of `conversation_id` (a `stop`).
@@ -2876,7 +2841,7 @@ impl TeamCraft {
   }
 
   /// Why the local store can't be read, while it can't.
-  /// The screens' numbers of the open engine ([`Self::conversation_revision`]), without waiting:
+  /// The screens' numbers of the open engine ([`Self::view_moves_since`]), without waiting:
   /// while the engine is opened again (its slot held) or stopped, an error, and the app reads.
   fn view_revisions(&self) -> Result<teamcraft_core::store::ViewRevisions, TeamCraftError> {
     let slot = self

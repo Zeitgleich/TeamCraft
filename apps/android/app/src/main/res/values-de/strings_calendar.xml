@@ -51,7 +51,6 @@
   <string name="calendar_mark_suspicious">Signiert mit ersetztem Schlüssel – bitte beim Absender nachfragen</string>
   <string name="calendar_mark_read_only">Du kannst diesen Eintrag nicht ändern</string>
   <string name="calendar_mark_repeats">Wiederholt sich</string>
-  <string name="calendar_mark_meeting">Online-Meeting</string>
   <string name="calendar_failed_not_allowed">Nicht gespeichert: du darfst diesen Kalender nicht ändern</string>
   <string name="calendar_failed_gone">Nicht gespeichert: der Kalender existiert nicht mehr</string>
   <string name="calendar_failed_archived">Nicht gespeichert: der Kalender ist archiviert</string>

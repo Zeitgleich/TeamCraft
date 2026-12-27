@@ -9,7 +9,6 @@
   <string name="schedule_monday">Montag früh</string>
   <string name="schedule_custom_label">Senden um</string>
   <string name="schedule_confirm">Planen</string>
-  <string name="schedule_done">Geplant.</string>
   <string name="schedule_error_empty">Schreib zuerst etwas.</string>
   <string name="schedule_error_past">Wähle eine Zeit in der Zukunft.</string>
   <string name="schedule_error_far">Das ist weiter im Voraus, als dein Workspace erlaubt.</string>

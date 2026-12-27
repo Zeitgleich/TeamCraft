@@ -1075,10 +1075,6 @@
   margin-bottom: var(--space-1);
 }
 
-.format-glyph {
-  font-weight: var(--weight-semibold);
-}
-
 /* A disclosure, not a link: its chevron turns as the options open. */
 .cal-more-toggle {
   align-self: flex-start;

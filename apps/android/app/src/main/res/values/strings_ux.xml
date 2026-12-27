@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <!-- Chat list -->
-  <string name="chats_empty_hint">Join a channel or start a direct message to get going.</string>
   <string name="chat_mark_read">Mark as read</string>
   <string name="chat_mark_unread">Mark as unread</string>
   <string name="chat_muted">Muted</string>
@@ -213,12 +212,10 @@
   <string name="home_entry_threads">Threads</string>
   <string name="home_entry_saved">Saved</string>
   <string name="home_entry_meetings">Meetings</string>
-  <string name="home_entry_people">People</string>
   <string name="account_menu">%1$s: account, status and settings</string>
   <string name="dm_empty_title">No direct messages yet</string>
   <string name="activity_empty_title">All caught up</string>
   <string name="activity_empty">Mentions and unread messages from all your conversations show up here.</string>
-  <string name="spaces_empty_title">No channels yet</string>
   <string name="spaces_empty">Browse the channels of your spaces to join one.</string>
   <string name="app_link_title">Open this link?</string>
   <string name="app_link_foreign_add">You didn\'t enter this server: a link brought you here, and this app has no account yet. Signing in gives this server access to your account, so sign in only if you trust it. Otherwise open the link in the browser.</string>

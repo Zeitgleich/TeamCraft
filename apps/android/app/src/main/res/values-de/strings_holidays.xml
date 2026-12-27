@@ -2,7 +2,6 @@
 <resources>
   <!-- Public holidays in the settings (#1450): the texts of the web's settings-holiday-* -->
   <string name="holiday_title">Feiertage</string>
-  <string name="holiday_region_label">Feiertage von</string>
   <string name="holiday_region_instance">Region des Workspace</string>
   <string name="holiday_instance_hint">Deine Serien, die Feiertage überspringen, lassen die der Region des Workspace aus: %1$s.</string>
   <string name="holiday_own_hint">Deine Serien, die Feiertage überspringen, lassen die dieser Region aus statt der des Workspace.</string>

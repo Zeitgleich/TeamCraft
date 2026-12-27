@@ -97,7 +97,6 @@ jump-to-date = Zu einem Datum springen
 
 # Message actions
 message-more = Weitere Aktionen
-message-history = Frühere Versionen
 message-deleted = Diese Nachricht wurde gelöscht
 message-placeholder-waiting = Warte auf diese Nachricht
 message-placeholder-not-available = Auf diesem Gerät nicht verfügbar

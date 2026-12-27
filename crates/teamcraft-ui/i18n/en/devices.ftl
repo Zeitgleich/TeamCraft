@@ -122,7 +122,6 @@ approve-link-intro = Enter the code the new computer shows.
 approve-link-code = Code of the new device
 approve-link-hint = The code contains a one-time key; enter it only here.
 approve-link-connect = Connect
-approve-link-compare = Check that the new device shows the same code. Approve only if they match.
 approve-link-sending = Sending your keys and waiting for the new device to confirm…
 approve-link-failed = The device could not be linked.
 recovery-title = Recovery passphrase

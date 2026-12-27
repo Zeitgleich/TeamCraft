@@ -3,7 +3,6 @@
   <!-- Mehrere Nachrichten auswählen (Issue #2070) -->
   <string name="action_select">Auswählen</string>
   <string name="selection_copy">Kopieren</string>
-  <string name="selection_row_checkbox">Nachricht auswählen</string>
   <string name="selection_delete_refused">Nur eigene Nachrichten können gelöscht werden.</string>
   <plurals name="selection_count">
     <item quantity="one">%d ausgewählt</item>

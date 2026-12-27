@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <!-- Chat list -->
-  <string name="chats_empty_hint">Tritt einem Kanal bei oder starte eine Direktnachricht.</string>
   <string name="chat_mark_read">Als gelesen markieren</string>
   <string name="chat_mark_unread">Als ungelesen markieren</string>
   <string name="chat_muted">Stummgeschaltet</string>
@@ -207,12 +206,10 @@
   <string name="home_entry_threads">Threads</string>
   <string name="home_entry_saved">Gemerkt</string>
   <string name="home_entry_meetings">Meetings</string>
-  <string name="home_entry_people">Personen</string>
   <string name="account_menu">%1$s: Konto, Status und Einstellungen</string>
   <string name="dm_empty_title">Noch keine Direktnachrichten</string>
   <string name="activity_empty_title">Alles gelesen</string>
   <string name="activity_empty">Erwähnungen und ungelesene Nachrichten aus all deinen Unterhaltungen erscheinen hier.</string>
-  <string name="spaces_empty_title">Noch keine Kanäle</string>
   <string name="spaces_empty">Durchsuche die Kanäle deiner Spaces, um einem beizutreten.</string>
   <string name="app_link_title">Diesen Link öffnen?</string>
   <string name="app_link_foreign_add">Du hast diesen Server nicht eingegeben: Ein Link hat dich hierher gebracht, und diese App hat noch kein Konto. Mit der Anmeldung bekommt dieser Server Zugriff auf dein Konto. Melde dich also nur an, wenn du ihm vertraust. Sonst öffne den Link im Browser.</string>

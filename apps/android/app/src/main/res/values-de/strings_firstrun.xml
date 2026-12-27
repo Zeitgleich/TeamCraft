@@ -11,9 +11,7 @@
   <string name="notification_prompt_text">Erlaube Mitteilungen, um bei Direktnachrichten, Erwähnungen und Anrufen benachrichtigt zu werden, auch wenn TeamCraft geschlossen ist. Inhalte bleiben verschlüsselt, bis sie auf diesem Telefon ankommen.</string>
   <string name="notification_prompt_allow">Erlauben</string>
   <string name="not_now">Nicht jetzt</string>
-  <string name="new_chat">Neuer Chat</string>
   <string name="browse_channels">Kanäle durchsuchen</string>
-  <string name="message_someone">Jemandem schreiben</string>
   <string name="browse_no_people">Hier erscheinen Personen, mit denen du einen Kanal teilst. Tritt zuerst einem Kanal bei oder lass dich von jemandem hinzufügen.</string>
   <string name="browse_no_channels">Hier gibt es noch keinen Kanal, dem du beitreten kannst. Lege einen mit Neuer Kanal an.</string>
   <string name="browse_no_spaces">Du bist noch in keinem Space. Bitte deine Admins, dich hinzuzufügen.</string>

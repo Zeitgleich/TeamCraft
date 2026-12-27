@@ -63,7 +63,6 @@ file-save-unwritable = The file couldn’t be written there. Pick another folder
 file-too-large = File is too large
 file-retry = Try again
 file-upload-stalled = Upload failed. It is tried again every few minutes, and the message waits until the file is sent.
-file-uploading = Uploading…
 file-cancel-upload = Cancel upload
 file-progress-percent = { $percent } %
 file-progress-bytes = { $done } / { $total }

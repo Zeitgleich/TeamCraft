@@ -135,11 +135,6 @@ impl ViewRevisions {
     }
   }
 
-  /// Where what every screen may read stands ([`ViewRevision::shared`]).
-  pub fn shared(&self) -> u64 {
-    self.lock().shared
-  }
-
   /// What moved after `since` (a [`ViewMovesSince::at`] of this process): for a reader that keeps
   /// answers of many conversations (the desktop and web UI) and asks once per change.
   pub fn moved_since(&self, since: u64) -> ViewMovesSince {
