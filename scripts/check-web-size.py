@@ -190,8 +190,10 @@ DEFAULT_CALL_MODULE_BUDGET_BYTES = 2_100_000
 CALL_MODULE = "teamcraft-web-calls-*_bg.wasm"
 # What the desktop app's page compiles at its start, uncompressed: the app and the signed-in app's
 # pack. 13.62 MB before the browser's core moved out of the app (#2384, 2026-11-26), 11.32 MB
-# after (11.52 MB on main the same day), plus about 5 %.
-DEFAULT_DESKTOP_START_BUDGET_BYTES = 11_900_000
+# after (11.52 MB on main the same day), plus about 5 %. Lowered to 8 MB on 2026-12-27 (#2412): main had
+# reached 11.88 MB, 7.79 MB after a member's engine code moved out of the signed-in app's pack; the
+# next half-megabyte step above.
+DEFAULT_DESKTOP_START_BUDGET_BYTES = 8_000_000
 # Lazy files that only load on demand (marked in the list): the background effects' segmentation
 # (#439) and the voice decoder with FEC (#2140), which the call module starts when a voice packet
 # first goes missing.
