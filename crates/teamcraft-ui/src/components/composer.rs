@@ -1376,10 +1376,11 @@ pub fn Composer(
     is_plain_paste.set_value(is_plain);
     if is_plain && needs_shell_for_plain_paste() {
       ev.prevent_default();
-      paste_plain_from_shell(drop_zone, state, i18n, move |text| {
-        if editor.try_get_untracked().flatten().is_some() {
-          insert_literal(&text);
-        }
+      paste_plain_from_shell(state, i18n, move |maybe_text| match maybe_text {
+        // Without text the clipboard's picture attaches, as with a normal paste.
+        None => paste_from_shell(PasteKind::Picture, drop_zone, state, i18n),
+        Some(text) if editor.try_get_untracked().flatten().is_some() => insert_literal(&text),
+        Some(_) => {},
       });
       return;
     }
@@ -1834,7 +1835,6 @@ pub fn Composer(
     } else if has_selection && markdown::is_allowed_link(url) {
       composer_editor::insert_link(url, "");
     } else {
-      let maybe_html = data.get_data("text/html").ok();
       composer_editor::insert_blocks(&composer_editor::pasted_blocks(maybe_html.as_deref(), &plain));
     }
     after_edit();

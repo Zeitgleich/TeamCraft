@@ -55,17 +55,12 @@ pub async fn clipboard_read_text(app: tauri::AppHandle) -> Result<String, String
 
 #[cfg(target_os = "linux")]
 async fn clipboard_text(app: &tauri::AppHandle) -> Result<String, String> {
-  let (sender, receiver) = tokio::sync::oneshot::channel();
-  app
-    .run_on_main_thread(move || {
-      gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_text(move |_, maybe_text| {
-        drop(sender.send(maybe_text.map(str::to_owned).unwrap_or_default()));
-      });
-    })
-    .map_err(|error| error.to_string())?;
-  receiver
-    .await
-    .map_err(|_| "the clipboard did not answer".to_owned())
+  ask_gtk_clipboard(app, |clipboard, answer| {
+    clipboard.request_text(move |_, maybe_text| {
+      drop(answer.send(maybe_text.map(str::to_owned).unwrap_or_default()));
+    });
+  })
+  .await
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -78,18 +73,12 @@ async fn clipboard_text(app: &tauri::AppHandle) -> Result<String, String> {
 
 #[cfg(target_os = "linux")]
 async fn copied_uris(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
-  let (sender, receiver) = tokio::sync::oneshot::channel();
-  // GTK lives on the main thread; the clipboard answers in a callback.
-  app
-    .run_on_main_thread(move || {
-      gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_uris(move |_, uris| {
-        drop(sender.send(uris.iter().map(ToString::to_string).collect()));
-      });
-    })
-    .map_err(|error| error.to_string())?;
-  receiver
-    .await
-    .map_err(|_| "the clipboard did not answer".to_owned())
+  ask_gtk_clipboard(app, |clipboard, answer| {
+    clipboard.request_uris(move |_, uris| {
+      drop(answer.send(uris.iter().map(ToString::to_string).collect()));
+    });
+  })
+  .await
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -99,23 +88,18 @@ async fn copied_uris(_app: &tauri::AppHandle) -> Result<Vec<String>, String> {
 
 #[cfg(target_os = "linux")]
 async fn clipboard_png(app: &tauri::AppHandle) -> Result<Vec<u8>, String> {
-  let (sender, receiver) = tokio::sync::oneshot::channel();
-  app
-    .run_on_main_thread(move || {
-      gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_image(move |_, maybe_image| {
-        let png = match maybe_image {
-          Some(image) => image
-            .save_to_bufferv("png", &[])
-            .map_err(|error| error.to_string()),
-          None => Ok(Vec::new()),
-        };
-        drop(sender.send(png));
-      });
-    })
-    .map_err(|error| error.to_string())?;
-  receiver
-    .await
-    .map_err(|_| "the clipboard did not answer".to_owned())?
+  ask_gtk_clipboard(app, |clipboard, answer| {
+    clipboard.request_image(move |_, maybe_image| {
+      let png = match maybe_image {
+        Some(image) => image
+          .save_to_bufferv("png", &[])
+          .map_err(|error| error.to_string()),
+        None => Ok(Vec::new()),
+      };
+      drop(answer.send(png));
+    });
+  })
+  .await?
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -127,6 +111,21 @@ async fn clipboard_png(app: &tauri::AppHandle) -> Result<Vec<u8>, String> {
     return Ok(Vec::new());
   };
   encode_png(image.rgba(), image.width(), image.height())
+}
+
+/// Asks the GTK clipboard: GTK lives on the main thread, and the clipboard answers in a callback.
+#[cfg(target_os = "linux")]
+async fn ask_gtk_clipboard<T: Send + 'static>(
+  app: &tauri::AppHandle,
+  request: impl FnOnce(&gtk::Clipboard, tokio::sync::oneshot::Sender<T>) + Send + 'static,
+) -> Result<T, String> {
+  let (answer, answered) = tokio::sync::oneshot::channel();
+  app
+    .run_on_main_thread(move || request(&gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD), answer))
+    .map_err(|error| error.to_string())?;
+  answered
+    .await
+    .map_err(|_| "the clipboard did not answer".to_owned())
 }
 
 /// RGBA pixels as a PNG.

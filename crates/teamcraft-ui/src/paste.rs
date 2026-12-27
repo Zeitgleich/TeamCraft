@@ -69,7 +69,12 @@ pub fn plain_paste_text(kind: PasteKind, plain: &str) -> Option<String> {
   if plain.is_empty() || kind == PasteKind::CopiedFiles {
     return None;
   }
-  Some(plain.replace("\r\n", "\n").replace('\r', "\n"))
+  Some(unix_newlines(plain))
+}
+
+/// Clipboard text with every line break as `\n`.
+pub fn unix_newlines(text: &str) -> String {
+  text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Whether the webview fires no `paste` event for "paste without formatting": WKWebView binds no
@@ -79,19 +84,11 @@ pub fn needs_shell_for_plain_paste() -> bool {
 }
 
 /// "Paste without formatting" where the webview doesn't do it: the shell reads the clipboard's text
-/// and `insert` puts it in. Without text, the clipboard's picture attaches as with a normal paste.
-pub fn paste_plain_from_shell(
-  target: DroppedFiles,
-  state: AppState,
-  i18n: I18n,
-  insert: impl FnOnce(String) + 'static,
-) {
+/// and hands it to `paste`, `None` when there is none.
+pub fn paste_plain_from_shell(state: AppState, i18n: I18n, paste: impl FnOnce(Option<String>) + 'static) {
   leptos::task::spawn_local(async move {
     match tauri::call::<String>("clipboard_read_text", &serde_json::json!({})).await {
-      Ok(text) => match plain_paste_text(PasteKind::Text, &text) {
-        Some(text) => insert(text),
-        None => paste_from_shell(PasteKind::Picture, target, state, i18n),
-      },
+      Ok(text) => paste(plain_paste_text(PasteKind::Text, &text)),
       Err(error) => state.show_error(i18n.t("paste-text-failed"), error),
     }
   });
