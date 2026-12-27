@@ -189,7 +189,7 @@ pub enum UploadRetry {
     cause: RetryCause,
   },
   /// Stopped retrying at the usual pace and says so, with a "Retry" for the user
-  /// ([`retry_stalled_upload`]). Still tried now and then, so an outage that ends sends the file
+  /// ([`retry_upload`]). Still tried now and then, so an outage that ends sends the file
   /// without anybody having to notice.
   Stalled {
     attempts: u32,
@@ -381,6 +381,10 @@ pub(super) const MAX_DOWNLOAD_BYTES: Option<u64> = None;
 /// stop counting against the unfinished uploads); kept until the server is reached.
 const ABANDONED_KEY: &str = "abandoned";
 
+/// Why the outbox keeps a message none of whose files went up (for the log and the store; the user
+/// sees each file's own reason).
+const NO_FILE_UPLOADED: &str = "none of the message's files could be uploaded";
+
 /// Longest saved file name in bytes; common file systems allow 255 and the copy suffix needs room.
 const MAX_FILE_NAME_BYTES: usize = 200;
 
@@ -475,24 +479,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       client_message_id: id,
       files: files
         .into_iter()
-        .map(|file| PendingFile {
-          size_bytes: file.content.len() as u64,
-          file_name: file.file_name,
-          media_type: file.media_type,
-          source: UploadSource::Bytes {
-            bytes: Base64Bytes::new(file.content),
-          },
-          maybe_done: None,
-          maybe_failure: None,
-          maybe_slot: None,
-          maybe_parts: None,
-          retry: UploadRetry::default(),
-          maybe_thumbnail: None,
-          maybe_dimensions: None,
-          maybe_duration_ms: None,
-          maybe_waveform: None,
-          is_held: false,
-          role: FileRole::Attachment,
+        .map(|file| {
+          let size_bytes = file.content.len() as u64;
+          PendingFile::new(
+            file.file_name,
+            file.media_type,
+            UploadSource::Bytes {
+              bytes: Base64Bytes::new(file.content),
+            },
+            size_bytes,
+          )
         })
         .collect(),
       purpose: UploadPurpose::Message,
@@ -521,23 +517,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       conversation_id: conversation,
       client_message_id: id,
       files: vec![PendingFile {
-        size_bytes: file.size_bytes,
-        file_name: file.file_name,
-        media_type: file.media_type,
-        source: UploadSource::Path {
-          path: file.path.to_string_lossy().into_owned(),
-        },
-        maybe_done: None,
-        maybe_failure: None,
-        maybe_slot: None,
-        maybe_parts: None,
-        retry: UploadRetry::default(),
-        maybe_thumbnail: None,
-        maybe_dimensions: None,
         maybe_duration_ms: file.maybe_duration_ms,
-        maybe_waveform: None,
-        is_held: false,
-        role: FileRole::Attachment,
+        ..PendingFile::new(
+          file.file_name,
+          file.media_type,
+          UploadSource::Path {
+            path: file.path.to_string_lossy().into_owned(),
+          },
+          file.size_bytes,
+        )
       }],
       purpose: UploadPurpose::Message,
     };
@@ -548,7 +536,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Uploads what's pending, file by file; finished messages are completed and become sendable.
   /// Stops at the first network error (the rest resumes next time). A file that failed waits with
   /// exponential backoff, and after [`UploadRetrySettings::max_attempts`] for the user's retry
-  /// ([`retry_stalled_upload`]). Returns how many files went up.
+  /// ([`retry_upload`]). Returns how many files went up.
   ///
   /// Holds the client for the whole upload; a host loop that must stay responsive drives
   /// [`Self::start_upload`] and [`Self::finish_upload`] itself.
@@ -623,8 +611,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
           Err(error) => self.record_upload_error(&mut upload, index, error)?,
         }
       }
-      self.complete_upload(&upload)?;
-      self.remove_staged_copies(&upload);
+      if self.complete_upload(&upload)? == UploadEnd::Completed {
+        self.remove_staged_copies(&upload);
+      }
     }
     // Nothing goes up: a progress entry kept from a part is not shown any longer.
     self.held_upload_progress = None;
@@ -687,8 +676,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       return Ok(UploadStep::Dropped);
     }
     save_pending_upload(&self.store, &pending)?;
-    self.complete_upload(&pending)?;
-    self.remove_staged_copies(&pending);
+    if self.complete_upload(&pending)? == UploadEnd::Completed {
+      self.remove_staged_copies(&pending);
+    }
     Ok(confirmed)
   }
 
@@ -1366,10 +1356,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
   }
 
-  /// Puts the uploaded files into the waiting message, which the outbox then sends.
-  fn complete_upload(&mut self, upload: &PendingUpload) -> Result<(), CoreError> {
+  /// Puts the uploaded files into the waiting message, which the outbox then sends. The files that
+  /// failed stay with the sender's message ([`failed_uploads`]). A message that would go out with
+  /// nothing in it is not sent (#2820): it stays in the outbox as failed, with its files.
+  fn complete_upload(&mut self, upload: &PendingUpload) -> Result<UploadEnd, CoreError> {
     if !is_finished(upload) {
-      return Ok(());
+      return Ok(UploadEnd::Unfinished);
     }
     if let UploadPurpose::Draft {
       maybe_thread,
@@ -1377,7 +1369,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       ..
     } = upload.purpose
     {
-      return self.complete_draft_file(upload, maybe_thread, added_at_ms);
+      self.complete_draft_file(upload, maybe_thread, added_at_ms)?;
+      return Ok(UploadEnd::Completed);
     }
     let key = records::outbox_key(upload.conversation_id, upload.client_message_id);
     if let Some(mut stored) = self
@@ -1386,6 +1379,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       && let MessageContent::Text { meta, .. } = &mut stored.content
     {
       meta.attachments = finished_attachments(&upload.files);
+      if stored.content.is_blank() && self.keep_unsent(upload)? {
+        return Ok(UploadEnd::KeptUnsent);
+      }
       self.store.upsert_message(&stored)?;
     }
     let failed: Vec<PendingFile> = upload
@@ -1413,7 +1409,76 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       queue_abandon(&self.store, attachment)?;
     }
     self.store.delete(Table::PendingUploads, &key)?;
-    Ok(())
+    Ok(UploadEnd::Completed)
+  }
+
+  /// Marks the message of `upload` as not sent because none of its files went up, and keeps the
+  /// files for the user's "Try again" ([`retry_upload`]) or "Delete" ([`records::discard_failed`]).
+  /// What the server announced for them is given up: a retry starts over. `false` when the message
+  /// has no files or isn't in the outbox, so there is nothing to keep.
+  fn keep_unsent(&self, upload: &PendingUpload) -> Result<bool, CoreError> {
+    let key = records::outbox_key(upload.conversation_id, upload.client_message_id);
+    let Some(mut entry) = records::get_json::<records::OutboxEntry>(&self.store, Table::Outbox, &key)? else {
+      return Ok(false);
+    };
+    if upload.files.is_empty() {
+      return Ok(false);
+    }
+    // Every upload step comes by here again while the message waits for the user.
+    if entry.maybe_last_error.is_some() {
+      return Ok(true);
+    }
+    tracing::warn!(conversation_id = %upload.conversation_id, "no file of a message could be uploaded; not sent");
+    let mut kept = upload.clone();
+    entry.maybe_last_error = Some(NO_FILE_UPLOADED.to_owned());
+    crate::store::write_group(&self.store, || {
+      for file in &mut kept.files {
+        // Also a motion part that is up already: its picture isn't.
+        if let Some(attachment) = super::draft_files::file_attachment(file) {
+          queue_abandon(&self.store, attachment)?;
+        }
+        file.maybe_done = None;
+        file.maybe_slot = None;
+        file.maybe_parts = None;
+      }
+      save_pending_upload(&self.store, &kept)?;
+      records::put_json(&self.store, Table::Outbox, &key, &entry)
+    })?;
+    Ok(true)
+  }
+}
+
+impl PendingFile {
+  /// A file nothing was done for yet: to upload, as one of its message's files.
+  pub fn new(file_name: String, media_type: String, source: UploadSource, size_bytes: u64) -> Self {
+    Self {
+      file_name,
+      media_type,
+      source,
+      size_bytes,
+      maybe_done: None,
+      maybe_failure: None,
+      maybe_slot: None,
+      retry: UploadRetry::default(),
+      maybe_thumbnail: None,
+      maybe_dimensions: None,
+      maybe_duration_ms: None,
+      maybe_waveform: None,
+      maybe_parts: None,
+      is_held: false,
+      role: FileRole::Attachment,
+    }
+  }
+
+  /// Whether this device still has the file's content to upload: a draft's file that another
+  /// device removed was only at the server.
+  fn has_source(&self) -> bool {
+    match &self.source {
+      UploadSource::Bytes { bytes } => {
+        !bytes.as_slice().is_empty() || self.maybe_failure != Some(TransferFailure::Missing)
+      },
+      UploadSource::Path { .. } | UploadSource::Picked { .. } => true,
+    }
   }
 }
 
@@ -1585,6 +1650,17 @@ fn next_due_file(upload: &PendingUpload, now_ms: i64) -> Option<usize> {
     .position(|file| file.maybe_done.is_none() && file.maybe_failure.is_none() && file.retry.is_due(now_ms))
 }
 
+/// What became of a pending upload when its files were checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UploadEnd {
+  /// Files are still going up.
+  Unfinished,
+  /// Its message (or draft) has the files that went up.
+  Completed,
+  /// No file went up and the message has nothing else: it waits, unsent, for the user.
+  KeptUnsent,
+}
+
 pub(super) enum UploadError {
   /// The server can't be reached: keep the file pending, without counting an attempt.
   Offline(CoreError),
@@ -1656,9 +1732,10 @@ pub fn save_pending_upload(store: &impl LocalStore, upload: &PendingUpload) -> R
   )
 }
 
-/// The user's "Retry" on a file that stopped retrying by itself: every stalled file of the message is
-/// due again at once, with a fresh count. Returns whether the message had such files.
-pub fn retry_stalled_upload(
+/// The user's "Retry" on a message whose files stopped: every stalled file is due again at once, with
+/// a fresh count, and so is every file of a message that was not sent because none of them went up
+/// (#2820). Returns whether the message's files decide what happens next.
+pub fn retry_upload(
   store: &impl LocalStore,
   conversation: ConversationId,
   message: ClientMessageId,
@@ -1666,6 +1743,9 @@ pub fn retry_stalled_upload(
   let Some(mut upload) = pending_upload(store, conversation, message)? else {
     return Ok(false);
   };
+  if records::is_send_failed(store, conversation, message)? {
+    return retry_unsent_files(store, upload).map(|()| true);
+  }
   let mut has_waiting = false;
   for file in &mut upload.files {
     // A draft's file that is up but not kept stalls the same way (`keep_held_files`).
@@ -1679,6 +1759,29 @@ pub fn retry_stalled_upload(
     save_pending_upload(store, &upload)?;
   }
   Ok(has_waiting)
+}
+
+/// Puts the files of a message kept unsent, and the message, back in line. A file this device can't
+/// read again stays failed; if that is all of them, the message does too.
+fn retry_unsent_files(store: &impl LocalStore, mut upload: PendingUpload) -> Result<(), CoreError> {
+  let mut has_retried = false;
+  for file in &mut upload.files {
+    // The core refuses a motion part over its own limit before it goes up, so it isn't tried again.
+    let is_motion_over_limit =
+      file.role == FileRole::Motion && file.maybe_failure == Some(TransferFailure::TooLarge);
+    if file.maybe_done.is_none() && file.has_source() && !is_motion_over_limit {
+      file.maybe_failure = None;
+      file.retry = UploadRetry::default();
+      has_retried = true;
+    }
+  }
+  if !has_retried {
+    return Ok(());
+  }
+  crate::store::write_group(store, || {
+    save_pending_upload(store, &upload)?;
+    records::retry_failed(store, upload.conversation_id, upload.client_message_id)
+  })
 }
 
 /// The user's "Cancel" on a file still waiting to go up: the message goes out without it. A message
@@ -1867,7 +1970,6 @@ fn find_attachment(
   )
 }
 
-/// Every file of the upload went up or failed for good.
 /// Whether every file is up or failed. A message's file held for a draft is up only once it is kept.
 fn is_finished(upload: &PendingUpload) -> bool {
   let is_message = upload.purpose.is_message();
@@ -2378,24 +2480,18 @@ mod tests {
         maybe_waveform: None,
         maybe_motion: None,
       };
+      let media_type = reference.media_type.clone();
       PendingFile {
-        file_name: name.into(),
-        media_type: reference.media_type.clone(),
-        source: UploadSource::Bytes {
-          bytes: Base64Bytes::new(Vec::new()),
-        },
-        size_bytes: 10,
         maybe_done: Some(reference),
-        maybe_failure: None,
-        maybe_slot: None,
-        retry: UploadRetry::default(),
-        maybe_thumbnail: None,
-        maybe_dimensions: None,
-        maybe_duration_ms: None,
-        maybe_waveform: None,
-        maybe_parts: None,
-        is_held: false,
         role,
+        ..PendingFile::new(
+          name.into(),
+          media_type,
+          UploadSource::Bytes {
+            bytes: Base64Bytes::new(Vec::new()),
+          },
+          10,
+        )
       }
     }
 
@@ -2593,25 +2689,14 @@ mod tests {
     let upload = PendingUpload {
       conversation_id: teamcraft_proto::Id::from_snowflake(teamcraft_proto::Snowflake::new(1).unwrap()),
       client_message_id: ClientMessageId::from_bytes([1; 16]),
-      files: vec![PendingFile {
-        file_name: "pending.pdf".into(),
-        media_type: "application/pdf".into(),
-        source: UploadSource::Path {
+      files: vec![PendingFile::new(
+        "pending.pdf".into(),
+        "application/pdf".into(),
+        UploadSource::Path {
           path: pending.display().to_string(),
         },
-        size_bytes: 1,
-        maybe_done: None,
-        maybe_failure: None,
-        maybe_slot: None,
-        maybe_parts: None,
-        retry: UploadRetry::default(),
-        maybe_thumbnail: None,
-        maybe_dimensions: None,
-        maybe_duration_ms: None,
-        maybe_waveform: None,
-        is_held: false,
-        role: FileRole::Attachment,
-      }],
+        1,
+      )],
       purpose: UploadPurpose::Message,
     };
     save_pending_upload(&store, &upload).unwrap();
@@ -2889,25 +2974,14 @@ mod tests {
 
     #[test]
     fn a_fresh_retry_is_not_stored() {
-      let file = PendingFile {
-        file_name: "a.txt".into(),
-        media_type: "text/plain".into(),
-        source: UploadSource::Bytes {
+      let file = PendingFile::new(
+        "a.txt".into(),
+        "text/plain".into(),
+        UploadSource::Bytes {
           bytes: Base64Bytes::new(b"a".to_vec()),
         },
-        size_bytes: 1,
-        maybe_done: None,
-        maybe_failure: None,
-        maybe_slot: None,
-        maybe_parts: None,
-        retry: UploadRetry::default(),
-        maybe_thumbnail: None,
-        maybe_dimensions: None,
-        maybe_duration_ms: None,
-        maybe_waveform: None,
-        is_held: false,
-        role: FileRole::Attachment,
-      };
+        1,
+      );
       let json = serde_json::to_value(&file).unwrap();
       assert!(json.get("retry").is_none() && json.get("slot").is_none());
       // Files queued by an older version have neither.

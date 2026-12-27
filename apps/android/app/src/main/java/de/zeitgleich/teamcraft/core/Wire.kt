@@ -508,6 +508,8 @@ data class FileTransfer(
   @SerialName("failed_attempts") val failedAttempts: Int = 0,
   val path: String? = null,
   val reason: String? = null,
+  /** The largest file allowed, for an upload that failed because it is over it. */
+  @SerialName("limit_bytes") val maybeLimitBytes: Long? = null,
 ) {
   val isMoving: Boolean get() = state == "uploading" || state == "downloading"
 

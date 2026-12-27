@@ -100,6 +100,7 @@ mod tests {
     assert_eq!(UploadPill::of(&[file(FileTransfer::Remote, MB)]), None);
     let failed = FileTransfer::UploadFailed {
       reason: FileFailure::TooLarge,
+      maybe_limit_bytes: None,
     };
     assert_eq!(UploadPill::of(&[file(failed, MB)]), None);
   }
@@ -156,6 +157,7 @@ mod tests {
   fn files_that_failed_for_good_do_not_count() {
     let failed = FileTransfer::UploadFailed {
       reason: FileFailure::TooLarge,
+      maybe_limit_bytes: None,
     };
     let files = [file(failed, 90 * MB), file(uploading(MB, 2 * MB, 0), 2 * MB)];
     assert_eq!(

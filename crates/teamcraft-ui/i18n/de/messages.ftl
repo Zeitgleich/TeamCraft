@@ -101,6 +101,7 @@ message-deleted = Diese Nachricht wurde gelöscht
 message-placeholder-waiting = Warte auf diese Nachricht
 message-placeholder-not-available = Auf diesem Gerät nicht verfügbar
 message-placeholder-failed = Diese Nachricht konnte nicht entschlüsselt werden
+message-placeholder-empty = Nachricht ohne Inhalt
 action-quote = Zitat-Antwort
 action-forward = Weiterleiten
 action-pin = An Unterhaltung anheften

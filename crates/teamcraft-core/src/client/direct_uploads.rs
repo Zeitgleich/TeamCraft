@@ -17,8 +17,8 @@ use teamcraft_proto::{
 
 use super::Client;
 use super::files::{
-  BlobRequest, FileRole, PendingFile, TransferFailure, UploadError, UploadRetry, UploadSlot, UploadSource,
-  UploadTarget, announced_attachment,
+  BlobRequest, PendingFile, TransferFailure, UploadError, UploadSlot, UploadSource, UploadTarget,
+  announced_attachment,
 };
 use crate::api::{ApiError, ServerApi};
 use crate::error::CoreError;
@@ -111,23 +111,7 @@ impl DirectUpload {
   ) -> Self {
     Self {
       conversation_id,
-      file: PendingFile {
-        file_name,
-        media_type,
-        source,
-        size_bytes,
-        maybe_done: None,
-        maybe_failure: None,
-        maybe_slot: None,
-        retry: UploadRetry::default(),
-        maybe_thumbnail: None,
-        maybe_dimensions: None,
-        maybe_duration_ms: None,
-        maybe_waveform: None,
-        maybe_parts: None,
-        is_held: false,
-        role: FileRole::Attachment,
-      },
+      file: PendingFile::new(file_name, media_type, source, size_bytes),
       announced: Vec::new(),
       maybe_sent: None,
     }

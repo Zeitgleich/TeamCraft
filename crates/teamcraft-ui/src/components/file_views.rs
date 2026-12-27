@@ -401,20 +401,15 @@ fn UploadTile(file: FileInfo, place: usize, layout: TileLayout) -> impl IntoView
   };
   // Going up or stalled: the message's one control over the pictures says so, not each tile.
   let status = match file.transfer {
-    FileTransfer::UploadFailed { reason } => {
-      let key = match reason {
-        FileFailure::TooLarge => "file-too-large",
-        // The browser no longer has the picked file (a reload without a kept copy), or it changed.
-        FileFailure::LocalFile => "file-upload-unreadable",
-        _ => "file-upload-failed",
-      };
-      view! {
-        <span class="upload-state is-failed" role="alert">
-          <span>{move || i18n.t(key)}</span>
-        </span>
-      }
-      .into_any()
-    },
+    FileTransfer::UploadFailed {
+      reason,
+      maybe_limit_bytes,
+    } => view! {
+      <span class="upload-state is-failed" role="alert">
+        <span>{move || upload_failure_text(i18n, reason, maybe_limit_bytes)}</span>
+      </span>
+    }
+    .into_any(),
     _ => ().into_any(),
   };
   let has_size = maybe_dimensions.is_some() || maybe_thumbnail_size.is_some();
@@ -1449,14 +1444,17 @@ pub(crate) fn transfer_status(transfer: &FileTransfer, actions: FileActions) -> 
       }
       .into_any()
     },
-    FileTransfer::UploadFailed { reason } => {
-      let key = match reason {
-        FileFailure::TooLarge => "file-too-large",
-        // The browser no longer has the picked file (a reload without a kept copy), or it changed.
-        FileFailure::LocalFile => "file-upload-unreadable",
-        _ => "file-upload-failed",
-      };
-      view! { <span class="file-error" role="alert">{move || i18n.t(key)}</span> }.into_any()
+    FileTransfer::UploadFailed {
+      reason,
+      maybe_limit_bytes,
+    } => {
+      let (reason, maybe_limit_bytes) = (*reason, *maybe_limit_bytes);
+      view! {
+        <span class="file-error" role="alert">
+          {move || upload_failure_text(i18n, reason, maybe_limit_bytes)}
+        </span>
+      }
+      .into_any()
     },
   }
 }
@@ -2054,6 +2052,20 @@ fn stall_key(reason: FileFailure) -> &'static str {
   match reason {
     FileFailure::StorageUnavailable => "file-upload-storage-unavailable",
     _ => "file-upload-stalled",
+  }
+}
+
+/// Why an own file did not go up, in words; one over the limit names it.
+fn upload_failure_text(i18n: I18n, reason: FileFailure, maybe_limit_bytes: Option<u64>) -> String {
+  match (reason, maybe_limit_bytes) {
+    (FileFailure::TooLarge, Some(limit)) => {
+      i18n.t_with("file-too-large-limit", &[("limit", &format_bytes(limit))])
+    },
+    (FileFailure::TooLarge, None) => i18n.t("file-too-large"),
+    // The browser no longer has the picked file (a reload without a kept copy), or it changed.
+    (FileFailure::LocalFile, _) => i18n.t("file-upload-unreadable"),
+    (FileFailure::Missing, _) => i18n.t("file-download-missing"),
+    _ => i18n.t("file-upload-failed"),
   }
 }
 

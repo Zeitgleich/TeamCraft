@@ -84,7 +84,7 @@ fun systemLine(message: Message, maybeExtras: MessageExtras?, nameOf: (String) -
   maybeExtras?.maybeWorkspaceEvent?.let { workspaceLine(it, nameOf) }
     ?: message.maybeSystemEvent?.let { systemEventLine(it, nameOf(message.author)) }
     ?: SystemLine.Changed.takeIf {
-      message.body.isEmpty() && maybeExtras?.files.isNullOrEmpty() && maybeExtras?.isDeleted != true
+      message.maybePlaceholder == null && message.body.isEmpty() && maybeExtras?.files.isNullOrEmpty() && maybeExtras?.isDeleted != true
     }
 
 /** The line in the app's language. */

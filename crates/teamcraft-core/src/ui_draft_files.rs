@@ -11,7 +11,7 @@ use crate::client::draft_files::{
   DraftFileSource, attach_draft_files, draft_file_retention_days, find_draft_file, is_draft_file_expired,
   own_draft_file, remove_pending_draft_file,
 };
-use crate::client::files::{FileRole, PendingFile, PendingUpload, UploadPurpose, UploadRetry, UploadSource};
+use crate::client::files::{PendingFile, PendingUpload, UploadPurpose, UploadSource};
 use crate::client::stored_account_data;
 use crate::records;
 use crate::store::{AttachmentRef, LocalStore, Table};
@@ -174,25 +174,21 @@ pub(crate) enum TakenDraftFile {
 
 /// An uploaded draft's file as a message's file: up already, held until the message keeps it.
 fn uploaded_file(attachment: AttachmentRef) -> PendingFile {
-  PendingFile {
-    file_name: attachment.file_name.clone(),
-    media_type: attachment.media_type.clone(),
-    source: UploadSource::Bytes {
+  let mut file = PendingFile::new(
+    attachment.file_name.clone(),
+    attachment.media_type.clone(),
+    UploadSource::Bytes {
       bytes: teamcraft_proto::Base64Bytes::new(Vec::new()),
     },
-    size_bytes: attachment.size_bytes,
-    maybe_failure: None,
-    maybe_slot: None,
-    maybe_parts: None,
-    retry: UploadRetry::default(),
-    maybe_thumbnail: attachment.maybe_thumbnail.clone(),
-    maybe_dimensions: attachment.maybe_dimensions,
-    maybe_duration_ms: attachment.maybe_duration_ms,
-    maybe_waveform: attachment.maybe_waveform.clone(),
-    maybe_done: Some(attachment),
-    is_held: true,
-    role: FileRole::Attachment,
-  }
+    attachment.size_bytes,
+  );
+  file.maybe_thumbnail = attachment.maybe_thumbnail.clone();
+  file.maybe_dimensions = attachment.maybe_dimensions;
+  file.maybe_duration_ms = attachment.maybe_duration_ms;
+  file.maybe_waveform = attachment.maybe_waveform.clone();
+  file.maybe_done = Some(attachment);
+  file.is_held = true;
+  file
 }
 
 fn pending_item(upload: &PendingUpload, can_travel: bool) -> Option<DraftFileItem> {

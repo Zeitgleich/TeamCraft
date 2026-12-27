@@ -222,7 +222,8 @@ async fn uploads_resume_after_network_loss_and_respect_the_size_limit() {
   assert_eq!(
     mine[1].transfer,
     FileTransfer::UploadFailed {
-      reason: FileFailure::TooLarge
+      reason: FileFailure::TooLarge,
+      maybe_limit_bytes: None
     }
   );
 }

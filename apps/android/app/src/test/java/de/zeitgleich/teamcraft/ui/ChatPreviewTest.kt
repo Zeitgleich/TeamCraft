@@ -3,6 +3,7 @@ package de.zeitgleich.teamcraft.ui
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import uniffi.teamcraft_ffi.ConversationItem
 import uniffi.teamcraft_ffi.ConversationKind
@@ -32,6 +33,14 @@ class ChatPreviewTest {
     val preview = chatPreview(event, ME, "Alice", isOneToOne = false)
     assertEquals(PreviewContent.Event, preview.content)
     assertEquals(PreviewSender.None, preview.sender)
+  }
+
+  /** Issue #2820: a message sent without its files is neither deleted nor a change. */
+  @Test
+  fun aMessageWithoutContentIsNotDeleted() {
+    val empty = message("alice", "").copy(maybePlaceholder = "empty")
+    assertEquals(PreviewContent.Placeholder("empty"), chatPreview(empty, ME, "Alice", isOneToOne = false).content)
+    assertNull(systemLine(empty, null) { "Alice" })
   }
 
   /** Issue #1876: the lines come as the feed's messages with only their authors, named as before. */

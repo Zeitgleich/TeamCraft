@@ -6777,6 +6777,86 @@
         }
       }
     },
+    "file_upload_too_large_limit %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file is too large. The limit is %@."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Datei ist zu groß. Das Limit ist %@."
+          }
+        }
+      }
+    },
+    "file_upload_too_large": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file is too large."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Datei ist zu groß."
+          }
+        }
+      }
+    },
+    "file_upload_unreadable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file couldn't be read any more. Attach it again."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Datei ließ sich nicht mehr lesen. Hänge sie erneut an."
+          }
+        }
+      }
+    },
+    "file_upload_missing": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file is no longer on the server."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Diese Datei ist nicht mehr auf dem Server."
+          }
+        }
+      }
+    },
+    "file_upload_failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Upload failed"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hochladen fehlgeschlagen"
+          }
+        }
+      }
+    },
     "file_failed": {
       "localizations": {
         "en": {
@@ -11829,6 +11909,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Auf diesem Gerät nicht verfügbar"
+          }
+        }
+      }
+    },
+    "message_placeholder_empty": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message without content"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nachricht ohne Inhalt"
           }
         }
       }

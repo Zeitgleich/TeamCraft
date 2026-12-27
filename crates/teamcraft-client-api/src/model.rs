@@ -1159,6 +1159,9 @@ pub enum Placeholder {
   /// It didn't decrypt with the key it names (damaged or tampered): "This message couldn't be
   /// decrypted".
   Failed,
+  /// It is readable but has no content: a message whose files failed, sent by a version that
+  /// didn't keep it back (#2820). "Message without content".
+  Empty,
   /// A state of a newer version: shown like [`Self::NotAvailable`].
   #[serde(other)]
   Unknown,

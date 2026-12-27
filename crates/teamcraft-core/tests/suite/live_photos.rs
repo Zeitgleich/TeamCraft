@@ -108,7 +108,8 @@ async fn a_motion_over_the_limit_sends_the_picture_alone_and_says_so() {
   assert_eq!(
     failed[0].transfer,
     FileTransfer::UploadFailed {
-      reason: FileFailure::TooLarge
+      reason: FileFailure::TooLarge,
+      maybe_limit_bytes: Some(teamcraft_proto::MIN_MOTION_BYTES_LIMIT)
     }
   );
 }

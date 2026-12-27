@@ -149,6 +149,7 @@ fn placeholder_message(message: Message, placeholder: Placeholder, is_grouped: b
       ("message-placeholder-not-available", Some(IconName::Lock))
     },
     Placeholder::Failed => ("message-placeholder-failed", Some(IconName::Alert)),
+    Placeholder::Empty => ("message-placeholder-empty", None),
   };
   let text = i18n.t(text_key);
   let aria_label = format!("{author_name}, {time}, {text}");
