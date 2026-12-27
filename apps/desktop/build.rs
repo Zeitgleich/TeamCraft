@@ -85,6 +85,8 @@ const COMMANDS: &[&str] = &[
   "core_reset_store",
   "dropped_files_take",
   "dropped_file_read",
+  "file_drag_prepare",
+  "file_drag_start",
   "shared_files_list",
   "shared_files_finish",
   "clipboard_paste_files",

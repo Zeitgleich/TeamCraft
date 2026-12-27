@@ -439,6 +439,18 @@ split! { member calls,
   }
 }
 
+split! { member desktop,
+  /// An attachment dragged out of the desktop app (`drag_out.rs`, #208), loaded with the first drag.
+  pub fn drag_file_out(
+    state: AppState,
+    i18n: I18n,
+    file: crate::drag_out::DraggedFile,
+  ) -> Result<(), SplitLoaderError> {
+    crate::drag_out::drag(state, i18n, file);
+    Ok(())
+  }
+}
+
 split! { member calendar_reminders,
   /// A turn of the calendar reminders' planner (`calendar_reminders.rs`, docs/calendar.md §8.1): the
   /// planner and the notifications' wording, in a module of their own that a member's page loads

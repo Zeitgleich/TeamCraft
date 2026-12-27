@@ -170,7 +170,9 @@ pub fn DropStrip(zone: FileDrop) -> impl IntoView {
 /// In the desktop app it also takes the files the shell saw dropped when no `drop` reached the page
 /// (WebKitGTK, #651): they go to the drop zone the drag was last over.
 pub fn block_stray_file_drops() {
-  let on_start = window_event_listener(ev::dragstart, |_| IS_PAGE_DRAG.set(true));
+  // An attachment dragged out of the desktop app (`drag_out`) cancels the page's drag: what comes
+  // back over the window then is a file like any other.
+  let on_start = window_event_listener(ev::dragstart, |ev| IS_PAGE_DRAG.set(!ev.default_prevented()));
   let on_end = window_event_listener(ev::dragend, |_| IS_PAGE_DRAG.set(false));
   let on_over = window_event_listener(ev::dragover, |ev| {
     if !ev.default_prevented() && carries_files(&ev) {

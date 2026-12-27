@@ -84,6 +84,8 @@
     "allow-dropped-file-read",
     "allow-shared-files-list",
     "allow-shared-files-finish",
+    "allow-file-drag-prepare",
+    "allow-file-drag-start",
     "allow-core-stage-dropped-file",
     "allow-clipboard-paste-files",
     "allow-clipboard-read-image",

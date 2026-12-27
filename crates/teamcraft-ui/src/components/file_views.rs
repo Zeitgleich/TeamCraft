@@ -49,6 +49,7 @@ use crate::components::progress_ring::{LoadPhase, LoadRing, ProgressRing};
 use crate::components::sheet::PopoverBackdrop;
 use crate::components::sliding_indicator::SlidingIndicator;
 use crate::components::video_player::has_network_error;
+use crate::drag_out::FileDrag;
 use crate::i18n::{I18n, use_i18n};
 use crate::lightbox::{MediaKey, MediaKind, VideoFailure};
 use crate::local_previews;
@@ -711,6 +712,7 @@ fn MediaTile(file: FileInfo, place: usize, layout: TileLayout) -> impl IntoView 
   let is_touch = StoredValue::new(false);
   let maybe_menu = attachment_menu::use_attachment_menu();
   let tile_actions = FileActions::new(state, &file);
+  let drag = FileDrag::new(state, i18n, &file);
   let file = StoredValue::new(file);
   let name = file.with_value(|file| file.file_name.clone());
   let label = name.clone();
@@ -815,6 +817,8 @@ fn MediaTile(file: FileInfo, place: usize, layout: TileLayout) -> impl IntoView 
         <button
           class="media-open"
           data-media-key=key.dom_key()
+          draggable=drag.draggable()
+          on:dragstart=move |ev| drag.start(&ev)
           aria-label=move || match (playback.is_inline, is_animation(), is_moving()) {
             (true, ..) => i18n.t_with("video-play", &[("name", &open_label)]),
             (_, true, true) => i18n.t_with("media-open-animated-playing", &[("name", &open_label)]),
@@ -1313,6 +1317,7 @@ pub fn FileCard(
   // Files still uploading, or that failed to, aren't on the server: no download, no menu.
   let is_on_server = file.file_id.parse::<u64>().is_ok();
   let actions = FileActions::new(state, &file);
+  let drag = FileDrag::new(state, i18n, &file);
   let preview = match (maybe_src, maybe_key) {
     (Some(src), Some(key)) => view! {
       <button
@@ -1350,7 +1355,12 @@ pub fn FileCard(
       FileTransfer::Uploading { .. } | FileTransfer::Downloading { .. }
     );
   view! {
-    <div class="file-card" on:contextmenu=on_context_menu>
+    <div
+      class="file-card"
+      draggable=drag.draggable()
+      on:dragstart=move |ev| drag.start(&ev)
+      on:contextmenu=on_context_menu
+    >
       {preview}
       <div class="file-meta">
         <span class="file-name" translate="no" title=file.file_name.clone()>

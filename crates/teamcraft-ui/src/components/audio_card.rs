@@ -20,6 +20,7 @@ use crate::audio_player::{AudioPlayer, AudioRequest};
 use crate::components::attachment_menu;
 use crate::components::file_views::{FileActions, FileMenu, TransferRing, transfer_status};
 use crate::components::icons::{Icon, IconName};
+use crate::drag_out::FileDrag;
 use crate::i18n::use_i18n;
 use crate::lightbox::MediaKey;
 use crate::settings::AudioLimit;
@@ -104,6 +105,7 @@ pub fn AudioCard(file: FileInfo) -> impl IntoView {
     _ => (0, 0),
   };
   let status = transfer_status(&file.transfer, actions);
+  let drag = FileDrag::new(state, i18n, &file);
   let press = move || {
     // One thing plays at a time: a video playing in its row makes room.
     state.active_inline_video.set(None);
@@ -173,7 +175,8 @@ pub fn AudioCard(file: FileInfo) -> impl IntoView {
       on:contextmenu=on_context_menu
     >
       {play}
-      <div class="file-meta">
+      // Not the whole card: its scrubber and volume are dragged themselves.
+      <div class="file-meta" draggable=drag.draggable() on:dragstart=move |ev| drag.start(&ev)>
         <span class="file-name" translate="no" title=file_name.clone()>{file_name.clone()}</span>
         <span class="file-size">{details}</span>
         {status}
