@@ -3123,7 +3123,27 @@ Release `trunk build` in the e2e web image, `main` 9ceade8ad and the branch:
 | Of it the SQL store                         | 589,443 B    | 569,220 B   | -20,223 B    |
 | A guest's meeting                           | 7,394,620 B  | 7,395,215 B | +595 B       |
 
-@MEM@
+While an engine module can't load (offline before it was cached, or a deploy in between with no service
+worker keeping the old release), its command fails as a network error before anything ran, and the next
+try loads the module again. The member commands can't fail that way: they are in the module the core
+itself runs from.
+
+`desktop_perf` with the large workspace, WebKitGTK 2.54.5, each run alone in its measured part, on a
+machine that was also building (load about 14). MiB; PSS, with the anonymous part in brackets:
+
+| Run      | Shown, whole app | In the tray   | The page, shown | Shell, shown |
+|----------|------------------|---------------|-----------------|--------------|
+| `main` 1 | 497.9 (329.3)    | 484.1 (315.1) | 323.4 (245.6)   | 151.4 (71.3) |
+| Branch 1 | 485.4 (315.9)    | 479.2 (310.6) | 310.6 (232.6)   | 151.6 (71.0) |
+| Branch 2 | 494.5 (319.0)    | 486.0 (312.5) | 317.7 (234.8)   | 153.3 (72.1) |
+
+`main` has one run so far; two repeats are under way. The branch's PSS differs by 9 MiB between its own
+runs, so only the page's anonymous memory (-11 to -13 MiB) is clearly outside that spread. The start and
+the channel switch show no loss (first channel after 9.0 s on `main`, 5.1 and 3.0 s on the branch; switch
+p50 126 against 114 and 115 ms), but the load moves both too much to call them a gain.
+
+The app stays about 85 to 95 MiB over its budget of 400 MiB. `main` itself grew since November (451 to
+464 MiB then, the page from 285 to 323 MiB); why isn't known yet.
 
 ### The AVIF decoder in the native core (issue #2588)
 
