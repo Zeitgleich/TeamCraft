@@ -412,8 +412,8 @@ lobby" (`admits_link_arrivals`, read again on each run). Who is let in is the co
 desktop uses too (`teamcraft_core::meeting_lobby::admits_by_itself`): somebody who came with the
 meeting's token, with a device whose key they reported, a member only by the signed roster; the
 admission is a host's "Admit" (`Client::let_in_from_lobby`). Each admission is said with "Remove" (a
-notification on the phones, so it shows in the call screen too; on the lock screen only "somebody
-joined"), which takes the person out of the chat and its group. The app tells the server once per
+notification on the phones, so it shows in the call screen too; on the lock screen, and where the
+workspace policy allows no names, only "somebody joined"), which takes the person out of the chat and its group. The app tells the server once per
 start that it admits by itself (`PUT /meetings/admitter`), so guests of a phone-only organizer
 aren't told the organizer's app needs an update. The meeting screens read their list on the same
 revision, not on every change of the store. Join on a meeting's notice runs `prepare_meeting_join`

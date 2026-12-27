@@ -829,7 +829,9 @@ simple: sharing a calendar and connecting an app are two separate steps.
   account data, and the other devices withdraw or move their notification (like read messages
   withdraw message notifications).
 - **Text privacy:** the lock-screen text follows the user's existing notification preview setting
-  (full / name only / hidden). Texts and actions go through i18n; no emoji (design.md).
+  (full / name only / hidden) and the workspace policy, whichever is stricter (notifications.md, "One
+  decision for every notification"): the title is a name; the calendar, organizer and location, and
+  who changed what, are content. Texts and actions go through i18n; no emoji (design.md).
 - Changes to team calendars do not notify by default (noise); a member can turn on "Tell me about new
   and changed events" per calendar. *As built:* the switch is the member's synced calendar setting
   (`CalendarLook::notifies_changes`); the device keeps a notice per entry for changes others made, read

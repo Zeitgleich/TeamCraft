@@ -723,11 +723,43 @@ last gap in the diagnostics.
 "nothing" (Settings → Notifications); the workspace policy `push_content` limits it, and the stricter
 of the two applies (the core applies both when it opens the wake-up; the setting is kept in the store
 so a notification extension reads it too). The app lock caps it at "sender only" and removes reply,
-mark read and the conversation shortcut. Changing either re-posts what is in the shade. "Sender only"
+mark read and the conversation shortcut. Changing either re-posts the messages in the shade. "Sender only"
 reads "New message from Alice" or "3 new messages from Alice, Bob". The lock screen's public version
 (shown when the device hides sensitive content on the lock screen, and by watch bridges that follow
 it) names who wrote but never the text: "New message from Alice" under the sender's or conversation's
 name, and the summary's names the conversations. With "nothing" it stays "New message".
+
+**One decision for every notification (issue #2823).** Whatever a system notification is about, it
+shows no more than the stricter of the workspace policy and the device's setting (web and desktop:
+"show message preview"), and on the phones the app lock. `PushContentMode::shows_names` and
+`shows_text` are the one reading of the policy; a mode this version doesn't know shows nothing.
+
+| Shown under           | Full | Sender ("sender only") | Generic ("nothing"), unknown mode | Never read  |
+|-----------------------|------|------------------------|-----------------------------------|-------------|
+| Names (list below)    | yes  | yes                    | no                                | no          |
+| Content (list below)  | yes  | no                     | no                                | no          |
+| That and when, counts | yes  | yes                    | yes                               | yes         |
+
+*Names:* people, conversations, spaces and their pictures, the title of a meeting, an event or a task.
+*Content:* message text and pictures, the text of a reminder, an event's calendar, organizer and
+location, and who changed what in a calendar. Without names there is nothing to decide on, so a join
+request or a link arrival has no buttons and is answered in the app.
+
+- **Can't be forgotten:** on web and desktop only a `LimitedNotification` can be shown
+  (`teamcraft_ui::limited_notification`): it starts with a title that names nobody, and names and text
+  are added through it. On Android every notification starts with `limitedNotification` or
+  `namelessNotification` (`NotificationLimits.kt`) and asks `NotificationContentPrefs.privacy()`; on
+  iOS `NotificationPrivacy` decides. `scripts/check-notification-policy.py` (CI) fails on a
+  notification or a name for CallKit or Telecom outside of that.
+- **Not read yet:** Android and iOS keep the last known policy or level, so a start without the core
+  goes by it; without one it counts as "nothing".
+- **Stricter while something shows:** what shows more is taken down, also when the change came while
+  the app was closed. Android words message notifications again; a ringing call goes on without the
+  names, except in Telecom, which keeps the name a call was added with. iOS takes down everything the
+  app or its extension delivered, plans pending reminders again and renames the running call for
+  CallKit. A browser closes every notification of its service worker, whose wording the page can't
+  tell. While no app runs, what is on screen stays until the next start or push.
+- **App lock:** Android caps at the names; iOS shows none, for calls and meetings too.
 
 **Opening from a notification (issue #1065).** The core keeps what the newest notification of each
 conversation showed (`teamcraft_core::notified`: its name, sender and the message as far as it was
@@ -999,7 +1031,8 @@ the notification's buttons reach the page as the same notification action. All o
 ringing on this device: answered here or on another device (the user is in the roster), declined
 here, answered by someone else (group calls), cancelled or timed out. A call nobody answered and the
 user did not decline here leaves a "missed call" notification with Call back, under the direct-message
-rules again. Names appear only where the lock-screen policy allows sender names.
+rules again. Without names (policy "generic") the notification and the incoming-call window say
+"Someone is calling you"; the in-app card always names the caller.
 
 **Declining (#2500).** Declining stops the ring on the device at once and tells the server
 (`POST /conversations/{id}/call/decline` with the call's ID; desktop and web from the UI's live
