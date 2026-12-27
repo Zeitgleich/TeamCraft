@@ -135,7 +135,8 @@ GUEST_SPLIT_LOADER = GUEST_BUILD_PREFIX + "split-*.js"
 # What the guest build must not have (#2571): split modules only the signed-in app has (teamcraft-ui
 # areas.rs, `member` and `app` split points)...
 MEMBER_ONLY_MODULES = ("session", "setup", "admin", "settings", "workspace", "meetings", "calendar",
-                       "calendar_engine", "calendar_reminders", "directory", "search", "account",
+                       "calendar_engine", "workspace_engine", "settings_engine", "admin_engine",
+                       "dialogs_engine", "calendar_reminders", "directory", "search", "account",
                        "activity", "desktop", "share", "links", "shell")
 # ... and functions of the signed-in app's places, by their names in the build's names map
 # (teamcraft-web-bundle `--names-out`): the console, the calendar, the settings, the directory, the

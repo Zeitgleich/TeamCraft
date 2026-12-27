@@ -568,10 +568,12 @@ pub(crate) type ExportRun<'a> = Pin<
 /// (`shell`), on its way.
 pub(crate) type ChatRun<T> = Pin<Box<dyn Future<Output = Result<T, String>>>>;
 
-split! { app workspace,
+split! { app workspace_engine,
   /// The engine's side of the workspace dialogs, a channel's settings and members, and the console's
   /// changes to spaces and channels (`CommandPart::Workspace`, #1413): a guest's page and a member's
-  /// first screen never run it, so it loads with the dialogs that ask for it.
+  /// first screen never run it, so a browser loads it with the first command that needs it. Like the
+  /// other `…_engine` modules it is apart from the dialogs that ask (#2412): the desktop app's page
+  /// opens those as well, but its core runs in the shell.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn workspace_command(
     client: &mut crate::web_core::WebClient,
@@ -581,9 +583,9 @@ split! { app workspace,
   }
 }
 
-split! { app workspace,
+split! { app workspace_engine,
   /// A new channel or member through the engine (`web_core::EnginePart::Workspace`), with the
-  /// workspace dialogs.
+  /// commands of the workspace dialogs.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn workspace_action(
     client: &mut crate::web_core::WebClient,
@@ -593,8 +595,9 @@ split! { app workspace,
   }
 }
 
-split! { app settings,
-  /// A new recovery passphrase or key (`web_core::EnginePart::Settings`), with the security settings.
+split! { app settings_engine,
+  /// A new recovery passphrase or key (`web_core::EnginePart::Settings`), which the security settings
+  /// ask for.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn settings_action(
     client: &mut crate::web_core::WebClient,
@@ -688,10 +691,10 @@ pub(crate) type SqlStoreDelete = Pin<Box<dyn Future<Output = Result<(), teamcraf
 pub(crate) type SqlStoreOpen =
   Pin<Box<dyn Future<Output = Result<teamcraft_core::store::WebStore, teamcraft_core::store::StoreError>>>>;
 
-split! { app session,
+split! { app engine,
   /// The member-only rounds of the core's upkeep (`Upkeep::run_member_rounds`: signing roles, the
-  /// roster and channels' role logs, removing leavers), with the signed-in app: a meeting guest's page
-  /// never runs them, so it doesn't download them either (docs/performance.md, "Web bundle size").
+  /// roster and channels' role logs, removing leavers), with the core that runs them: the guest build
+  /// has none of it, and the desktop app's page never loads it (#2412).
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn member_rounds(
     turn: crate::web_core::MemberRoundsTurn<'_>,
@@ -765,9 +768,9 @@ split! { app calendar_engine,
   }
 }
 
-split! { app settings,
+split! { app settings_engine,
   /// The engine's side of the security settings' devices and last-seen choice
-  /// (`CommandPart::Settings`, #1462), in their module.
+  /// (`CommandPart::Settings`, #1462).
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn settings_command(
     client: &mut crate::web_core::WebClient,
@@ -777,7 +780,7 @@ split! { app settings,
   }
 }
 
-split! { app dialogs,
+split! { app dialogs_engine,
   /// The engine's side of the share link dialog (`CommandPart::Dialogs`, #1462): making a link (with
   /// its password's key derivation), listing and revoking them.
   #[cfg(target_arch = "wasm32")]
@@ -789,8 +792,8 @@ split! { app dialogs,
   }
 }
 
-split! { app settings,
-  /// One step of "Export my data" (`web_export.rs`), with the security settings that show its card.
+split! { app settings_engine,
+  /// One step of "Export my data" (`web_export.rs`), whose card is in the security settings.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn export_step(
     turn: crate::web_export::ExportTurn<'_>,
@@ -810,7 +813,7 @@ split! { app settings,
   }
 }
 
-split! { app admin,
+split! { app admin_engine,
   /// The console's engine operations (`web_core::EnginePart::Admin`): the workspace's policy and
   /// roster, and its operations on users and their chats.
   #[cfg(target_arch = "wasm32")]
@@ -822,8 +825,8 @@ split! { app admin,
   }
 }
 
-split! { app admin,
-  /// The engine's side of the console's own changes (`CommandPart::Admin`), in the console's chunk.
+split! { app admin_engine,
+  /// The engine's side of the console's own changes (`CommandPart::Admin`).
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn admin_command(
     client: &mut crate::web_core::WebClient,
@@ -833,10 +836,10 @@ split! { app admin,
   }
 }
 
-split! { app session,
+split! { app engine,
   /// The engine's side of what only a member's page asks for (`CommandPart::Member`: the status,
-  /// favorites, scheduled messages, a host's side of meetings, …), in the signed-in app's module like
-  /// the upkeep's member rounds: a guest's meeting doesn't download it (#1462).
+  /// favorites, scheduled messages, a host's side of meetings, …), with the core like the upkeep's
+  /// member rounds: the guest build has none of it (#1462), and the desktop app's page never loads it.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn member_command(
     client: &mut crate::web_core::WebClient,

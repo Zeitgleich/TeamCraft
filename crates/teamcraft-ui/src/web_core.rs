@@ -1453,9 +1453,10 @@ fn post_media_error(port: &web_sys::MessagePort, error: &str) {
   }
 }
 
-/// Runs a command the UI adapter queued: the shared ones here, the others in the split module of
-/// the place of the app they come from (`CommandPart`, `areas.rs`, #1413). Their engine code then
-/// loads with that place, not with every page; it is there already when the place asks.
+/// Runs a command the UI adapter queued: the shared ones here, the others in the engine module of the
+/// place of the app they come from (`CommandPart`, `areas.rs`, #1413), which loads with the first
+/// command that needs it. The modules hold no view (#2412): the core's worker loads no UI for a
+/// command, and the desktop app's page no engine for a view.
 #[cfg(feature = "member")]
 async fn run_command(client: &mut WebClient, command: CoreCommand) -> Result<(), CoreError> {
   let running = match command.part() {
@@ -1486,7 +1487,7 @@ async fn run_command(client: &mut WebClient, command: CoreCommand) -> Result<(),
   }
 }
 
-/// Runs an engine operation of a member's place of the app in that place's split module (#1413).
+/// Runs an engine operation of a member's place of the app in that place's engine module (#1413).
 #[cfg(feature = "member")]
 async fn run_engine_part(
   client: &mut WebClient,
@@ -3839,7 +3840,7 @@ impl Core {
 
   async fn action(&mut self, action: ChatAction) -> Result<(), String> {
     let client = self.client.as_mut().ok_or_else(not_set_up)?;
-    // Engine operations of a member's places of the app run in those places' split modules (#1413).
+    // Engine operations of a member's places of the app run in those places' engine modules (#1413).
     if let Some(part) = EnginePart::of(&action) {
       return run_engine_part(client, part, action)
         .await
@@ -5005,8 +5006,8 @@ fn unreadable_status(error: CoreError) -> Result<CoreStatus, String> {
 }
 
 /// Error text for the UI: the cause, without internal type names.
-/// The split module an engine operation of a chat action runs in (#1413): the places of a member's
-/// app that ask for it. A guest's page never does.
+/// The engine module an operation of a chat action runs in (#1413), by the place of a member's app
+/// that asks for it. A guest's page never does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EnginePart {
   /// A new channel (the workspace dialogs) and a member added to one.
@@ -5084,16 +5085,15 @@ pub(crate) struct MemberRoundsTurn<'a> {
 }
 
 /// The upkeep's member-only rounds, after every tick of a member's page: their code is in the
-/// signed-in app's module (`session`), which that page loads anyway; a guest's page never calls
-/// this. While the module can't load (offline before it was cached, a deploy in between) they wait:
-/// the workspace's signing stays due and runs once it does, roles and leavers keep their own state.
+/// browser core's module (`engine`), which runs already when this is called; a guest's page never
+/// calls it.
 #[cfg(feature = "member")]
 async fn run_member_rounds(upkeep: &mut Upkeep, client: &mut WebClient) -> bool {
   match crate::areas::member_rounds(MemberRoundsTurn { upkeep, client }).await {
     Ok(running) => running.await,
     Err(error) => {
-      // The signed-in app is in the same module, so the user sees it didn't load.
-      tracing::debug!(%error, "the signed-in app's module did not load: member rounds wait");
+      // The core runs from the same module, so it is loaded; the rounds stay due either way.
+      tracing::warn!(%error, "the browser core's module did not load: member rounds wait");
       false
     },
   }
@@ -5129,7 +5129,7 @@ async fn answer_calendar(_backend: &CoreChatBackend<Store>, _query: ChatQuery) -
   Err(describe_failure(CoreError::MemberOnly))
 }
 
-/// The engine operations of [`EnginePart::Workspace`] (in the `workspace` chunk).
+/// The engine operations of [`EnginePart::Workspace`] (in the `workspace_engine` module).
 #[cfg(feature = "member")]
 pub(crate) async fn workspace_action(client: &mut WebClient, action: ChatAction) -> Result<(), CoreError> {
   match action {
@@ -5139,7 +5139,7 @@ pub(crate) async fn workspace_action(client: &mut WebClient, action: ChatAction)
   }
 }
 
-/// The engine operations of [`EnginePart::Settings`] (in the `settings` chunk).
+/// The engine operations of [`EnginePart::Settings`] (in the `settings_engine` module).
 #[cfg(feature = "member")]
 pub(crate) async fn settings_action(client: &mut WebClient, action: ChatAction) -> Result<(), CoreError> {
   match action {
@@ -5176,7 +5176,7 @@ pub(crate) async fn settings_action(client: &mut WebClient, action: ChatAction) 
   }
 }
 
-/// The engine operations of [`EnginePart::Admin`] (in the console's chunk, `admin`).
+/// The engine operations of [`EnginePart::Admin`] (in the `admin_engine` module).
 #[cfg(feature = "member")]
 pub(crate) async fn admin_action(client: &mut WebClient, action: ChatAction) -> Result<(), CoreError> {
   match action {
