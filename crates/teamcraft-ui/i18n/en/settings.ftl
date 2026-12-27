@@ -79,6 +79,7 @@ shortcut-decline-call = Decline an incoming call
 shortcut-threads = Open threads
 shortcuts-formatting = Formatting while writing
 shortcuts-notes = Shared notes
+shortcut-paste-plain = Paste without formatting
 shortcut-move-block = Move the block up or down
 shortcut-back-forward = Back or forward
 shortcut-close = Close dialog or side panel

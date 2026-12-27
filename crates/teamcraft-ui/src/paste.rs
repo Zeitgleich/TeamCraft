@@ -9,6 +9,7 @@ use wasm_bindgen::JsCast;
 use crate::auth::tauri;
 use crate::components::file_drop::{DroppedFiles, attach_from_shell};
 use crate::i18n::I18n;
+use crate::keys::Platform;
 use crate::reactive::SetIfAlive;
 use crate::state::AppState;
 
@@ -60,6 +61,40 @@ impl PasteKind {
       false => Self::Text,
     }
   }
+}
+
+/// The text "paste without formatting" inserts; `None` when the clipboard has none (only files or a
+/// picture), which pastes as usual.
+pub fn plain_paste_text(kind: PasteKind, plain: &str) -> Option<String> {
+  if plain.is_empty() || kind == PasteKind::CopiedFiles {
+    return None;
+  }
+  Some(plain.replace("\r\n", "\n").replace('\r', "\n"))
+}
+
+/// Whether the webview fires no `paste` event for "paste without formatting": WKWebView binds no
+/// such key (its menu has Option+Shift+Command+V), WebKitGTK, WebView2 and the browsers do.
+pub fn needs_shell_for_plain_paste() -> bool {
+  Platform::current() == Platform::Mac && tauri::is_available()
+}
+
+/// "Paste without formatting" where the webview doesn't do it: the shell reads the clipboard's text
+/// and `insert` puts it in. Without text, the clipboard's picture attaches as with a normal paste.
+pub fn paste_plain_from_shell(
+  target: DroppedFiles,
+  state: AppState,
+  i18n: I18n,
+  insert: impl FnOnce(String) + 'static,
+) {
+  leptos::task::spawn_local(async move {
+    match tauri::call::<String>("clipboard_read_text", &serde_json::json!({})).await {
+      Ok(text) => match plain_paste_text(PasteKind::Text, &text) {
+        Some(text) => insert(text),
+        None => paste_from_shell(PasteKind::Picture, target, state, i18n),
+      },
+      Err(error) => state.show_error(i18n.t("paste-text-failed"), error),
+    }
+  });
 }
 
 /// Reads what the paste didn't carry from the system clipboard and hands it to `target` (the
@@ -206,6 +241,22 @@ mod tests {
     assert_eq!(
       classify(false, None, "file:///tmp/a.png\nhttps://example.com/", None),
       PasteKind::Text
+    );
+  }
+
+  #[test]
+  fn a_plain_paste_takes_the_text_and_nothing_else() {
+    assert_eq!(
+      plain_paste_text(PasteKind::Text, "**a**\r\n# b\rc"),
+      Some("**a**\n# b\nc".to_owned())
+    );
+    // Text next to a picture (an office suite's copy) is still text.
+    assert_eq!(plain_paste_text(PasteKind::Files, "a"), Some("a".to_owned()));
+    // Without text, or with copied files' addresses as text, it is a normal paste.
+    assert_eq!(plain_paste_text(PasteKind::Picture, ""), None);
+    assert_eq!(
+      plain_paste_text(PasteKind::CopiedFiles, "file:///tmp/a.png"),
+      None
     );
   }
 

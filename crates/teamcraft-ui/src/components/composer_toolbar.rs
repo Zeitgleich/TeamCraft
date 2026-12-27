@@ -58,6 +58,8 @@ const TEXT_STYLES: [BlockFormat; 4] = [
 pub struct ActiveFormats {
   pub inline: [bool; 5],
   pub block: BlockFormat,
+  /// The caret is where bold can't be changed (a heading, a table header).
+  pub is_bold_fixed: bool,
 }
 
 impl Default for ActiveFormats {
@@ -65,6 +67,7 @@ impl Default for ActiveFormats {
     Self {
       inline: [false; 5],
       block: BlockFormat::Paragraph,
+      is_bold_fixed: false,
     }
   }
 }
@@ -318,6 +321,7 @@ fn format_button(
     FormatAction::Block(format) => active.get().block == format,
     FormatAction::Link | FormatAction::Table => false,
   };
+  let is_unavailable = move || is_first && active.get().is_bold_fixed;
   let tooltip = move || match maybe_shortcut {
     Some(shortcut) => format!("{} ({})", i18n.t(label), shortcut_text(&shortcut, i18n.locale())),
     None => i18n.t(label),
@@ -335,6 +339,8 @@ fn format_button(
       aria-pressed=move || {
         (!matches!(action, FormatAction::Link | FormatAction::Table)).then(|| is_pressed().to_string())
       }
+      // Not `disabled`: Bold is the toolbar's tab stop.
+      aria-disabled=move || is_unavailable().then_some("true")
       aria-keyshortcuts=maybe_shortcut.map(|shortcut| shortcut.aria(Platform::current()))
       title=tooltip
       on:mousedown=|ev| ev.prevent_default()

@@ -48,6 +48,9 @@ pub const SEARCH_IN_CONVERSATION: Shortcut = Shortcut::primary("F");
 /// Searches messages for the quick switcher's text.
 pub const SEARCH_MESSAGES: Shortcut = Shortcut::new(&[Modifier::Primary], Key::Enter);
 
+/// Pastes the clipboard's text as it is, without its formatting (in the composer and shared notes).
+pub const PASTE_PLAIN: Shortcut = Shortcut::new(&[Modifier::Primary, Modifier::Shift], Key::Char("V"));
+
 /// Answers a ringing call with audio only (the web app; the desktop app has the tray and the OS
 /// notification). Alt+Shift keeps clear of the browsers' own Ctrl+Shift shortcuts.
 pub const ANSWER_CALL_AUDIO: Shortcut = Shortcut::new(&[Modifier::Alt, Modifier::Shift], Key::Char("A"));

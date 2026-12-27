@@ -9,8 +9,8 @@ use crate::components::modal::Modal;
 use crate::components::settings_rows::row_id;
 use crate::i18n::{I18n, use_i18n};
 use crate::keys::{
-  ANSWER_CALL_AUDIO, ANSWER_CALL_VIDEO, DECLINE_CALL, ENTER, ESCAPE, Key, Modifier, QUICK_SWITCHER, Shortcut,
-  ShortcutList, UNDO, shortcut_text,
+  ANSWER_CALL_AUDIO, ANSWER_CALL_VIDEO, DECLINE_CALL, ENTER, ESCAPE, Key, Modifier, PASTE_PLAIN,
+  QUICK_SWITCHER, Shortcut, ShortcutList, UNDO, shortcut_text,
 };
 use crate::state::use_app_state;
 
@@ -209,6 +209,7 @@ pub fn shortcut_groups() -> Vec<ShortcutGroup> {
       rows: FORMAT_SHORTCUTS
         .into_iter()
         .map(|(action, shortcut)| (vec![shortcut], action_label(action)))
+        .chain([(vec![PASTE_PLAIN], "shortcut-paste-plain")])
         .collect(),
     },
     ShortcutGroup {

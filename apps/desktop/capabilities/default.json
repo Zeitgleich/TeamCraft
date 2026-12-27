@@ -87,6 +87,7 @@
     "allow-core-stage-dropped-file",
     "allow-clipboard-paste-files",
     "allow-clipboard-read-image",
+    "allow-clipboard-read-text",
     "allow-call-snapshot",
     "allow-call-media-devices",
     "allow-call-action",

@@ -46,6 +46,36 @@ pub async fn clipboard_read_image(app: tauri::AppHandle) -> Result<Response, Str
   Ok(Response::new(png))
 }
 
+/// The text on the system clipboard, for "paste without formatting" where the webview fires no
+/// `paste` event for it; empty when there is none.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn clipboard_read_text(app: tauri::AppHandle) -> Result<String, String> {
+  clipboard_text(&app).await
+}
+
+#[cfg(target_os = "linux")]
+async fn clipboard_text(app: &tauri::AppHandle) -> Result<String, String> {
+  let (sender, receiver) = tokio::sync::oneshot::channel();
+  app
+    .run_on_main_thread(move || {
+      gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).request_text(move |_, maybe_text| {
+        drop(sender.send(maybe_text.map(str::to_owned).unwrap_or_default()));
+      });
+    })
+    .map_err(|error| error.to_string())?;
+  receiver
+    .await
+    .map_err(|_| "the clipboard did not answer".to_owned())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn clipboard_text(app: &tauri::AppHandle) -> Result<String, String> {
+  use tauri_plugin_clipboard_manager::ClipboardExt;
+
+  // No text on the clipboard reads as an error of the plugin: nothing to paste.
+  Ok(app.clipboard().read_text().unwrap_or_default())
+}
+
 #[cfg(target_os = "linux")]
 async fn copied_uris(app: &tauri::AppHandle) -> Result<Vec<String>, String> {
   let (sender, receiver) = tokio::sync::oneshot::channel();

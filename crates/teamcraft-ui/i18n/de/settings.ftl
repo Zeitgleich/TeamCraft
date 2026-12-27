@@ -79,6 +79,7 @@ shortcut-decline-call = Eingehenden Anruf ablehnen
 shortcut-threads = Threads öffnen
 shortcuts-formatting = Formatieren beim Schreiben
 shortcuts-notes = Gemeinsame Notizen
+shortcut-paste-plain = Ohne Formatierung einfügen
 shortcut-move-block = Block nach oben oder unten verschieben
 shortcut-back-forward = Zurück oder vorwärts
 shortcut-close = Dialog oder Seitenbereich schließen

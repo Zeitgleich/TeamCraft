@@ -55,9 +55,12 @@ use crate::components::canvas_toolbar::{
 use crate::components::composer::with_scheme;
 use crate::components::composer_toolbar::FormatAction;
 use crate::components::empty_state::EmptyState;
+use crate::components::file_drop::DroppedFiles;
 use crate::components::icons::{Icon, IconName};
 use crate::i18n::{I18n, use_i18n};
+use crate::keys::{PASTE_PLAIN, Platform};
 use crate::model::{ConversationId, User, UserId};
+use crate::paste::{needs_shell_for_plain_paste, paste_plain_from_shell};
 use crate::state::{AppState, use_app_state};
 
 /// Pages of older history read per opening, so the page holds the edits from before this device.
@@ -867,6 +870,12 @@ fn BlockRow(canvas: Canvas, id: String) -> impl IntoView {
         }
         on:keydown=move |ev: web_sys::KeyboardEvent| {
           if let Some(element) = field.get_untracked() {
+            // A paste here is plain anyway; only a webview without the shortcut needs the shell.
+            if PASTE_PLAIN.matches(&ev, Platform::current()) && needs_shell_for_plain_paste() {
+              ev.prevent_default();
+              canvas.paste_from_shell(keydown_id.clone(), element.into(), i18n);
+              return;
+            }
             canvas.on_keydown(&keydown_id, &element, &ev);
           }
         }
@@ -1578,16 +1587,29 @@ impl Canvas {
   /// A paste is plain text. In a code block or on one line it goes in at the caret; further lines
   /// become blocks of their own, the last with what stood after the caret.
   fn on_paste(self, id: &str, element: &web_sys::HtmlElement, ev: &web_sys::ClipboardEvent) {
+    let raw = ev
+      .clipboard_data()
+      .and_then(|data| data.get_data("text/plain").ok())
+      .unwrap_or_default();
+    self.paste_text(id, element, &raw);
+  }
+
+  /// "Paste without formatting" where the webview doesn't do it (see `needs_shell_for_plain_paste`).
+  fn paste_from_shell(self, id: String, element: web_sys::HtmlElement, i18n: I18n) {
+    paste_plain_from_shell(DroppedFiles::default(), self.state, i18n, move |text| {
+      if element.is_connected() {
+        self.paste_text(&id, &element, &text);
+      }
+    });
+  }
+
+  fn paste_text(self, id: &str, element: &web_sys::HtmlElement, raw: &str) {
     if !self.can_edit.get_untracked() {
       return;
     }
     let Some(caret) = canvas_editor::selection_in(element) else {
       return;
     };
-    let raw = ev
-      .clipboard_data()
-      .and_then(|data| data.get_data("text/plain").ok())
-      .unwrap_or_default();
     let pasted = raw.replace("\r\n", "\n").replace('\r', "\n");
     if pasted.is_empty() {
       return;

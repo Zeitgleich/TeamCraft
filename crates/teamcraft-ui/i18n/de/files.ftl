@@ -193,6 +193,7 @@ drop-files-left-out = { $count ->
    *[other] { $count } Dateien wurden ausgelassen: Eine Ablage nimmt bis zu 100 Dateien. Lege sie getrennt ab.
   }
 paste-picture-failed = Das Bild aus der Zwischenablage konnte nicht eingefügt werden.
+paste-text-failed = Die Zwischenablage konnte nicht gelesen werden
 
 ## Window controls of the desktop app's own title bar
 # Bildbetrachter

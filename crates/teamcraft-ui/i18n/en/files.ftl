@@ -193,6 +193,7 @@ drop-files-left-out = { $count ->
    *[other] { $count } files were left out: one drop takes up to 100 files. Drop them separately.
   }
 paste-picture-failed = The picture on the clipboard couldn’t be pasted.
+paste-text-failed = The clipboard could not be read
 
 ## Window controls of the desktop app's own title bar
 # Image lightbox
