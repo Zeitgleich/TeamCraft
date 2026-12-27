@@ -10,11 +10,10 @@
 //! connection is caught up.
 
 use teamcraft_proto::{
-  DeviceLinkRequest, DeviceListResponse, GetMeResponse, KeyBagResponse, KeyPackageStatusResponse,
-  ListConversationsResponse, ListMlsMessagesQuery, ListMlsMessagesResponse, ListPresenceResponse,
-  ListSpacesResponse, ListThreadsQuery, ListThreadsResponse, ListWorkspaceLogQuery, ListWorkspaceLogResponse,
-  MlsMessageId, NotificationSettings, SyncHeadsResponse, UnreadResponse, UserId, UserSummary,
-  WorkspaceLogKind,
+  DeviceLinkRequest, GetMeResponse, KeyBagResponse, KeyPackageStatusResponse, ListConversationsResponse,
+  ListMlsMessagesQuery, ListMlsMessagesResponse, ListPresenceResponse, ListSpacesResponse, ListThreadsQuery,
+  ListThreadsResponse, ListWorkspaceLogQuery, ListWorkspaceLogResponse, MlsMessageId, NotificationSettings,
+  SyncHeadsResponse, UnreadResponse, UserEnrollmentResponse, UserId, UserSummary, WorkspaceLogKind,
 };
 
 use super::Client;
@@ -53,7 +52,7 @@ pub(super) struct ReadAhead {
   pub(super) me: Read<GetMeResponse>,
   pub(super) key_packages: Read<KeyPackageStatusResponse>,
   pub(super) key_bag: Read<KeyBagResponse>,
-  pub(super) own_device_list: Read<Option<DeviceListResponse>>,
+  pub(super) own_enrollment: Read<UserEnrollmentResponse>,
   pub(super) link_requests: Read<Vec<DeviceLinkRequest>>,
   /// Presence of the people known before the connection.
   pub(super) presence: Option<(Vec<UserId>, Result<ListPresenceResponse, ApiError>)>,
@@ -94,7 +93,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       (heads, spaces, conversations, me_answer),
       (own, roster, policy, welcomes),
       (threads, unread, settings, key_packages),
-      (key_bag, device_list, links, presence),
+      (key_bag, enrollment, links, presence),
     ) = Box::pin(async {
       futures_util::join!(
         async {
@@ -124,7 +123,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         async {
           futures_util::join!(
             api.key_bag(),
-            api.device_list(me),
+            api.enrollment(me),
             api.device_links(),
             presence_of(api, &known),
           )
@@ -142,7 +141,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       me: Some(me_answer),
       key_packages: Some(key_packages),
       key_bag: Some(key_bag),
-      own_device_list: Some(device_list),
+      own_enrollment: Some(enrollment),
       link_requests: Some(links),
       presence: presence.map(|answer| (known, answer)),
     };

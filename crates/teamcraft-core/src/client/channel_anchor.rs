@@ -11,7 +11,6 @@ use teamcraft_crypto::channel_anchor::{
   AnchorKind, ChannelAnchor, ChannelProperties, DEFAULT_MAX_ANCHOR_BYTES, ExpectedKind, FloorError, Founding,
   NameAuthority, PropertiesChangeError, PropertiesTarget, VerifiedAnchor, name_hash,
 };
-use teamcraft_crypto::membership::IdentityDirectory;
 use teamcraft_crypto::mls::{ConversationGroup, MlsError};
 use teamcraft_crypto::strict_roles::StrictRoleKind;
 use teamcraft_proto::{ConversationId, ConversationKind, ConversationResponse, MeetingId, SpaceId, UserId};
@@ -703,17 +702,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let signers = anchor_signers(maybe_bytes);
     users.extend(signers.iter().copied());
     let directory = self.pin_identities(users.iter().copied()).await?;
-    for signer in signers {
-      let Some(identity) = directory.pinned_identity(convert::user(signer)) else {
-        continue;
-      };
-      if let Err(error) = self.fetch_device_list(signer, &identity).await {
-        if error.is_transient() {
-          return Err(error);
-        }
-        tracing::warn!(user_id = %signer, %error, "refused a device list of an anchor's signer");
-      }
-    }
+    self.fetch_device_lists(&directory, &signers).await?;
     self.pin_identities(users).await
   }
 

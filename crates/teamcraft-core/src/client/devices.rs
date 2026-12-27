@@ -6,8 +6,8 @@ use teamcraft_crypto::device_list::{DeviceList, DeviceListEntry, SignedDeviceLis
 use teamcraft_crypto::identity::{IdentityPublicKey, SignedDeviceCertificate};
 use teamcraft_crypto::membership::IdentityDirectory;
 use teamcraft_proto::{
-  Base64Bytes, DeviceId, DevicePushHealth, DeviceResponse, PutDeviceListRequest, TestPushOutcome,
-  UpdateDeviceRequest, UserId,
+  Base64Bytes, DeviceId, DeviceListResponse, DevicePushHealth, DeviceResponse, PutDeviceListRequest,
+  TestPushOutcome, UpdateDeviceRequest, UserEnrollmentResponse, UserId,
 };
 
 use super::Client;
@@ -212,7 +212,18 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   ) -> Result<PinnedDirectory, CoreError> {
     let users: Vec<UserId> = users.into_iter().collect();
     let directory = self.pin_identities(users.iter().copied()).await?;
-    for user in &users {
+    self.fetch_device_lists(&directory, &users).await?;
+    self.pin_identities(users).await
+  }
+
+  /// Stores the newest device lists of those of `users` whose identity key is in `directory`. A list
+  /// that doesn't verify is left out.
+  pub(crate) async fn fetch_device_lists(
+    &mut self,
+    directory: &PinnedDirectory,
+    users: &[UserId],
+  ) -> Result<(), CoreError> {
+    for user in users {
       let Some(identity) = directory.pinned_identity(convert::user(*user)) else {
         continue;
       };
@@ -223,7 +234,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         tracing::warn!(user_id = %user, %error, "refused a device list");
       }
     }
-    self.pin_identities(users).await
+    Ok(())
   }
 
   /// The device lists stored for the directory's users, verified again against its keys.
@@ -248,17 +259,30 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     user: UserId,
     identity: &IdentityPublicKey,
   ) -> Result<Option<VerifiedDeviceList>, CoreError> {
-    let maybe_stored = self.stored_device_list(user, identity)?;
-    let read = match self
-      .read_ahead
-      .own_device_list
-      .take()
-      .filter(|_| user == self.user_id())
-    {
-      Some(read) => read,
-      None => self.api.device_list(user).await,
+    let enrollment = self.read_enrollment(user).await?;
+    self.take_device_list(user, identity, enrollment.maybe_device_list)
+  }
+
+  async fn read_enrollment(&mut self, user: UserId) -> Result<UserEnrollmentResponse, CoreError> {
+    let maybe_read = if user == self.user_id() {
+      self.read_ahead.own_enrollment.take()
+    } else {
+      None
     };
-    let Some(response) = read? else {
+    Ok(match maybe_read {
+      Some(read) => read?,
+      None => self.api.enrollment(user).await?,
+    })
+  }
+
+  fn take_device_list(
+    &self,
+    user: UserId,
+    identity: &IdentityPublicKey,
+    maybe_response: Option<DeviceListResponse>,
+  ) -> Result<Option<VerifiedDeviceList>, CoreError> {
+    let maybe_stored = self.stored_device_list(user, identity)?;
+    let Some(response) = maybe_response else {
       return Ok(maybe_stored);
     };
     let signed = SignedDeviceList::from_bytes(response.signed_list.as_slice())?;

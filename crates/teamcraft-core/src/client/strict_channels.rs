@@ -757,18 +757,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// can't be judged yet).
   async fn read_known_device_lists(&mut self, users: &[UserId]) -> Result<(), CoreError> {
     let known = self.known_directory(users)?;
-    for user in users {
-      let Some(identity) = known.pinned_identity(convert::user(*user)) else {
-        continue;
-      };
-      if let Err(error) = self.fetch_device_list(*user, &identity).await {
-        if error.is_transient() {
-          return Err(error);
-        }
-        tracing::warn!(user_id = %user, %error, "refused a device list");
-      }
-    }
-    Ok(())
+    self.fetch_device_lists(&known, users).await
   }
 
   /// What this device holds already about `users`, nobody pinned on first use: the identity keys

@@ -356,7 +356,7 @@ impl<T: AccessTokenSource> HttpServerApi<T> {
 
   /// A user the server doesn't show the caller (404 with an error code) has published nothing, as
   /// the single endpoints said; a bare 404 is a server that doesn't have the endpoint yet.
-  async fn enrollment(&self, user: UserId) -> Result<Enrollment, ApiError> {
+  async fn read_enrollment(&self, user: UserId) -> Result<Enrollment, ApiError> {
     if self.lacks_enrollment_endpoint.load(Ordering::Relaxed) {
       return Ok(Enrollment::NoEndpoint);
     }
@@ -573,16 +573,19 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
   }
 
   async fn identity_key(&self, user: UserId) -> Result<Option<IdentityKeyResponse>, ApiError> {
-    match self.enrollment(user).await? {
+    match self.read_enrollment(user).await? {
       Enrollment::Known(enrollment) => Ok(enrollment.maybe_identity_key),
       Enrollment::NoEndpoint => found(self.get(&format!("/users/{user}/identity-key")).await),
     }
   }
 
-  async fn device_list(&self, user: UserId) -> Result<Option<DeviceListResponse>, ApiError> {
-    match self.enrollment(user).await? {
-      Enrollment::Known(enrollment) => Ok(enrollment.maybe_device_list),
-      Enrollment::NoEndpoint => found(self.get(&format!("/users/{user}/device-list")).await),
+  async fn enrollment(&self, user: UserId) -> Result<UserEnrollmentResponse, ApiError> {
+    match self.read_enrollment(user).await? {
+      Enrollment::Known(enrollment) => Ok(enrollment),
+      Enrollment::NoEndpoint => Ok(UserEnrollmentResponse {
+        maybe_identity_key: found(self.get(&format!("/users/{user}/identity-key")).await)?,
+        maybe_device_list: found(self.get(&format!("/users/{user}/device-list")).await)?,
+      }),
     }
   }
 
@@ -4497,7 +4500,10 @@ mod tests {
       let base = route_server(&[("/api/v1/users/7/enrollment", 200, "{}")]).await;
       let api = HttpServerApi::new(base, StaticToken("t".into()));
       assert_eq!(api.identity_key(user()).await.unwrap(), None);
-      assert_eq!(api.device_list(user()).await.unwrap(), None);
+      assert_eq!(
+        api.enrollment(user()).await.unwrap(),
+        UserEnrollmentResponse::default()
+      );
     }
 
     #[tokio::test]
@@ -4506,7 +4512,8 @@ mod tests {
       let base = route_server(&[("/api/v1/users/7/enrollment", 200, body)]).await;
       let api = HttpServerApi::new(base, StaticToken("t".into()));
       assert_eq!(api.identity_key(user()).await.unwrap(), None);
-      assert_eq!(api.device_list(user()).await.unwrap().unwrap().sequence, 2);
+      let enrollment = api.enrollment(user()).await.unwrap();
+      assert_eq!(enrollment.maybe_device_list.unwrap().sequence, 2);
     }
 
     #[tokio::test]
@@ -4529,7 +4536,9 @@ mod tests {
       let api = HttpServerApi::new(base, StaticToken("t".into()));
       let identity_key = api.identity_key(user()).await.unwrap().unwrap();
       assert_eq!(identity_key.public_key.as_slice(), [1, 2, 3]);
-      assert_eq!(api.device_list(user()).await.unwrap(), None);
+      let enrollment = api.enrollment(user()).await.unwrap();
+      assert_eq!(enrollment.maybe_identity_key, Some(identity_key));
+      assert_eq!(enrollment.maybe_device_list, None);
     }
 
     #[tokio::test]

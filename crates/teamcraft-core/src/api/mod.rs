@@ -58,7 +58,7 @@ use teamcraft_proto::{
   RegisterDeviceRequest, ScheduleMessageRequest, ScheduledMessageId, ScheduledMessageResponse,
   SearchUsersResponse, SendMessageRequest, SendScheduledMessageResponse, SpaceId, SpaceMemberResponse,
   SpaceMembersGroupResponse, StartIdentityResetRequest, UpdateScheduledMessageRequest,
-  UploadIdentityKeyRequest, UploadKeyPackagesRequest, UserId, UserSummary,
+  UploadIdentityKeyRequest, UploadKeyPackagesRequest, UserEnrollmentResponse, UserId, UserSummary,
 };
 use teamcraft_proto::{
   AppendWorkspaceLogRequest, ListWorkspaceLogQuery, ListWorkspaceLogResponse, WorkspaceLogEntryResponse,
@@ -212,8 +212,9 @@ pub trait ServerApi {
   /// The user's identity key; `None` before they enrolled (or when the server doesn't know them).
   fn identity_key(&self, user: UserId)
   -> impl Future<Output = Result<Option<IdentityKeyResponse>, ApiError>>;
-  /// The user's signed device list (security review A4); `None` if they never published one.
-  fn device_list(&self, user: UserId) -> impl Future<Output = Result<Option<DeviceListResponse>, ApiError>>;
+  /// The user's identity key together with their signed device list (security review A4), so whoever
+  /// reads the list sees a changed key without another request. Empty for somebody not enrolled.
+  fn enrollment(&self, user: UserId) -> impl Future<Output = Result<UserEnrollmentResponse, ApiError>>;
   fn put_device_list(
     &self,
     request: &PutDeviceListRequest,
