@@ -249,6 +249,7 @@ struct NotificationContentBuilder {
   }
 
   private static func mutable(_ base: UNNotificationContent) -> UNMutableNotificationContent {
+    // notification-policy: the core limited the push (app lock: withoutNames)
     (base.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
   }
 

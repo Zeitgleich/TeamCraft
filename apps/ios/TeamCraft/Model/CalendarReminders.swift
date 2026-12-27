@@ -117,7 +117,7 @@ final class CalendarReminders {
     if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
     let deliveredIds = Set(delivered.map(\.request.identifier))
     var handed = Self.handed().filter { nowMs - $0.value < Self.dayMs }
-    let privacy = await ReminderPrivacy.current(model)
+    let privacy = await model.notificationPrivacy()
     let allowsTimeSensitive = await center.notificationSettings().timeSensitiveSetting == .enabled
     for reminder in reminders {
       let id = Self.identifier(reminder.id)
@@ -157,15 +157,19 @@ final class CalendarReminders {
   private func postChangeNotices(_ model: AppModel) async {
     guard let notices = await model.calendarChangeNotices(), !notices.isEmpty else { return }
     let names = await model.messageAuthors()
-    let privacy = await ReminderPrivacy.current(model)
+    let privacy = await model.notificationPrivacy()
     let center = UNUserNotificationCenter.current()
     for notice in notices {
       let id = Self.noticePrefix + "\(notice.entry.calendarId)/\(notice.entry.eventId)"
+      // notification-policy: NotificationPrivacy, title and body below
       let content = UNMutableNotificationContent()
       let calendar = notice.calendarName.isEmpty ? String(localized: "calendar_default_name") : notice.calendarName
       let who = names[notice.changedBy]?.displayName ?? String(localized: "calendar_notice_someone")
       let title = notice.title.isEmpty ? String(localized: "calendar_untitled") : notice.title
-      content.title = privacy.showsNames ? calendar : String(localized: "calendar_notice_hidden")
+      // The event's title is a name; the calendar and who changed what are content, as in a reminder.
+      let hidden = String(localized: "calendar_notice_hidden")
+      content.title = privacy.showsContent ? calendar : privacy.name(title, or: hidden)
+      if privacy.showsNames { content.body = hidden }
       if privacy.showsContent {
         switch notice.change {
         case "created": content.body = String(localized: "calendar_notice_created \(who) \(title)")
@@ -228,33 +232,16 @@ final class CalendarReminders {
   }
 }
 
-/// What a calendar notification may show (§8.1, "Text privacy"): the stricter of this device's
-/// preview setting and the workspace policy, nothing behind the app lock — as message notifications.
-struct ReminderPrivacy {
-  let showsNames: Bool
-  let showsContent: Bool
-
-  @MainActor
-  static func current(_ model: AppModel) async -> ReminderPrivacy {
-    guard !SharedContainer().isAppLockOn, let settings = try? await model.core().notificationContent() else {
-      return ReminderPrivacy(showsNames: false, showsContent: false)
-    }
-    return ReminderPrivacy(
-      showsNames: settings.device != .nothing && settings.workspace != .nothing,
-      showsContent: settings.device == .content && settings.workspace == .content)
-  }
-}
-
 /// A reminder's notification (§8.1): title, "in 10 min · 10:00–11:00" / "All day" / "Due …" /
 /// "Overdue since …", the calendar, organizer and location with the full preview; the category of
 /// its kind, a thread per calendar, time-sensitive for meetings where the user allows it.
 struct ReminderContent {
   let reminder: CalendarReminder
   let nowMs: Int64
-  let privacy: ReminderPrivacy
+  let privacy: NotificationPrivacy
   let allowsTimeSensitive: Bool
 
-  init(_ reminder: CalendarReminder, nowMs: Int64, privacy: ReminderPrivacy, allowsTimeSensitive: Bool) {
+  init(_ reminder: CalendarReminder, nowMs: Int64, privacy: NotificationPrivacy, allowsTimeSensitive: Bool) {
     self.reminder = reminder
     self.nowMs = nowMs
     self.privacy = privacy
@@ -262,6 +249,7 @@ struct ReminderContent {
   }
 
   func build(identifier: String) -> UNMutableNotificationContent {
+    // notification-policy: NotificationPrivacy, title and body below
     let content = UNMutableNotificationContent()
     let title = reminder.title.isEmpty ? String(localized: "calendar_untitled") : reminder.title
     content.title = privacy.showsNames ? title : String(localized: "calendar_reminder_hidden_title")

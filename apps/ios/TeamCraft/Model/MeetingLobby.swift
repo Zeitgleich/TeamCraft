@@ -68,15 +68,10 @@ extension AppModel {
   func remindOfLobby(conversationId: String) async {
     guard let left = try? await core().lobbyLeftWaiting(conversationId: conversationId) else { return }
     let waiting = Int(left.waiting)
+    // notification-policy: NotificationPrivacy, in the title
     let content = UNMutableNotificationContent()
-    // One and several as separate strings: the titles don't name the number.
-    let title = left.meetingTitle
-    switch (title.isEmpty, waiting == 1) {
-    case (true, true): content.title = String(localized: "lobby_left_title_unnamed_one")
-    case (true, false): content.title = String(localized: "lobby_left_title_unnamed_other")
-    case (false, true): content.title = String(localized: "lobby_left_title_one \(title)")
-    case (false, false): content.title = String(localized: "lobby_left_title_other \(title)")
-    }
+    content.title = Self.lobbyReminderTitle(
+      meetingTitle: left.meetingTitle, waiting: waiting, privacy: await notificationPrivacy())
     content.body = String(localized: "lobby_left_body \(waiting)")
     content.categoryIdentifier = NotificationCategories.lobbyLeftCategory
     content.threadIdentifier = NotificationKeys.lobbyLeftKind
@@ -98,6 +93,19 @@ extension AppModel {
       try await UNUserNotificationCenter.current().add(request)
     } catch {
       Self.lobbyLog.warning("the lobby reminder could not be posted: \(String(describing: error), privacy: .public)")
+    }
+  }
+
+  /// One and several as separate strings: the titles don't name the number.
+  nonisolated static func lobbyReminderTitle(
+    meetingTitle: String, waiting: Int, privacy: NotificationPrivacy
+  ) -> String {
+    let title = privacy.name(meetingTitle, or: "")
+    switch (title.isEmpty, waiting == 1) {
+    case (true, true): return String(localized: "lobby_left_title_unnamed_one")
+    case (true, false): return String(localized: "lobby_left_title_unnamed_other")
+    case (false, true): return String(localized: "lobby_left_title_one \(title)")
+    case (false, false): return String(localized: "lobby_left_title_other \(title)")
     }
   }
 

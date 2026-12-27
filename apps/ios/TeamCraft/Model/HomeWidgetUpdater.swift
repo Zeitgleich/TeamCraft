@@ -67,9 +67,9 @@ final class HomeWidgetUpdater {
   private func privacy(_ model: AppModel) async -> WidgetPrivacy? {
     if SharedContainer().isAppLockOn { return .locked }
     guard let settings = try? await model.core().notificationContent() else { return nil }
+    let privacy = NotificationPrivacy(settings, isAppLockOn: false)
     return HomeWidget.privacy(
-      showsNames: settings.device != .nothing && settings.workspace != .nothing,
-      showsContent: settings.device == .content && settings.workspace == .content,
+      showsNames: privacy.showsNames, showsContent: privacy.showsContent,
       isAppLockOn: false, isPreviewWanted: isPreviewWanted)
   }
 

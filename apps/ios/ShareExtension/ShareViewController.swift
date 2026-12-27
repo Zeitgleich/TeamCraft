@@ -105,6 +105,7 @@ final class ShareViewController: UIViewController {
   /// sheet's text is what's left, and it says the same. The conversation's name stays out of it:
   /// a notification can show on the lock screen.
   private func postOpenNotification(hasDestination: Bool) async {
+    // notification-policy: names nobody
     let content = UNMutableNotificationContent()
     content.title = String(localized: "share_saved_title")
     content.body =

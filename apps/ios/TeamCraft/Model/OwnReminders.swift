@@ -86,7 +86,7 @@ final class OwnReminders {
     let planned = Set(plan.upcoming.map { Self.identifier($0.id) })
     let stale = pending.map(\.identifier).filter { !planned.contains($0) }
     if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
-    let privacy = await ReminderPrivacy.current(model)
+    let privacy = await model.notificationPrivacy()
     var handed = plan.keptHanded
     var shown = plan.shownByTheSystem
     for reminder in plan.dueNow + plan.upcoming {
@@ -127,7 +127,10 @@ final class OwnReminders {
     return UNTimeIntervalNotificationTrigger(timeInterval: max(seconds, 1), repeats: false)
   }
 
-  private static func content(_ reminder: Reminder, identifier: String, privacy: ReminderPrivacy) -> UNNotificationContent {
+  private static func content(
+    _ reminder: Reminder, identifier: String, privacy: NotificationPrivacy
+  ) -> UNNotificationContent {
+    // notification-policy: NotificationPrivacy, title and body below
     let content = UNMutableNotificationContent()
     let subject = reminder.subject
     if privacy.showsNames, let place = subject.conversationLabel {

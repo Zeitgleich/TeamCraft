@@ -163,6 +163,7 @@ struct JoinRequestNotice: Equatable {
   /// it as this app's own: the server could show an alert with the same category, and its actions
   /// are refused without the tag.
   func request(for item: JoinRequestItem) -> UNNotificationRequest {
+    // notification-policy: the title and body were chosen by NotificationPrivacy
     let content = UNMutableNotificationContent()
     content.title = title
     content.body = body
