@@ -53,6 +53,8 @@ struct CalendarInfo: Decodable, Equatable, Identifiable, Sendable {
   var maybeProtectionNotice: ProtectionNotice?
   /// Personal calendars only: with whom the user shares it, or whose it is (docs/calendar.md §5.4).
   var maybeSharing: CalendarSharing?
+  /// The name of who shares it with the user, filled in by the app (`CalendarStore`); not on the wire.
+  var maybeOwnerName: String?
 
   enum CodingKeys: String, CodingKey {
     case id, scope, name, protection, isDefault, isArchived, isHidden, canManage, canWrite, sync
@@ -68,7 +70,11 @@ struct CalendarInfo: Decodable, Equatable, Identifiable, Sendable {
   /// The user's own that is or was shared with people; nil for one never shared.
   var maybeOwnSharing: CalendarSharing? { maybeSharing?.kind == "mine" ? maybeSharing : nil }
   /// Other people can write to it, so there may be changes to tell about.
-  var hasOthers: Bool { isShared || maybeSharing != nil }
+  var hasOthers: Bool {
+    isShared || isSharedWithMe || maybeOwnSharing.map { !$0.people.isEmpty || $0.maybeTeam != nil } == true
+  }
+  /// The entries' reminders are somebody else's: the user's are their own choice (§8).
+  var hasOwnReminders: Bool { isShared || isSharedWithMe }
   var isTeam: Bool { scope.kind == "team" }
   /// A whole-team calendar of the workspace (docs/calendar.md §4.2a).
   var isWorkspace: Bool { scope.kind == "workspace" }

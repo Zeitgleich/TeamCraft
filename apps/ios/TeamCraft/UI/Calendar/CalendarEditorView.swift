@@ -131,7 +131,10 @@ struct CalendarEditorView: View {
   /// New entries go into calendars that take them; an entry stays in its calendar.
   private var pickableCalendars: [CalendarInfo] {
     let writable = data.calendars.filter(\.takesEntries)
-    guard maybeDetails != nil, let id = maybeForm?.maybeCalendarId else { return writable }
+    guard maybeDetails != nil, let id = maybeForm?.maybeCalendarId else {
+      // A calendar somebody else shares takes no meetings: it is theirs to invite for (§5.4).
+      return writable.filter { !isMeeting || !$0.isSharedWithMe }
+    }
     return data.calendars.filter { $0.id == id }
   }
 
@@ -339,9 +342,9 @@ struct CalendarEditorView: View {
         refuse(found, reminders: reminders)
         return
       }
-      let isTeam = data.byId[calendarId]?.isShared == true
-      // On a team calendar the reminders are the user's own choice, not a change of the shared entry (§8).
-      if isTeam, let details = maybeDetails { draft.reminders = details.draft.reminders }
+      let hasOwnReminders = data.byId[calendarId]?.hasOwnReminders == true
+      // In a calendar others share the reminders are the user's own choice, not a change of the shared entry (§8).
+      if hasOwnReminders, let details = maybeDetails { draft.reminders = details.draft.reminders }
       draft.maybeMeeting = maybeMeetingId ?? maybeDetails?.draft.maybeMeeting
       let entry =
         maybeDetails?.entry
@@ -351,7 +354,7 @@ struct CalendarEditorView: View {
         return
       }
       let initialReminders = maybeInitial?.reminders ?? []
-      if isTeam && form.reminders != initialReminders {
+      if hasOwnReminders && form.reminders != initialReminders {
         let target = maybeDetails?.entry ?? entry
         await model.calendarCommand(.setEntryReminders(target, reminders: form.reminders))
       }

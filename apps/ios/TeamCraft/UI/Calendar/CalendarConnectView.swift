@@ -131,6 +131,7 @@ struct CalendarConnectView: View {
     switch maybeTarget?.standing.standing {
     case "not_allowed": return "calendar_share_not_allowed"
     case "encrypted": return "calendar_share_not_yours"
+    case "shared_with_people": return "calendar_connect_shared_with_people"
     default: return "calendar_connect_unavailable"
     }
   }

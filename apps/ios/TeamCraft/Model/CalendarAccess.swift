@@ -58,7 +58,7 @@ struct ConnectCalendar: Decodable, Equatable, Identifiable, Sendable {
   var isShared: Bool { standing.standing == "included" }
 }
 
-/// `included`, `encrypted` (switchable or not) or `not_allowed`.
+/// `included`, `encrypted` (switchable or not), `shared_with_people` or `not_allowed`.
 struct CaldavStanding: Decodable, Equatable, Sendable {
   let standing: String
   var canMakeReadable: Bool?

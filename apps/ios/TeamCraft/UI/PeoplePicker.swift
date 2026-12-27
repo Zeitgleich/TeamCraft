@@ -13,6 +13,8 @@ struct PeoplePicker: View {
   var maybeFooter: LocalizedStringKey?
   /// Why the last attempt failed, on top of the list (forms.md: next to where the user acts).
   var maybeFailure: LocalizedStringKey?
+  /// Who is offered at all, besides `excluded`: a calendar goes to members only.
+  var offers: (BrowseSnapshot.Person) -> Bool = { _ in true }
   var onPickOne: ((BrowseSnapshot.Person) -> Void)?
 
   @State private var query = ""
@@ -55,7 +57,7 @@ struct PeoplePicker: View {
   }
 
   private var shown: [BrowseSnapshot.Person] {
-    let found = (maybeFound ?? []).filter { !excluded.contains($0.id) }
+    let found = (maybeFound ?? []).filter { !excluded.contains($0.id) && offers($0) }
     return picked.compactMap { id in found.first { $0.id == id } ?? known[id] }
       + found.filter { !picked.contains($0.id) }
   }

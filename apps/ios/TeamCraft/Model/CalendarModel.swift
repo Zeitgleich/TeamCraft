@@ -278,6 +278,14 @@ func calendarName(_ maybeCalendar: CalendarInfo?) -> String {
   return calendar.name
 }
 
+/// A calendar's name where several people's are listed together: "Work (Bob Example)" for one
+/// somebody shares with the user.
+func calendarLabel(_ maybeCalendar: CalendarInfo?) -> String {
+  let name = calendarName(maybeCalendar)
+  guard let owner = maybeCalendar?.maybeOwnerName, owner != name else { return name }
+  return "\(name) (\(owner))"
+}
+
 /// A minute of the day ("17:00" / "5:00 PM") in the user's format.
 func timeOfDayText(_ minuteOfDay: Int) -> String {
   var components = DateComponents()

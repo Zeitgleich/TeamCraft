@@ -15,6 +15,39 @@ final class CalendarTests: XCTestCase {
 
   private func day(_ text: String) -> Date { WireDates.day(text, zone: berlin)! }
 
+  // MARK: Shared calendars
+
+  /// §5.4: somebody else's calendar says whose it is, unless its name does.
+  func testSomebodyElsesCalendarSaysWhoseItIs() throws {
+    var shared = try calendar(name: "Work", sharing: #"{"kind":"with_me","owner":"9"}"#)
+    shared.maybeOwnerName = "Bob Example"
+    XCTAssertEqual(calendarLabel(shared), "Work (Bob Example)")
+    shared.maybeOwnerName = "Work"
+    XCTAssertEqual(calendarLabel(shared), "Work")
+  }
+
+  /// The switch for others' changes shows while somebody else has access; reminders are the user's
+  /// own in a calendar somebody else shares.
+  func testOthersAndOwnRemindersFollowTheSharing() throws {
+    let nobody = try calendar(name: "A", sharing: #"{"kind":"mine","people":[],"entries":"all"}"#)
+    let offered = try calendar(name: "A", sharing: #"{"kind":"mine","people":[],"entries":"all","team":{"level":"read"}}"#)
+    let withMe = try calendar(name: "A", sharing: #"{"kind":"with_me","owner":"9"}"#)
+    let calendars = [try calendar(name: "A", sharing: "null"), nobody, offered, withMe]
+    XCTAssertEqual(calendars.map(\.hasOthers), [false, false, true, true])
+    XCTAssertEqual(calendars.map(\.hasOwnReminders), [false, false, false, true])
+  }
+
+  private func calendar(name: String, sharing: String) throws -> CalendarInfo {
+    let json = """
+      {"id":"1","scope":{"kind":"personal"},"name":"\(name)","protection":"encrypted","is_default":false,
+      "is_archived":false,"is_hidden":false,"can_manage":true,"can_write":true,"sync":"synced",
+      "pending_writes":0,"failed_writes":0,"sharing":\(sharing)}
+      """
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    return try decoder.decode(CalendarInfo.self, from: Data(json.utf8))
+  }
+
   // MARK: Views and days
 
   /// §10.1: agenda on the iPhone, week on the iPad; a choice the layout doesn't offer falls back.

@@ -18,6 +18,12 @@ struct CalendarListView: View {
   /// "Connect a calendar app" (§7.2): for every calendar (empty ID) or one.
   @State private var maybeConnecting: ConnectTarget?
   @State private var maybeEncrypting: CalendarInfo?
+  /// With people (§5.4): the calendar being shared, the one being given up, and the offered ones.
+  @State private var maybeSharing: CalendarInfo?
+  @State private var maybeLeaving: CalendarInfo?
+  @State private var isAddingShared = false
+  /// Sharing is among the team: guests neither share nor add offered calendars.
+  @State private var isGuest = true
   /// Names for the protection notice ("Space admin A made this calendar readable").
   @State private var userNames: [String: String] = [:]
 
@@ -27,6 +33,16 @@ struct CalendarListView: View {
         ForEach(personal) { calendar in row(calendar) }
       } header: {
         Text("calendar_list_personal")
+      }
+      if !sharedWithMe.isEmpty || !isGuest {
+        Section {
+          ForEach(sharedWithMe) { calendar in row(calendar) }
+          if !isGuest {
+            Button("calendar_offers_open", systemImage: "calendar.badge.plus") { isAddingShared = true }
+          }
+        } header: {
+          Text("calendar_list_shared")
+        }
       }
       // Whole-team calendars (§4.2a) above the spaces.
       if !wholeTeam.isEmpty {
@@ -58,6 +74,7 @@ struct CalendarListView: View {
         ToolbarItem(placement: .confirmationAction) { Button("done") { dismiss() } }
       }
     }
+    .task { isGuest = await model.browseSnapshot()?.me.isGuest ?? true }
     .task(id: model.changeCount) {
       await store.refresh(model)
       if store.calendars.contains(where: { $0.maybeProtectionNotice?.maybeChangedBy != nil }) {
@@ -91,6 +108,20 @@ struct CalendarListView: View {
     } message: { _ in
       Text("calendar_encrypt_consequences")
     }
+    .sheet(item: $maybeSharing) { calendar in CalendarShareView(store: store, calendar: calendar) }
+    .sheet(isPresented: $isAddingShared) { CalendarOffersView(store: store) }
+    .alert(
+      "calendar_leave_question",
+      isPresented: Binding(get: { maybeLeaving != nil }, set: { if !$0 { maybeLeaving = nil } }),
+      presenting: maybeLeaving
+    ) { calendar in
+      Button("calendar_leave", role: .destructive) {
+        Task { await model.leaveCalendar(calendar.id) }
+      }
+      Button("cancel", role: .cancel) {}
+    } message: { _ in
+      Text("calendar_leave_consequences")
+    }
     .sheet(item: $maybeColoring) { calendar in
       ColorChoiceSheet(calendar: calendar, selected: calendar.maybeColor) { maybeColor in
         change(calendar, isHidden: calendar.isHidden, maybeColor: maybeColor)
@@ -100,7 +131,8 @@ struct CalendarListView: View {
   }
 
   private var shown: [CalendarInfo] { store.calendars.filter { !$0.isArchived } }
-  private var personal: [CalendarInfo] { shown.filter { !$0.isShared } }
+  private var personal: [CalendarInfo] { shown.filter { !$0.isShared && !$0.isSharedWithMe } }
+  private var sharedWithMe: [CalendarInfo] { shown.filter(\.isSharedWithMe) }
   private var wholeTeam: [CalendarInfo] { shown.filter(\.isWorkspace) }
   private var team: [CalendarInfo] { shown.filter(\.isTeam) }
 
@@ -132,7 +164,9 @@ struct CalendarListView: View {
         Task { await store.save(settings.withFreeBusyExcluded(calendar.id, isOn), model) }
       },
       onConnect: { maybeConnecting = ConnectTarget(maybeCalendarId: calendar.id) },
-      onEncrypt: canEncryptAgain(calendar) ? { maybeEncrypting = calendar } : nil)
+      onEncrypt: canEncryptAgain(calendar) ? { maybeEncrypting = calendar } : nil,
+      onShare: !isGuest && calendar.canManage && !calendar.isShared ? { maybeSharing = calendar } : nil,
+      onLeave: { maybeLeaving = calendar })
   }
 
   /// Who made a team calendar readable may encrypt it again, besides its managers (§7.2).
@@ -162,6 +196,9 @@ private struct CalendarListRow: View {
   let onKeepPrivate: (Bool) -> Void
   let onConnect: () -> Void
   let onEncrypt: (() -> Void)?
+  /// Nil where the user can't share it: guests, and calendars that aren't their own.
+  let onShare: (() -> Void)?
+  let onLeave: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -173,6 +210,7 @@ private struct CalendarListRow: View {
               .foregroundStyle(calendar.isHidden ? Theme.textMuted : (calendarColor(calendar.maybeColor) ?? Theme.accent))
             VStack(alignment: .leading, spacing: 2) {
               Text(verbatim: calendarName(calendar)).foregroundStyle(Theme.text).lineLimit(1)
+              sharedLine
               if let status = statusKey {
                 Text(status).font(.app(.footnote)).foregroundStyle(Theme.textMuted)
               }
@@ -209,16 +247,17 @@ private struct CalendarListRow: View {
         Text("calendar_readable_restored").font(.app(.footnote))
         Button("calendar_readable_review", action: onConfirm).buttonStyle(.borderless).font(.app(.subheadline))
       }
-      // "Tell me about new and changed events" (§8): shared calendars only, off by default.
-      if calendar.isShared, let settings = maybeSettings {
+      // "Tell me about new and changed events" (§8): calendars others write to only, off by default.
+      if calendar.hasOthers, let settings = maybeSettings {
         Toggle(
           "calendar_list_notify_changes",
           isOn: Binding(get: { settings.notifiesChanges(calendar.id) }, set: { onNotify($0) })
         )
         .font(.app(.footnote))
       }
-      // "Keep private" (§6.3): colleagues don't see busy times from this calendar.
-      if let settings = maybeSettings {
+      // "Keep private" (§6.3): colleagues don't see busy times from this calendar. Somebody else's
+      // stays out of the user's busy times and apps anyway.
+      if !calendar.isSharedWithMe, let settings = maybeSettings {
         Toggle(
           "calendar_keep_private",
           isOn: Binding(get: { settings.isFreeBusyExcluded(calendar.id) }, set: { onKeepPrivate($0) })
@@ -226,13 +265,37 @@ private struct CalendarListRow: View {
         .font(.app(.footnote))
       }
       HStack {
-        Button("calendar_use_in_app", action: onConnect).buttonStyle(.borderless)
+        if let onShare {
+          Button("calendar_people_open", action: onShare).buttonStyle(.borderless)
+        }
+        if calendar.isSharedWithMe {
+          Button("calendar_leave_open", action: onLeave).buttonStyle(.borderless)
+        } else {
+          Button("calendar_use_in_app", action: onConnect).buttonStyle(.borderless)
+        }
         if let onEncrypt {
           Button("calendar_encrypt_again", action: onEncrypt).buttonStyle(.borderless)
         }
       }
       .font(.app(.subheadline))
     }
+  }
+
+  /// Whose calendar it is, or with whom the user shares theirs.
+  @ViewBuilder
+  private var sharedLine: some View {
+    Group {
+      if let owner = calendar.maybeOwnerName {
+        if owner != calendarName(calendar) { Text(verbatim: owner) }
+      } else if let sharing = calendar.maybeOwnSharing {
+        if sharing.maybeTeam != nil {
+          Text("calendar_shared_with_team")
+        } else if !sharing.people.isEmpty {
+          Text("calendar_shared_with \(sharing.people.count)")
+        }
+      }
+    }
+    .font(.app(.footnote)).foregroundStyle(Theme.textMuted)
   }
 
   /// The quiet line after another device or member switched the protection (§5.1).
@@ -247,8 +310,11 @@ private struct CalendarListRow: View {
   /// Where a calendar's copy stands, in words; nil when all is well.
   private var statusKey: LocalizedStringKey? {
     if calendar.failedWrites > 0 { return "calendar_status_failed_writes \(calendar.failedWrites)" }
-    // A team calendar whose members group hasn't let this device in yet (§4.2).
-    if calendar.isWaiting { return "calendar_status_waiting_for_access" }
+    // The calendar's group hasn't let this device in yet (§4.2, §5.4).
+    if calendar.isWaiting {
+      if calendar.isSharedWithMe { return "calendar_status_waiting_owner" }
+      return calendar.maybeOwnSharing == nil ? "calendar_status_waiting_for_access" : "calendar_status_waiting_own_device"
+    }
     if calendar.sync == "failed" { return "calendar_status_failed" }
     if calendar.pendingWrites > 0 { return "calendar_status_pending_writes \(calendar.pendingWrites)" }
     if calendar.sync == "stale" { return "calendar_status_updating" }
