@@ -4274,8 +4274,37 @@ Writes are the one step behind the record log. `bench_sql_write_cost` splits the
 committed, Firefox / Chromium): the SQL work alone in memory 19 / 16 ms, with the cipher in memory
 44 / 34 ms, on OPFS 115 / 115 ms. So most of it is `sahpool` writing each frame of the log through
 the sync access handle, a frame header and a page per call, where the record log writes whole
-groups. 16 KiB pages (half the frames) didn't help (109 / 178 ms). Batching the frames of a commit
-in the VFS (upstream or a vendored copy) is the follow-up; per message it is about 0.1 ms.
+groups. 16 KiB pages (half the frames) didn't help (109 / 178 ms).
+
+**A send waits for no sync (#2768, 2026-12-27).** Writing the log back costs up to three syncs (the
+log, the database, the header of the new log), tens of milliseconds each in Chromium, and all of
+them ran inside a commit. Now they run once nothing was written for a second (`inline_purge`,
+docs/e2ee.md §9.1); only a log of 1,000 pages is still written back in the commit, the bound it had
+before. `bench_send_latency` (`tests/web_sqlite.rs`): 1,000 sends of one message each on OPFS, in
+bursts of 25 with a pause after each, release builds of main and the change taking turns in the same
+run, one value per round; Ryzen 9 5900X, Linux, other builds running (load 8 to 20); headless
+Chromium 156 and Firefox 162:
+
+| 1,000 sends                 | Chromium, main        | Chromium, change   | Firefox, main  | Firefox, change |
+|-----------------------------|-----------------------|--------------------|----------------|-----------------|
+| Total, ms                   | 1,088 / 1,008 / 1,040 | 683 / 394 / 421    | 7,983 / 13,261 | 824 / 561       |
+| Median send, ms             | 0.39 / 0.38 / 0.31    | 0.45 / 0.34 / 0.36 | 0.54 / 0.56    | 0.62 / 0.52     |
+| p99, ms                     | 20 / 35 / 28          | 6.8 / 0.7 / 0.8    | 166 / 321      | 2.9 / 1.0       |
+| Longest, ms                 | 132 / 75 / 91         | 42 / 16 / 9        | 1,300 / 3,331  | 64 / 7          |
+| Sends of 10 ms or more      | 13 / 15 / 14          | 6 / 1 / 0          | 17 / 53        | 2 / 0           |
+| Syncs inside a send, of all | 34 of 34              | 1 of 61            | 34 of 34       | 1 of 61         |
+
+The one sync left is the first write after the purge that the bench asks for at its start. There are
+more syncs in all, because an idle moment writes back a log of 500 pages already; nobody waits for
+them. Firefox's totals on main depend on what else the disk does, so read them as "seconds, not
+under one", not as a factor. Writes without a pause gain nothing: `bench_sql_write_cost` on OPFS,
+medians of 9 per round, takes 109 / 150 / 109 ms on main and 116 / 98 / 112 ms with the change in
+Chromium (single runs 27 to 206 ms), 736 / 207 and 281 / 135 ms in Firefox (36 to 2,007 ms).
+
+A start reads the log that a killed tab left (`bench_open_with_a_log`, median of the opens, Chromium
+/ Firefox): 1.1 / 1.3 ms without one, 2.5 / 8.7 ms with 2.5 MiB, 3.5 / 10.5 ms with 4.7 MiB, 3.7 /
+14.0 ms with 7.2 MiB. That is why the bound stayed at 1,000 pages (8 MiB): in an earlier run with
+2,000, Firefox took 28 ms to open a log of 9 MiB, and sends were no faster.
 
 The move from the sealed records on the first start (`bench_move_large_workspace`, 30,000 messages):
 from the record log 1.4 / 1.8 s, from IndexedDB 3.2 / 1.8 s.
