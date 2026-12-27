@@ -12,7 +12,12 @@ enum CalendarJSON {
   static func decode<T: Decodable>(_ type: T.Type, from json: String) -> T? {
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase
-    return try? decoder.decode(type, from: Data(json.utf8))
+    do {
+      return try decoder.decode(type, from: Data(json.utf8))
+    } catch {
+      Wire.logUnreadable(type)
+      return nil
+    }
   }
 
   static func encode<T: Encodable>(_ value: T) -> String {

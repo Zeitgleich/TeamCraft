@@ -81,7 +81,7 @@ extension AppModel {
   /// Colleagues' calendars over `fromMs`..`toMs` in `zone`: never waits; `isLoading` until the
   /// server answered (the calendar mark moves then).
   func colleagueCalendars(fromMs: Int64, toMs: Int64, zone: String) async -> ColleagueCalendars? {
-    let query = JSONValue.object(["from_ms": .int(fromMs), "to_ms": .int(toMs), "zone": .string(zone)])
+    let query = CalendarQuery.colleagues(fromMs: fromMs, toMs: toMs, zone: zone)
     guard let json = try? await core().colleagueCalendarsJson(queryJson: query.text) else { return nil }
     return CalendarJSON.decode(ColleagueCalendars.self, from: json)
   }

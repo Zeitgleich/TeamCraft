@@ -25,10 +25,7 @@ extension AppModel {
   func calendarRange(fromMs: Int64, toMs: Int64, zone: String, layout: RangeLayout) async -> CalendarRange? {
     // The app's language goes along: e-mail reminders are written in it (§8.2).
     let language = Bundle.main.preferredLocalizations.first ?? "en"
-    let query = JSONValue.object([
-      "from_ms": .int(Int64(fromMs)), "to_ms": .int(Int64(toMs)), "zone": .string(zone), "language": .string(language),
-      "layout": layout.json,
-    ])
+    let query = CalendarQuery.range(fromMs: fromMs, toMs: toMs, zone: zone, language: language, layout: layout)
     guard let json = try? await core().calendarRangeJson(queryJson: query.text) else { return nil }
     return CalendarJSON.decode(CalendarRange.self, from: json)
   }
@@ -102,6 +99,20 @@ extension AppModel {
 enum EntryRead: Equatable {
   case found(EntryDetails)
   case gone
+}
+
+/// The queries of the core's calendar views.
+enum CalendarQuery {
+  static func range(fromMs: Int64, toMs: Int64, zone: String, language: String, layout: RangeLayout) -> JSONValue {
+    .object([
+      "from_ms": .int(fromMs), "to_ms": .int(toMs), "zone": .string(zone), "language": .string(language),
+      "layout": layout.json,
+    ])
+  }
+
+  static func colleagues(fromMs: Int64, toMs: Int64, zone: String) -> JSONValue {
+    .object(["from_ms": .int(fromMs), "to_ms": .int(toMs), "zone": .string(zone)])
+  }
 }
 
 /// The range layouts of the core: a list, day columns, or month rows with chip lanes.
