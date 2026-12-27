@@ -467,7 +467,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       return Ok(None);
     };
     let admin = convert::user_from_crypto(device.user_id())?;
-    // The certificate outlives a device's removal; the list doesn't.
+    // The certificate outlives a device's removal; the list doesn't. Read with `fetch_device_list`, never
+    // `fetch_device_lists`: that one notices a changed key, which reads the resets first and would come
+    // back here without end. A change of the admin's own key is noticed when somebody next looks at them.
     let maybe_list = match self.fetch_device_list(admin, identity).await {
       Ok(maybe_list) => maybe_list,
       Err(error) if error.is_transient() => return Err(error),
