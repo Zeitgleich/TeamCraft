@@ -271,11 +271,13 @@ fn unframe(framed: &[u8]) -> Option<CachedPicture> {
   })
 }
 
+#[cfg(feature = "demo")]
 fn is_demo() -> bool {
-  #[cfg(feature = "demo")]
-  if crate::settings::BackendMode::load() == crate::settings::BackendMode::Mock {
-    return true;
-  }
+  crate::settings::BackendMode::load() == crate::settings::BackendMode::Mock
+}
+
+#[cfg(not(feature = "demo"))]
+fn is_demo() -> bool {
   false
 }
 

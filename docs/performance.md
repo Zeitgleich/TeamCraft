@@ -3137,8 +3137,9 @@ machine that was also building (load about 14). MiB; PSS, with the anonymous par
 | Branch 1 | 485.4 (315.9)    | 479.2 (310.6) | 310.6 (232.6)   | 151.6 (71.0) |
 | Branch 2 | 494.5 (319.0)    | 486.0 (312.5) | 317.7 (234.8)   | 153.3 (72.1) |
 
-`main` has one run so far; two repeats are under way. The branch's PSS differs by 9 MiB between its own
-runs, so only the page's anonymous memory (-11 to -13 MiB) is clearly outside that spread. The start and
+With three runs each, the page's anonymous memory averages 249 MiB on `main` (245.6 to 251.3) and
+235 MiB on the branch (232.6 to 237.9): the ranges don't overlap, about 14 MiB less on average. The
+whole app's PSS overlaps (480 to 510 against 485 to 495 MiB), so no gain is shown there. The start and
 the channel switch show no loss (first channel after 9.0 s on `main`, 5.1 and 3.0 s on the branch; switch
 p50 126 against 114 and 115 ms), but the load moves both too much to call them a gain.
 
