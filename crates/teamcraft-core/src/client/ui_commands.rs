@@ -6,11 +6,11 @@ use teamcraft_proto::{ManualPresence, SetPresenceRequest, UnixMillis, UpdateConv
 
 use super::{Client, PendingAction, list_outcomes};
 use crate::api::ServerApi;
+use crate::command::{CommandPart, CoreCommand, history_jump_key};
 use crate::error::CoreError;
 use crate::read_position;
 use crate::records;
 use crate::store::{LocalStore, Table};
-use crate::ui_backend::{CommandPart, CoreCommand, history_jump_key};
 
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// Runs a command, whatever its part ([`CommandPart`]): the hosts that are one program (desktop,

@@ -24,10 +24,11 @@ use url::Url;
 
 use crate::client::previews::{LinkPreviewSettings, default_fetcher, make_link_preview};
 use crate::clock::{Clock, SystemClock};
+use crate::command::CoreCommand;
 use crate::link_preview::{PreviewFetcher, first_url};
 use crate::records;
 use crate::store::{LinkPreviewData, LocalStore, Table};
-use crate::ui_backend::{CoreChatBackend, CoreCommand};
+use crate::ui_backend::CoreChatBackend;
 
 /// The key prefix of a draft's preview in [`Table::Account`].
 const KEY_PREFIX: &str = "composer_preview/";

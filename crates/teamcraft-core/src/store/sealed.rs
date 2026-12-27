@@ -4412,8 +4412,9 @@ mod tests {
     };
 
     use super::*;
+    use crate::command::CoreCommand;
     use crate::store::{DEFAULT_MESSAGE_CACHE_BYTES, MessageContent, TrackedStore};
-    use crate::ui_backend::{CoreChatBackend, CoreCommand};
+    use crate::ui_backend::CoreChatBackend;
 
     const MESSAGES: i64 = 20_000;
     const CHANNEL: i64 = 7;

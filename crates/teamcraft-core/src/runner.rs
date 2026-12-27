@@ -25,6 +25,8 @@ use crate::client::files::BlobUpload;
 use crate::client::notify_sync_progress_during;
 use crate::client::{Client, SyncStopRequest};
 use crate::clock::{rewound, sleep_ms_until};
+#[cfg(feature = "ui")]
+use crate::command::CoreCommand;
 use crate::connection::{ConnectionSettings, ConnectionStatus, ConnectionSupervisor, NetworkChanges};
 use crate::downloads::{Downloads, Finished};
 use crate::pending_work::PendingWork;
@@ -32,8 +34,6 @@ use crate::platform;
 use crate::store::LocalStore;
 #[cfg(feature = "ui")]
 use crate::typing::TypingAnnouncer;
-#[cfg(feature = "ui")]
-use crate::ui_backend::CoreCommand;
 use crate::upkeep::{self, Upkeep, UploadMode};
 
 /// Runs a client until it is stopped; see the module docs.
