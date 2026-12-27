@@ -4,6 +4,7 @@ use super::*;
 use crate::call_auth::DeviceCallKeyAuthenticator;
 use crate::dave::{DaveEpoch, DaveExternalSender, DaveLeafIndex};
 use crate::rtp::AudioLevel;
+use crate::video::EncodedVideoFrame;
 
 mod dave_transitions;
 mod direct_bridge;
