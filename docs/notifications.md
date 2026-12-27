@@ -308,8 +308,11 @@ without the filtering entitlement cannot suppress a notification.
 A mention on a page of a channel's notes (issue #2361, e2ee.md §4.11, "Mentions") notifies the member
 it names like a message that mentions them: the server pushes for the IDs the edit names, and the
 device says "Anna mentioned you in the notes" with the channel as the title, never the page's text.
+Where the workspace or the device lets notifications show the sender only, the phones say "New message"
+and desktop and web still say it is in the notes; without names nobody and no channel is named.
 Opening it opens the notes on that page at the mention (desktop, web, Android, iOS). Edits that name
-somebody else, and snapshots of the page, stay hidden. Such a mention doesn't count in the channel's
+somebody else, and snapshots of the page, stay hidden. Picking the same member again in the same block,
+an undo and a restored version notify nobody. Such a mention doesn't count in the channel's
 unread or mention badge yet.
 
 ## Group mentions

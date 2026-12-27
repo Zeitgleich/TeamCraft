@@ -5509,17 +5509,27 @@ avatar, with their name.
 a `mention` attribute holding the user's ID in decimal; a version that doesn't know the attribute
 shows the text. A value that is no ID is plain text. The editor's `@` opens a picker of the
 channel's members (never the user); the picked one goes in as the mention and a plain space after
-it, and Backspace takes the whole mention. With the next edit the editor names the people it
-mentioned with the picker since its last edit and who are still on the page (`mentions` of the
-`canvas` message, inside the ciphertext); the core keeps only channel members other than the user,
+it, and Backspace takes the whole mention; on the phones deleting any part of it does. With the next
+edit the editor names the people it mentioned with the picker since its last edit and who are still on
+the page (`mentions` of the `canvas` message, inside the ciphertext), each once per block for as long
+as the page stays open: taking a mention out and picking the same member again in that block, or any
+further edit around it, notifies nobody again. The core keeps only channel members other than the user,
 each once, up to the mentions a message may name, and the outbox hands them to the server as
 `mentioned_user_ids`, which a snapshot never carries (an edit that mentions somebody is never sent as
-a snapshot; the snapshot waits for the next edit). An undo, a redo or a restore that brings a mention
+a snapshot; the snapshot waits for the next edit). The outbox leaves out who is no longer in the
+device's member list when the edit goes out, and the server refuses a list with anybody outside the
+conversation. An undo, a redo or a restore that brings a mention
 back names nobody: it never went through the picker. What the server learns is what it learns of
 any message that mentions people: a list of members' IDs on a message of the channel. It still
 doesn't learn that the message is a page edit, nor which page or where on it.
 
-A receiving device believes the list inside the signed ciphertext, never the server's. A page edit
+Who can notify somebody this way is who can with a message: a member who may post in the conversation,
+since a page edit is a message there, and only its other members. A receiving device believes the list
+inside the signed ciphertext, never the server's: the edit decrypted with the conversation's key and is
+signed by a device of the member it names as its sender. It doesn't check that the mention is on the
+page (the core that decides about a notification doesn't read the CRDT), so a changed client can
+notify a member with an edit that shows no mention, as it can with a message, and as often as the
+server's limit on messages lets it. A page edit
 that names the user (not their own, not a snapshot, on a page ID that keeps the rules) notifies as
 "Anna mentioned you in the notes" with the conversation as the title: by the push preview on the phones
 and the web (`PreviewGap::MentionedInNotes`, never the page's text), and on desktop and web from the
@@ -5573,8 +5583,11 @@ The phones show the version history as desktop and web do (`canvas_versions`,
 `canvas_version_page`): the versions this device holds, per author and stretch of editing, a
 version read-only, and "Restore this version" as one ordinary edit on top. What the phones send is
 what desktop and web send: `canvas` messages through the outbox. Nothing about the protocol or what
-the server learns changes. The phones don't offer the mention picker, formatting, adding or
-renaming pages or adding a file yet; they keep what others wrote of each (an edit next to
+the server learns changes. After an `@` the phones offer the conversation's other members with the
+composer's search; the app hands the core the picked member's ID and the place of the `@`
+(`CanvasEdit::Mention`), and the core checks that they are another member, takes the name from its own
+store and puts the mention in, so what goes out is what desktop and web send. The phones don't offer
+formatting, adding or renaming pages or adding a file yet; they keep what others wrote of each (an edit next to
 formatted text leaves its formatting in place, as described above for clients that don't show it).
 
 **DMs, group DMs and meeting chats (issue #2361).** Their notes are the channel's notes in every
@@ -5588,7 +5601,7 @@ shares the first, and the second is written by machines.
 
 **Not in this step** (issue #2361): renaming the first page, dropping a deleted
 page's updates from the store, uploading a file straight into a page, the notetaker writing its summary onto the meeting's page, "Pin to page", search
-over pages, mentions, formatting and page management on the phones, a snapshot when a member joins, stopping the history read at the newest
+over pages, formatting and page management on the phones, a snapshot when a member joins, stopping the history read at the newest
 snapshot, and not waking phones for page edits: today a page edit is a message like a reaction, so
 a phone of a member whose level is "all" gets a push for it (docs/notifications.md, "Push routing").
 
