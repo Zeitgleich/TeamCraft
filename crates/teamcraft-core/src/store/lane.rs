@@ -1210,8 +1210,9 @@ mod tests {
     use super::*;
     use crate::calendar_store::{note_viewer_language, note_viewer_zone, viewer_language, viewer_zone_name};
     use crate::clock::ManualClock;
+    use crate::command::CoreCommand;
     use crate::store::TrackedStore;
-    use crate::ui_backend::{CoreChatBackend, CoreCommand};
+    use crate::ui_backend::CoreChatBackend;
 
     const ZONE: &str = "Europe/Berlin";
 
