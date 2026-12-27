@@ -1,0 +1,50 @@
+{
+  "answer": "conversation_file",
+  "file": {
+    "conversation": "7",
+    "file_id": "31",
+    "file_name": "plan.jpg",
+    "imported_author": {
+      "kind": "named",
+      "name": "Old Bot"
+    },
+    "maybe_dimensions": {
+      "height": 480,
+      "width": 640
+    },
+    "maybe_duration_ms": 1500,
+    "maybe_sender": "2",
+    "maybe_sent_at": 1767225600000,
+    "maybe_waveform": [
+      1,
+      128,
+      255
+    ],
+    "media_type": "image/jpeg",
+    "message": "10",
+    "motion": {
+      "duration_ms": 1200,
+      "file_id": "32",
+      "media_type": "video/mp4",
+      "size_bytes": 4096,
+      "transfer": {
+        "path": "/data/clip.mp4",
+        "state": "local"
+      }
+    },
+    "size_bytes": 2048,
+    "thumbnail": {
+      "key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size": {
+        "height": 480,
+        "width": 640
+      }
+    },
+    "transfer": {
+      "done_bytes": 50,
+      "failed_attempts": 2,
+      "state": "uploading",
+      "total_bytes": 200
+    }
+  }
+}

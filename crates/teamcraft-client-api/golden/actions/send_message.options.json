@@ -1,0 +1,42 @@
+{
+  "action": "send_message",
+  "message": {
+    "also_send_to_channel": true,
+    "body": "Hi",
+    "conversation": "7",
+    "files": [
+      {
+        "draft_id": "0123456789abcdef0123456789abcdef",
+        "duration_ms": 1500,
+        "file_name": "note.m4a",
+        "media_type": "audio/mp4",
+        "motion": {
+          "duration_ms": 1200,
+          "media_type": "video/mp4",
+          "source": {
+            "kind": "path",
+            "path": "/data/clip.mp4"
+          }
+        },
+        "source": {
+          "kind": "path",
+          "path": "/data/note.m4a"
+        },
+        "thumbnail": "/9j/",
+        "waveform": [
+          1,
+          128,
+          255
+        ]
+      }
+    ],
+    "is_silent": true,
+    "link_preview": "as_shown",
+    "maybe_client_message_id": "0123456789abcdef0123456789abcdef",
+    "maybe_reply_attachment": "31",
+    "maybe_reply_to": "10",
+    "maybe_thread": "9",
+    "priority": "urgent",
+    "wants_acknowledgement": true
+  }
+}

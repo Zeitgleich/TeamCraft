@@ -38,6 +38,10 @@ Shared helpers go in the parent `mod tests` so sub-modules reach them via `use s
 - Every error type and its mapping (e.g. to HTTP status codes).
 - Wire-format stability: serialization of enums and structs in `teamcraft-proto` against fixed JSON /
   bytes, including unknown-variant handling.
+- What Android and iOS decode and build themselves: one golden JSON file per payload in
+  `crates/teamcraft-client-api/golden`, read by the Rust, Android (`GoldenWireTest`) and iOS
+  (`GoldenWireTests`) tests. A new action, query or answer gets a file there; after a deliberate
+  wire change `UPDATE_GOLDEN=1 cargo test -p teamcraft-client-api --test suite` rewrites them.
 - Crypto: round-trips, rejection of tampered data, wrong keys, replay, old epochs, unsigned or
   wrongly signed membership changes. Use known-answer test vectors where a spec provides them.
 - Parsers: empty, truncated, oversized and malformed input.

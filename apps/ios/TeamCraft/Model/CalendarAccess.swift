@@ -36,7 +36,7 @@ struct ConnectPlan: Equatable, Sendable {
   }
 }
 
-private struct ConnectPlanWire: Decodable {
+struct ConnectPlanWire: Decodable {
   let calendars: [ConnectCalendar]
   let isCaldavForbidden: Bool
   let allowsSubscribeLinks: Bool

@@ -312,6 +312,10 @@ targets:
     platform: iOS
     sources:
       - path: TeamCraftTests
+      # The golden wire files of the core, read by GoldenWireTests.
+      - path: ../../crates/teamcraft-client-api/golden
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: TeamCraft
     settings:

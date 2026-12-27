@@ -1,0 +1,5 @@
+{
+  "allows_email": true,
+  "email_unavailable": "no_address",
+  "max_per_entry": 3
+}

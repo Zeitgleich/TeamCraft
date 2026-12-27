@@ -1,0 +1,16 @@
+{
+  "answer": "channels",
+  "channels": [
+    {
+      "conversation": "7",
+      "has_external_people": true,
+      "is_archived": true,
+      "is_member": true,
+      "join": "needs_approval",
+      "maybe_category": "4",
+      "name": "general",
+      "space": "5",
+      "topic": "News"
+    }
+  ]
+}

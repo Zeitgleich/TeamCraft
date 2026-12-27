@@ -1,0 +1,31 @@
+{
+  "action": "attach_draft_files",
+  "conversation": "7",
+  "files": [
+    {
+      "draft_id": "0123456789abcdef0123456789abcdef",
+      "duration_ms": 1500,
+      "file_name": "note.m4a",
+      "media_type": "audio/mp4",
+      "motion": {
+        "duration_ms": 1200,
+        "media_type": "video/mp4",
+        "source": {
+          "kind": "path",
+          "path": "/data/clip.mp4"
+        }
+      },
+      "source": {
+        "kind": "path",
+        "path": "/data/note.m4a"
+      },
+      "waveform": [
+        1,
+        128,
+        255
+      ]
+    }
+  ],
+  "maybe_thread": "9",
+  "travel": "on_send"
+}

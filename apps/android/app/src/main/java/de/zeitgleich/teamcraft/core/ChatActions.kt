@@ -684,7 +684,7 @@ data class FileSearchInput(
 }
 
 /** Decodes an answer of [ChatQueries]. */
-fun decodeAnswer(json: String): ChatAnswer = WireJson.decodeFromString(ChatAnswer.serializer(), json)
+fun decodeAnswer(json: String): ChatAnswer = WireJson.decodePayload(ChatAnswer.serializer(), json)
 
 /** Decodes the answer of [ChatQueries.draftFiles], whose `files` aren't a message's ([ChatAnswer.files]). */
-fun decodeDraftFiles(json: String): List<DraftFileItem> = WireJson.decodeFromString(DraftFilesAnswer.serializer(), json).files
+fun decodeDraftFiles(json: String): List<DraftFileItem> = WireJson.decodePayload(DraftFilesAnswer.serializer(), json).files

@@ -1,0 +1,53 @@
+{
+  "command": "save_entry",
+  "draft": {
+    "assignees": [
+      "2"
+    ],
+    "color": "#336699",
+    "description": "Bring notes",
+    "due": {
+      "kind": "time",
+      "local": "2026-01-02T12:00",
+      "zone": "Europe/Berlin"
+    },
+    "is_done": true,
+    "kind": "task",
+    "location": "Room 1",
+    "meeting": "41",
+    "priority": 1,
+    "reminders": [
+      {
+        "channel": "email",
+        "when": {
+          "days_before": 1,
+          "kind": "day_at",
+          "minute_of_day": 1020
+        }
+      },
+      {
+        "channel": "app",
+        "when": {
+          "amount": 10,
+          "kind": "before",
+          "unit": "minutes"
+        }
+      }
+    ],
+    "rule": "FREQ=WEEKLY",
+    "show_as": "free",
+    "timing": {
+      "end": "2026-01-01T10:00",
+      "kind": "timed",
+      "start": "2026-01-01T09:00",
+      "zone": "Europe/Berlin"
+    },
+    "title": "Review"
+  },
+  "entry": {
+    "calendar_id": "6",
+    "event_id": "0b7f4a2e-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+    "recurrence_key": "20260101T090000"
+  },
+  "scope": "this_and_following"
+}

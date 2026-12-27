@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import de.zeitgleich.teamcraft.core.ChatClient
 import de.zeitgleich.teamcraft.core.FileInfo
 import de.zeitgleich.teamcraft.core.WireJson
+import de.zeitgleich.teamcraft.core.decodePayload
 import uniffi.teamcraft_ffi.MediaScope
 import uniffi.teamcraft_ffi.MediaViewer
 import uniffi.teamcraft_ffi.MediaViewerItem
@@ -221,7 +222,7 @@ class PictureViewerState(val target: PictureTarget, private val chat: ChatClient
     val window = if (items.isEmpty()) emptyList() else items.subList((index - radius).coerceAtLeast(0), (index + radius + 1).coerceAtMost(items.size))
     val fresh = window.mapNotNull { item ->
       val json = viewer.fileJson(item.messageId, item.fileId) ?: return@mapNotNull null
-      val file = runCatching { WireJson.decodeFromString(FileInfo.serializer(), json) }.getOrNull() ?: return@mapNotNull null
+      val file = runCatching { WireJson.decodePayload(FileInfo.serializer(), json) }.getOrNull() ?: return@mapNotNull null
       item.key to file
     }.toMap()
     if (fresh != files) files = fresh

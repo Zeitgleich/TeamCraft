@@ -1,0 +1,19 @@
+[
+  {
+    "index": 1,
+    "issue": {
+      "max": 4,
+      "min": 1,
+      "reason": "amount_out_of_range"
+    },
+    "problem": "invalid_reminder"
+  },
+  {
+    "field": "start",
+    "problem": "invalid_time"
+  },
+  {
+    "max": 5,
+    "problem": "too_many_reminders"
+  }
+]

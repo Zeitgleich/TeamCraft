@@ -1,0 +1,66 @@
+{
+  "command": "set_settings",
+  "settings": {
+    "calendars": {
+      "6": {
+        "busy_source": null,
+        "color": "#336699",
+        "has_seen_caldav_notice": true,
+        "is_free_busy_excluded": true,
+        "is_hidden": true,
+        "notifies_changes": true
+      }
+    },
+    "default_all_day_reminders": [
+      {
+        "channel": "email",
+        "when": {
+          "days_before": 1,
+          "kind": "day_at",
+          "minute_of_day": 1020
+        }
+      },
+      {
+        "channel": "app",
+        "when": {
+          "amount": 10,
+          "kind": "before",
+          "unit": "minutes"
+        }
+      }
+    ],
+    "default_length_minutes": 45,
+    "default_reminder_minutes": 15,
+    "default_timed_reminders": [
+      {
+        "channel": "email",
+        "when": {
+          "days_before": 1,
+          "kind": "day_at",
+          "minute_of_day": 1020
+        }
+      },
+      {
+        "channel": "app",
+        "when": {
+          "amount": 10,
+          "kind": "before",
+          "unit": "minutes"
+        }
+      }
+    ],
+    "first_day_of_week": {
+      "day": "sun",
+      "kind": "day"
+    },
+    "second_time_zone": "Asia/Tokyo",
+    "work_days": [
+      "mon",
+      "tue"
+    ],
+    "working_hours": {
+      "end_minute": 1020,
+      "start_minute": 540
+    }
+  }
+}

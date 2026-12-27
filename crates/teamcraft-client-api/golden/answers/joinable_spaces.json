@@ -1,0 +1,13 @@
+{
+  "answer": "joinable_spaces",
+  "spaces": [
+    {
+      "hue": 100,
+      "id": "5",
+      "maybe_description": "Open to all",
+      "maybe_image_version": "3",
+      "member_count": 12,
+      "name": "Project A"
+    }
+  ]
+}

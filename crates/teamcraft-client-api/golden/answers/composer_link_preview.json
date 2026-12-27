@@ -1,0 +1,19 @@
+{
+  "answer": "composer_link_preview",
+  "preview": {
+    "preview": {
+      "maybe_description": "A page",
+      "maybe_image": {
+        "key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "size": {
+          "height": 480,
+          "width": 640
+        }
+      },
+      "maybe_site_name": "Example Site",
+      "maybe_title": "Example",
+      "url": "https://example.com"
+    },
+    "state": "ready"
+  }
+}

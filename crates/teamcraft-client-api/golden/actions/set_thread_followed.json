@@ -1,0 +1,6 @@
+{
+  "action": "set_thread_followed",
+  "conversation": "7",
+  "is_followed": true,
+  "thread": "9"
+}

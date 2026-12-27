@@ -1,0 +1,8 @@
+{
+  "action": "set_draft_reply",
+  "conversation": "7",
+  "maybe_reply": {
+    "maybe_attachment": "31",
+    "message": "10"
+  }
+}

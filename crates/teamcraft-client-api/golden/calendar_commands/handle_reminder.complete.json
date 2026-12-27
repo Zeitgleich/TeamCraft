@@ -1,0 +1,12 @@
+{
+  "action": {
+    "action": "complete"
+  },
+  "command": "handle_reminder",
+  "entry": {
+    "calendar_id": "6",
+    "event_id": "0b7f4a2e-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+    "recurrence_key": "20260101T090000"
+  },
+  "occurrence_starts_at_ms": 1767225600000
+}

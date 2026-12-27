@@ -1,0 +1,20 @@
+{
+  "answer": "draft_reply",
+  "maybe_reply": {
+    "attachment": {
+      "can_open": true,
+      "file_id": "31",
+      "file_name": "plan.jpg",
+      "thumbnail": {
+        "key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "size": {
+          "height": 480,
+          "width": 640
+        }
+      }
+    },
+    "author": "2",
+    "excerpt": "The plan",
+    "maybe_message": "9"
+  }
+}

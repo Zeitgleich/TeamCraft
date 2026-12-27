@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The core's JSON view models as they arrive over the bridge (`ChatAnswer` of teamcraft-client-api,
 /// the server's meeting responses). Plain data: every decision about what it means stays in the core.
@@ -8,7 +9,19 @@ enum Wire {
   static func decode<T: Decodable>(_ type: T.Type, from json: String) -> T? {
     let decoder = JSONDecoder()
     decoder.keyDecodingStrategy = .convertFromSnakeCase
-    return try? decoder.decode(type, from: Data(json.utf8))
+    do {
+      return try decoder.decode(type, from: Data(json.utf8))
+    } catch {
+      logUnreadable(type)
+      return nil
+    }
+  }
+
+  /// A payload of the core this build can't read: the type's name only, never the payload or the
+  /// error, which quote content.
+  static func logUnreadable<T>(_ type: T.Type) {
+    os.Logger(subsystem: "de.zeitgleich.teamcraft", category: "wire").error(
+      "undecodable payload: \(String(describing: type), privacy: .public)")
   }
 }
 

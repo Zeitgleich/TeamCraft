@@ -1,0 +1,19 @@
+{
+  "allows_subscribe_links": true,
+  "calendars": [
+    {
+      "calendar_id": "6",
+      "name": "Team",
+      "needs_notice": true,
+      "scope": {
+        "kind": "team",
+        "space_id": "5"
+      },
+      "standing": {
+        "can_make_readable": true,
+        "standing": "encrypted"
+      }
+    }
+  ],
+  "is_caldav_forbidden": true
+}

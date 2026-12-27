@@ -31,48 +31,37 @@ class CalendarClient(private val core: suspend () -> TeamCraft) {
   suspend fun marks(): CalendarMarks = core().calendarMarks()
 
   /** The calendars, the default one first; the first read without one makes it. */
-  suspend fun calendars(): List<CalendarInfo> = WireJson.decodeFromString(ListSerializer(CalendarInfo.serializer()), core().calendarsJson())
+  suspend fun calendars(): List<CalendarInfo> = WireJson.decodePayload(ListSerializer(CalendarInfo.serializer()), core().calendarsJson())
 
   /** The occurrences from [fromMs] to [toMs] in [zone], laid out as [layout] (see [rangeLayout]). */
   suspend fun range(fromMs: Long, toMs: Long, zone: String, layout: JsonObject): CalendarRange {
-    val query = buildJsonObject {
-      put("from_ms", fromMs)
-      put("to_ms", toMs)
-      put("zone", zone)
-      // The language e-mail reminders are written in (§8.2).
-      put("language", Locale.getDefault().toLanguageTag())
-      put("layout", layout)
-    }
-    return WireJson.decodeFromString(CalendarRange.serializer(), core().calendarRangeJson(query.toString()))
+    val query = CalendarCommands.rangeQuery(fromMs, toMs, zone, Locale.getDefault().toLanguageTag(), layout)
+    return WireJson.decodePayload(CalendarRange.serializer(), core().calendarRangeJson(query.toString()))
   }
 
   /** Colleagues' calendars over [fromMs]..[toMs] in [zone] (§6.3): never waits; `isLoading` until the server answered (the mark moves then). */
   suspend fun colleagues(fromMs: Long, toMs: Long, zone: String): ColleagueCalendars {
-    val query = buildJsonObject {
-      put("from_ms", fromMs)
-      put("to_ms", toMs)
-      put("zone", zone)
-    }
-    return WireJson.decodeFromString(ColleagueCalendars.serializer(), core().colleagueCalendarsJson(query.toString()))
+    val query = CalendarCommands.colleaguesQuery(fromMs, toMs, zone)
+    return WireJson.decodePayload(ColleagueCalendars.serializer(), core().colleagueCalendarsJson(query.toString()))
   }
 
   /** Every task of the shown calendars, for the Tasks list. */
-  suspend fun tasks(): List<Occurrence> = WireJson.decodeFromString(ListSerializer(Occurrence.serializer()), core().calendarTasksJson())
+  suspend fun tasks(): List<Occurrence> = WireJson.decodePayload(ListSerializer(Occurrence.serializer()), core().calendarTasksJson())
 
   /** The editor's view of an entry; `null` when it is gone. */
   suspend fun entry(entry: EntryRef): EntryDetails? {
     val json = core().calendarEntryJson(WireJson.encodeToString(EntryRef.serializer(), entry))
-    return if (json == "null") null else WireJson.decodeFromString(EntryDetails.serializer(), json)
+    return if (json == "null") null else WireJson.decodePayload(EntryDetails.serializer(), json)
   }
 
   /** The user's synced settings (§10.4), as the core holds them: edited in place, so fields of newer versions stay. */
   suspend fun settings(): CalendarSettings = CalendarSettings(WireJson.parseToJsonElement(core().calendarSettingsJson()).jsonObject)
 
   suspend fun conflicts(): List<ConflictNotice> =
-    WireJson.decodeFromString(ListSerializer(ConflictNotice.serializer()), core().calendarConflictsJson())
+    WireJson.decodePayload(ListSerializer(ConflictNotice.serializer()), core().calendarConflictsJson())
 
   suspend fun changeNotices(): List<CalendarChangeNotice> =
-    WireJson.decodeFromString(ListSerializer(CalendarChangeNotice.serializer()), core().calendarChangeNoticesJson())
+    WireJson.decodePayload(ListSerializer(CalendarChangeNotice.serializer()), core().calendarChangeNoticesJson())
 
   /**
    * The core's checks of a draft, at their fields (forms.md). [maybeSavedReminders]: the rows as the
@@ -81,11 +70,11 @@ class CalendarClient(private val core: suspend () -> TeamCraft) {
   suspend fun check(draft: EntryDraft, nowMs: Long, maybeSavedReminders: List<ReminderDraft>?): List<DraftProblem> {
     val saved = maybeSavedReminders?.let { WireJson.encodeToString(ListSerializer(ReminderDraft.serializer()), it) }
     val json = core().checkCalendarDraft(WireJson.encodeToString(EntryDraft.serializer(), draft), nowMs, saved)
-    return WireJson.decodeFromString(ListSerializer(DraftProblem.serializer()), json)
+    return WireJson.decodePayload(ListSerializer(DraftProblem.serializer()), json)
   }
 
   /** What reminder rows may hold (§8): read with the other calendar reads, again when the calendar mark moves. */
-  suspend fun reminderRules(): ReminderRules = WireJson.decodeFromString(ReminderRules.serializer(), core().calendarReminderRulesJson())
+  suspend fun reminderRules(): ReminderRules = WireJson.decodePayload(ReminderRules.serializer(), core().calendarReminderRulesJson())
 
   /** Queues a command built by [CalendarCommands]. */
   suspend fun command(command: JsonObject) = core().calendarCommand(command.toString())
@@ -163,11 +152,11 @@ class CalendarSettings(val json: JsonObject) {
 
   /** The repeat menu's view of [maybeRule]. */
   fun repeatOf(maybeRule: String?): RepeatView =
-    runCatching { WireJson.decodeFromString(RepeatView.serializer(), calendarRepeatJson(maybeRule, json.toString())) }.getOrDefault(RepeatView(REPEAT_CUSTOM))
+    runCatching { WireJson.decodePayload(RepeatView.serializer(), calendarRepeatJson(maybeRule, json.toString())) }.getOrDefault(RepeatView(REPEAT_CUSTOM))
 
   /** The rule of a preset of the repeat menu. */
   fun presetRule(preset: String): RepeatRuleAnswer =
-    WireJson.decodeFromString(RepeatRuleAnswer.serializer(), calendarPresetRule(JsonPrimitive(preset).toString(), json.toString()))
+    WireJson.decodePayload(RepeatRuleAnswer.serializer(), calendarPresetRule(JsonPrimitive(preset).toString(), json.toString()))
 
   private fun hours(): JsonObject? = json["working_hours"] as? JsonObject
 
@@ -181,7 +170,7 @@ class CalendarSettings(val json: JsonObject) {
 
 /** The rule of the custom repeat form, for an all-day or timed entry in [maybeZone]. */
 fun customRepeatRule(custom: RepeatCustom, isAllDay: Boolean, maybeZone: String?): RepeatRuleAnswer =
-  WireJson.decodeFromString(RepeatRuleAnswer.serializer(), calendarCustomRule(WireJson.encodeToString(RepeatCustom.serializer(), custom), isAllDay, maybeZone))
+  WireJson.decodePayload(RepeatRuleAnswer.serializer(), calendarCustomRule(WireJson.encodeToString(RepeatCustom.serializer(), custom), isAllDay, maybeZone))
 
 /** The core's `CalendarCommand`s as JSON (tag `command`). */
 object CalendarCommands {
@@ -261,6 +250,21 @@ object CalendarCommands {
   const val REMINDER_DISMISS = "dismiss"
   const val REMINDER_SNOOZE = "snooze"
   const val REMINDER_COMPLETE = "complete"
+
+  fun rangeQuery(fromMs: Long, toMs: Long, zone: String, language: String, layout: JsonObject): JsonObject = buildJsonObject {
+    put("from_ms", fromMs)
+    put("to_ms", toMs)
+    put("zone", zone)
+    // The language e-mail reminders are written in (§8.2).
+    put("language", language)
+    put("layout", layout)
+  }
+
+  fun colleaguesQuery(fromMs: Long, toMs: Long, zone: String): JsonObject = buildJsonObject {
+    put("from_ms", fromMs)
+    put("to_ms", toMs)
+    put("zone", zone)
+  }
 
   private fun entryJson(entry: EntryRef) = WireJson.encodeToJsonElement(EntryRef.serializer(), entry)
 

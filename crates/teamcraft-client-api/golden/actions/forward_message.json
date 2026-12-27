@@ -1,0 +1,7 @@
+{
+  "action": "forward_message",
+  "comment": "",
+  "from": "7",
+  "message": "10",
+  "to": "8"
+}

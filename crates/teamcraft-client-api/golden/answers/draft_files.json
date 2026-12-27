@@ -1,0 +1,21 @@
+{
+  "answer": "draft_files",
+  "files": [
+    {
+      "file_name": "plan.jpg",
+      "id": "0123456789abcdef0123456789abcdef",
+      "media_type": "image/jpeg",
+      "size_bytes": 2048,
+      "state": {
+        "state": "ready"
+      },
+      "thumbnail": {
+        "key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "size": {
+          "height": 480,
+          "width": 640
+        }
+      }
+    }
+  ]
+}

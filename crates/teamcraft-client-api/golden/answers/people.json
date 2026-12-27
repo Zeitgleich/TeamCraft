@@ -1,0 +1,24 @@
+{
+  "answer": "people",
+  "people": [
+    {
+      "avatar_hue": 200,
+      "device_setup": "not_signed_in",
+      "display_name": "Sam Example",
+      "id": "2",
+      "is_bot": true,
+      "is_deactivated": true,
+      "is_deleted": true,
+      "is_guest": true,
+      "maybe_custom_status": {
+        "emoji": "🌴",
+        "expiry": "ThisWeek",
+        "text": "Away"
+      },
+      "maybe_email": "sam@example.com",
+      "maybe_organization": "Example Org",
+      "presence": "Online",
+      "username": "sam"
+    }
+  ]
+}

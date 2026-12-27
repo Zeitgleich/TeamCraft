@@ -1,0 +1,9 @@
+{
+  "action": "reminder",
+  "command": {
+    "command": "remind_of_message",
+    "conversation": "7",
+    "due_at": 1767225600000,
+    "message": "10"
+  }
+}

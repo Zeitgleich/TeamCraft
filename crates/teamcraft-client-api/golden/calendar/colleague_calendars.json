@@ -1,0 +1,44 @@
+{
+  "is_loading": true,
+  "notice": "busy_times_off",
+  "overlay": [
+    {
+      "blocks": [
+        {
+          "column": 1,
+          "columns": 3,
+          "end_minute": 600,
+          "kind": "tentative",
+          "person": 1,
+          "span": 2,
+          "start_minute": 540
+        }
+      ],
+      "day": "2026-01-01"
+    }
+  ],
+  "people": [
+    {
+      "color": "#336699",
+      "days": [
+        {
+          "blocks": [
+            {
+              "column": 1,
+              "columns": 3,
+              "end_minute": 600,
+              "kind": "tentative",
+              "person": 1,
+              "span": 2,
+              "start_minute": 540
+            }
+          ],
+          "day": "2026-01-01"
+        }
+      ],
+      "is_hidden": true,
+      "is_truncated": true,
+      "user_id": "2"
+    }
+  ]
+}

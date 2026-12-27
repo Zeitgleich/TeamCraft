@@ -1,0 +1,10 @@
+{
+  "from_ms": 1767225600000,
+  "language": "en-GB",
+  "layout": {
+    "kind": "month",
+    "max_lanes": 3
+  },
+  "to_ms": 1767312000000,
+  "zone": "Europe/Berlin"
+}

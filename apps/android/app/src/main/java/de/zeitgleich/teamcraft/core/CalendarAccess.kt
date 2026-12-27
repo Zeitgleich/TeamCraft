@@ -27,7 +27,7 @@ import uniffi.teamcraft_ffi.findTimeLookupJson
 
 /** Where the user's calendars stand for other apps; [json] goes back to the core unchanged for the request. */
 class ConnectPlan(val json: String) {
-  private val decoded: ConnectPlanWire = WireJson.decodeFromString(ConnectPlanWire.serializer(), json)
+  private val decoded: ConnectPlanWire = WireJson.decodePayload(ConnectPlanWire.serializer(), json)
   val calendars: List<ConnectCalendar> get() = decoded.calendars
   val isCaldavForbidden: Boolean get() = decoded.isCaldavForbidden
   val allowsSubscribeLinks: Boolean get() = decoded.allowsSubscribeLinks
@@ -42,7 +42,7 @@ class ConnectPlan(val json: String) {
 }
 
 @Serializable
-private data class ConnectPlanWire(
+internal data class ConnectPlanWire(
   val calendars: List<ConnectCalendar> = emptyList(),
   @SerialName("is_caldav_forbidden") val isCaldavForbidden: Boolean = false,
   @SerialName("allows_subscribe_links") val allowsSubscribeLinks: Boolean = false,
@@ -166,7 +166,7 @@ data class BusyBlock(val span: MinuteSpan, val kind: String = "busy")
 
 /** The free/busy answer as far as it is in: `loading` until the server answered (the calendar mark moves then). */
 @Serializable
-private data class FreeBusyView(val state: String = "failed", val users: kotlinx.serialization.json.JsonElement = JsonArray(emptyList()))
+internal data class FreeBusyView(val state: String = "failed", val users: kotlinx.serialization.json.JsonElement = JsonArray(emptyList()))
 
 /** What "Find a time" shows: where the answer stands and the day's grid. */
 class FindTimeDay(val state: String, val grid: FindTimeGrid) {
@@ -192,7 +192,7 @@ class CalendarAccessClient(private val core: suspend () -> TeamCraft) {
   /** The name calendar apps show for a personal calendar shared with them (its own is sealed); null for team calendars. */
   fun sharedName(calendarJson: String, defaultName: String): String? = calendarSharedName(calendarJson, defaultName)
 
-  suspend fun list(): List<CalendarAccessToken> = listJson().let { WireJson.decodeFromString(CalendarAccessList.serializer(), it).tokens }
+  suspend fun list(): List<CalendarAccessToken> = listJson().let { WireJson.decodePayload(CalendarAccessList.serializer(), it).tokens }
 
   /** Whether an app connection shows every shared calendar: "Use in another app…" then only shares. */
   suspend fun hasAppConnection(): Boolean = calendarHasAppConnection(listJson())
@@ -200,10 +200,10 @@ class CalendarAccessClient(private val core: suspend () -> TeamCraft) {
   private suspend fun listJson(): String = core().apiRequest("GET", ACCESS_PATH, null)
 
   suspend fun createAppPassword(body: String): CreatedCalendarAccess =
-    WireJson.decodeFromString(CreatedCalendarAccess.serializer(), core().apiRequest("POST", "$ACCESS_PATH/app-passwords", body))
+    WireJson.decodePayload(CreatedCalendarAccess.serializer(), core().apiRequest("POST", "$ACCESS_PATH/app-passwords", body))
 
   suspend fun createSubscribeLink(body: String): CreatedCalendarAccess =
-    WireJson.decodeFromString(CreatedCalendarAccess.serializer(), core().apiRequest("POST", "$ACCESS_PATH/subscribe-links", body))
+    WireJson.decodePayload(CreatedCalendarAccess.serializer(), core().apiRequest("POST", "$ACCESS_PATH/subscribe-links", body))
 
   /** Revokes one; one already gone counts as revoked. */
   suspend fun revoke(id: String) {
@@ -218,7 +218,7 @@ class CalendarAccessClient(private val core: suspend () -> TeamCraft) {
   fun addresses(origin: String, created: CreatedCalendarAccess, userId: String, sharedNow: List<String>): ConnectAddresses {
     val reach = created.access.reach
     val calendars = if (reach.isAllShared) sharedNow else reach.calendars
-    return WireJson.decodeFromString(ConnectAddresses.serializer(), calendarConnectAddressesJson(origin, created.path, created.username, userId, calendars))
+    return WireJson.decodePayload(ConnectAddresses.serializer(), calendarConnectAddressesJson(origin, created.path, created.username, userId, calendars))
   }
 
   fun subscribeUrl(origin: String, path: String): String = calendarSubscribeUrl(origin, path)
@@ -226,8 +226,8 @@ class CalendarAccessClient(private val core: suspend () -> TeamCraft) {
   /** The day [day] (`YYYY-MM-DD`) in [zone] for [userIds], laid out for an entry of [lengthMinutes]. */
   suspend fun findTime(day: String, zone: String, userIds: List<String>, settings: CalendarSettings, lengthMinutes: Int): FindTimeDay {
     val lookup = findTimeLookupJson(day, zone, userIds)
-    val view = WireJson.decodeFromString(FreeBusyView.serializer(), core().freeBusyJson(lookup))
-    val grid = WireJson.decodeFromString(FindTimeGrid.serializer(), findTimeGridJson(day, zone, view.users.toString(), settings.json.toString(), lengthMinutes.coerceAtLeast(1).toUInt()))
+    val view = WireJson.decodePayload(FreeBusyView.serializer(), core().freeBusyJson(lookup))
+    val grid = WireJson.decodePayload(FindTimeGrid.serializer(), findTimeGridJson(day, zone, view.users.toString(), settings.json.toString(), lengthMinutes.coerceAtLeast(1).toUInt()))
     return FindTimeDay(view.state, grid)
   }
 

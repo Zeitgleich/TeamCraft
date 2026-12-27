@@ -1,0 +1,8 @@
+{
+  "action": "mark_reactions_seen",
+  "conversation": "7",
+  "messages": [
+    "10",
+    "11"
+  ]
+}

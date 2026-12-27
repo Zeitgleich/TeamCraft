@@ -1,0 +1,26 @@
+{
+  "command": "set_entry_reminders",
+  "entry": {
+    "calendar_id": "6",
+    "event_id": "0b7f4a2e-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+    "recurrence_key": "20260101T090000"
+  },
+  "reminders": [
+    {
+      "channel": "email",
+      "when": {
+        "days_before": 1,
+        "kind": "day_at",
+        "minute_of_day": 1020
+      }
+    },
+    {
+      "channel": "app",
+      "when": {
+        "amount": 10,
+        "kind": "before",
+        "unit": "minutes"
+      }
+    }
+  ]
+}
