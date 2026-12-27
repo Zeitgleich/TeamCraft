@@ -3369,7 +3369,7 @@ window left the newest), and the button reads the newest page and goes there. Se
 window jumps to the newest first. A reply's original or a reacted-to message that isn't loaded is
 reached the same way, with one read instead of paging back to it. Process death in a window opens at
 the newest page (the feed seed is kept only at the newest messages). Tests: `feed_tail` module of
-`ui_backend.rs` (window at a message, paging both ways, the cut at `max_rows`, a gone anchor),
+`ui_backend/feed.rs` (window at a message, paging both ways, the cut at `max_rows`, a gone anchor),
 the store equivalence test (the sealed SQLite store's index and a whole read give the same windows),
 `window_at_tests` in the FFI bridge, `PagedFeedTest` / `PagedFeedTests`.
 
