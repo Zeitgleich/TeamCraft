@@ -1,0 +1,26 @@
+{
+  "free_starts": [
+    480
+  ],
+  "from_minute": 420,
+  "rows": [
+    {
+      "blocks": [
+        {
+          "kind": "tentative",
+          "span": {
+            "end": 600,
+            "start": 540
+          }
+        }
+      ],
+      "is_truncated": true,
+      "user_id": "2"
+    }
+  ],
+  "to_minute": 1200,
+  "working": {
+    "end": 1080,
+    "start": 480
+  }
+}

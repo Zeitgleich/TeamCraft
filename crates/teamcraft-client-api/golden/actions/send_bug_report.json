@@ -1,0 +1,14 @@
+{
+  "action": "send_bug_report",
+  "report": {
+    "description": "It froze",
+    "file_name": "report.txt",
+    "id": "0123456789abcdef0123456789abcdef",
+    "report_text": "log",
+    "screenshot": {
+      "bytes": "iVBO",
+      "file_name": "shot.png",
+      "media_type": "image/png"
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "action": "vote_in_poll",
+  "choices": [
+    0,
+    2
+  ],
+  "conversation": "7",
+  "message": "10"
+}

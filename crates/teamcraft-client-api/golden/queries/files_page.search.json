@@ -1,0 +1,38 @@
+{
+  "filter": "all",
+  "kind": "files_page",
+  "max_files": 50,
+  "scope": {
+    "conversation": "7"
+  },
+  "search": {
+    "now_ms": 1767225600000,
+    "text": "plan",
+    "utc_offset_minutes": 60,
+    "words": {
+      "audio": "audio",
+      "document": "document",
+      "image": "image",
+      "months": [
+        "jan feb",
+        "mar",
+        "apr",
+        "apr",
+        "apr",
+        "apr",
+        "apr",
+        "apr",
+        "apr",
+        "apr",
+        "apr",
+        "apr"
+      ],
+      "today": "today",
+      "video": "video",
+      "yesterday": "yesterday"
+    }
+  },
+  "sort": "newest",
+  "starred": [],
+  "thumbnails": "omitted"
+}

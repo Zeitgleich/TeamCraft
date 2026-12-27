@@ -1,0 +1,23 @@
+{
+  "answer": "expiring_guests",
+  "guests": [
+    {
+      "expires_at": 1767225600000,
+      "extend_offers": [
+        {
+          "days": 30,
+          "until": 1767225600000
+        }
+      ],
+      "is_own": true,
+      "space_id": "5",
+      "space_name": "Project A",
+      "user": {
+        "display_name": "Sam Example",
+        "id": "2",
+        "kind": "guest",
+        "username": "sam"
+      }
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "action": "set_presence",
+  "maybe_until": null,
+  "presence": "DoNotDisturb"
+}

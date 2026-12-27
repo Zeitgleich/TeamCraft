@@ -1,0 +1,29 @@
+{
+  "answer": "scheduled_messages",
+  "overview": {
+    "messages": [
+      {
+        "also_send_to_channel": true,
+        "body": "Later",
+        "conversation": "7",
+        "conversation_name": "general",
+        "due_at": 1767225600000,
+        "id": "51",
+        "is_notes_to_self": true,
+        "is_silent": true,
+        "maybe_removes_at": 1767225600000,
+        "maybe_reply_to": "10",
+        "maybe_thread": "9",
+        "priority": "urgent",
+        "status": "waiting",
+        "wants_acknowledgement": true
+      }
+    ],
+    "policy": {
+      "is_enabled": true,
+      "max_horizon_days": 30,
+      "max_per_user": 5
+    },
+    "server_now": 1767225600000
+  }
+}

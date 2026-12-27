@@ -1,0 +1,8 @@
+{
+  "command": "discard_write",
+  "entry": {
+    "calendar_id": "6",
+    "event_id": "0b7f4a2e-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+    "recurrence_key": "20260101T090000"
+  }
+}

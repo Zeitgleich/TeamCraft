@@ -1,0 +1,101 @@
+{
+  "answer": "search_results",
+  "results": {
+    "hits": [
+      {
+        "conversation_name": "general",
+        "is_notes_to_self": true,
+        "maybe_space_name": "Project A",
+        "message": {
+          "author": "2",
+          "body": "Hi @accounting :ship_it:",
+          "conversation": "7",
+          "custom_emoji": [
+            {
+              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "shortcode": "ship_it"
+            }
+          ],
+          "group_mentions": [
+            "accounting"
+          ],
+          "id": "10",
+          "imported": {
+            "author": {
+              "kind": "named",
+              "name": "Old Bot"
+            },
+            "importer": "1",
+            "source": "synology_chat"
+          },
+          "is_edited": true,
+          "kind": "User",
+          "maybe_thread": "9",
+          "mentions_me": true,
+          "pending_id": "4611686018427387905",
+          "placeholder": "waiting",
+          "poll": {
+            "are_results_shown": false,
+            "can_close": true,
+            "choice": "multiple",
+            "closes_at": 1767225600000,
+            "is_closed": true,
+            "is_mine": true,
+            "options": [
+              {
+                "count": 1,
+                "is_chosen": true,
+                "text": "Pizza",
+                "voters": [
+                  "1"
+                ]
+              },
+              {
+                "count": 2,
+                "is_chosen": false,
+                "text": "Salad",
+                "voters": [
+                  "2"
+                ]
+              }
+            ],
+            "question": "Lunch?",
+            "results": "after_close",
+            "voter_count": 3,
+            "voters": "shown"
+          },
+          "reactions": [
+            {
+              "count": 2,
+              "custom": {
+                "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "shortcode": "ship_it"
+              },
+              "emoji": ":ship_it:",
+              "reacted_by_me": true,
+              "reactors": [
+                "1",
+                "2"
+              ]
+            }
+          ],
+          "reply_count": 3,
+          "sent_at": 1767225600000,
+          "source": {
+            "name": "Build",
+            "picture_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          },
+          "sticker": {
+            "alt": "Waving hand",
+            "name": "wave",
+            "pack": "0123456789abcdef0123456789abcdef",
+            "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
+        },
+        "snippet": []
+      }
+    ],
+    "is_pending": true,
+    "total": 1
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "answer": "message_extras",
+  "extras": [
+    {
+      "acknowledged_by": [
+        "2"
+      ],
+      "edits": [
+        {
+          "body": "Before",
+          "replaced_at": 1767225600000
+        }
+      ],
+      "files": [
+        {
+          "conversation": "7",
+          "file_id": "31",
+          "file_name": "plan.jpg",
+          "imported_author": {
+            "kind": "named",
+            "name": "Old Bot"
+          },
+          "maybe_dimensions": {
+            "height": 480,
+            "width": 640
+          },
+          "maybe_duration_ms": 1500,
+          "maybe_sender": "2",
+          "maybe_sent_at": 1767225600000,
+          "maybe_waveform": [
+            1,
+            128,
+            255
+          ],
+          "media_type": "image/jpeg",
+          "message": "10",
+          "motion": {
+            "duration_ms": 1200,
+            "file_id": "32",
+            "media_type": "video/mp4",
+            "size_bytes": 4096,
+            "transfer": {
+              "path": "/data/clip.mp4",
+              "state": "local"
+            }
+          },
+          "size_bytes": 2048,
+          "thumbnail": {
+            "key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "size": {
+              "height": 480,
+              "width": 640
+            }
+          },
+          "transfer": {
+            "done_bytes": 50,
+            "failed_attempts": 2,
+            "state": "uploading",
+            "total_bytes": 200
+          }
+        }
+      ],
+      "is_also_in_channel": true,
+      "is_deleted": true,
+      "is_delivered": true,
+      "is_pinned": true,
+      "is_read": true,
+      "is_saved": true,
+      "is_send_failed": true,
+      "is_silent": true,
+      "is_voice_unplayed": true,
+      "maybe_forwarded": {
+        "author_name": "Sam Example",
+        "maybe_conversation_name": "general",
+        "sent_at": 1767225600000
+      },
+      "maybe_link_preview": {
+        "maybe_description": "A page",
+        "maybe_image": {
+          "key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "size": {
+            "height": 480,
+            "width": 640
+          }
+        },
+        "maybe_site_name": "Example Site",
+        "maybe_title": "Example",
+        "url": "https://example.com"
+      },
+      "maybe_reply": {
+        "attachment": {
+          "can_open": true,
+          "file_id": "31",
+          "file_name": "plan.jpg",
+          "thumbnail": {
+            "key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "size": {
+              "height": 480,
+              "width": 640
+            }
+          }
+        },
+        "author": "2",
+        "excerpt": "The plan",
+        "maybe_message": "9"
+      },
+      "maybe_workspace_event": {
+        "by": "1",
+        "event": "member_added",
+        "history": "full",
+        "user": "2"
+      },
+      "message": "10",
+      "priority": "urgent",
+      "send_state": "delivered",
+      "send_wait": {
+        "reason": "rate_limited",
+        "retry_at_ms": 1767225600000
+      },
+      "wants_acknowledgement": true
+    }
+  ]
+}

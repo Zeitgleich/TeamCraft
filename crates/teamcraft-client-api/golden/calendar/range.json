@@ -1,0 +1,76 @@
+{
+  "days": [
+    {
+      "all_day": [
+        1
+      ],
+      "day": "2026-01-01",
+      "timed": [
+        {
+          "column": 1,
+          "columns": 3,
+          "end_minute": 600,
+          "occurrence": 1,
+          "span": 2,
+          "start_minute": 540
+        }
+      ]
+    }
+  ],
+  "is_loading_older": true,
+  "is_truncated": true,
+  "occurrences": [
+    {
+      "author": "suspicious",
+      "color": "#336699",
+      "ends_at_ms": 1767229200000,
+      "entry": {
+        "calendar_id": "6",
+        "event_id": "0b7f4a2e-1c3d-4e5f-8a9b-0c1d2e3f4a5b",
+        "recurrence_key": "20260101T090000"
+      },
+      "first_day": "2026-01-01",
+      "has_meeting": true,
+      "invitation": {
+        "answer": "accepted",
+        "is_organizer": true,
+        "meeting_id": "41",
+        "organizer": "2",
+        "space_id": "5"
+      },
+      "is_all_day": true,
+      "is_cancelled": true,
+      "is_changed_occurrence": true,
+      "is_done": true,
+      "is_recurring": true,
+      "kind": "task",
+      "last_day": "2026-01-02",
+      "location": "Room 1",
+      "meeting_id": "41",
+      "show_as": "free",
+      "starts_at_ms": 1767225600000,
+      "title": "Review",
+      "write_state": {
+        "reason": "not_allowed",
+        "state": "failed"
+      }
+    }
+  ],
+  "weeks": [
+    {
+      "chips": [
+        {
+          "continues_after": true,
+          "continues_from_before": true,
+          "first_column": 2,
+          "lane": 1,
+          "occurrence": 1,
+          "span": 3
+        }
+      ],
+      "more": [
+        1
+      ]
+    }
+  ]
+}

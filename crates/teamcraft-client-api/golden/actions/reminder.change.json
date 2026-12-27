@@ -1,0 +1,9 @@
+{
+  "action": "reminder",
+  "command": {
+    "command": "change",
+    "due_at": 1767225600000,
+    "id": "0123456789abcdef0123456789abcdef",
+    "text": "Water the plant"
+  }
+}

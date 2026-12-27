@@ -1,0 +1,5 @@
+{
+  "action": "leave_channel",
+  "conversation": "7",
+  "deletes_if_last": true
+}

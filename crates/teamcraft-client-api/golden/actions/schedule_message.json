@@ -1,0 +1,18 @@
+{
+  "action": "schedule_message",
+  "due_at": 1767225600000,
+  "message": {
+    "also_send_to_channel": false,
+    "body": "Hi",
+    "conversation": "7",
+    "files": [],
+    "is_silent": false,
+    "link_preview": "as_shown",
+    "maybe_client_message_id": "0123456789abcdef0123456789abcdef",
+    "maybe_reply_attachment": "31",
+    "maybe_reply_to": "10",
+    "maybe_thread": "9",
+    "priority": "normal",
+    "wants_acknowledgement": false
+  }
+}

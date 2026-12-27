@@ -1,0 +1,35 @@
+{
+  "answer": "reminders",
+  "reminders": {
+    "reminders": [
+      {
+        "due_at": 1767225600000,
+        "fires_at": 1767225601000,
+        "id": "0123456789abcdef0123456789abcdef",
+        "subject": {
+          "author_name": "Sam Example",
+          "body": "The plan",
+          "conversation": "7",
+          "conversation_name": "general",
+          "is_notes_to_self": true,
+          "kind": "message",
+          "maybe_thread": "9",
+          "message": "10",
+          "standing": "available"
+        },
+        "was_shown": true
+      },
+      {
+        "due_at": 1767225600000,
+        "fires_at": 1767225600000,
+        "id": "ffffffffffffffffffffffffffffffff",
+        "subject": {
+          "kind": "note",
+          "text": "Water the plant"
+        },
+        "was_shown": true
+      }
+    ],
+    "server_offset_ms": 250
+  }
+}

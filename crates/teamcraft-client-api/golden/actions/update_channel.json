@@ -1,0 +1,14 @@
+{
+  "action": "update_channel",
+  "changes": {
+    "maybe_category": null,
+    "maybe_description": null,
+    "maybe_is_archived": true,
+    "maybe_is_integration": null,
+    "maybe_is_private": null,
+    "maybe_name": null,
+    "maybe_space": null,
+    "maybe_topic": null
+  },
+  "conversation": "7"
+}

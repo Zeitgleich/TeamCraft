@@ -1,0 +1,17 @@
+{
+  "answer": "call_history",
+  "calls": [
+    {
+      "conversation": "7",
+      "direction": "missed",
+      "id": "13",
+      "maybe_ended_at": 1767225600000,
+      "maybe_started_by": "2",
+      "participants": [
+        "1",
+        "2"
+      ],
+      "started_at": 1767225600000
+    }
+  ]
+}

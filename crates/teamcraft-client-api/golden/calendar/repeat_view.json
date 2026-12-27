@@ -1,0 +1,15 @@
+{
+  "custom": {
+    "end": {
+      "count": 4,
+      "kind": "after_count"
+    },
+    "frequency": "monthly",
+    "interval": 2,
+    "weekdays": [
+      "mon",
+      "fri"
+    ]
+  },
+  "preset": "custom"
+}

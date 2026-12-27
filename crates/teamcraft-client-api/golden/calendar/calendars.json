@@ -1,0 +1,27 @@
+[
+  {
+    "can_manage": true,
+    "can_write": true,
+    "color": "#336699",
+    "edit_rule": "creator_and_admins",
+    "failed_writes": 1,
+    "id": "6",
+    "is_archived": true,
+    "is_default": true,
+    "is_hidden": true,
+    "is_waiting_for_access": true,
+    "name": "Team",
+    "pending_writes": 2,
+    "protection": "server_readable",
+    "protection_notice": {
+      "at_ms": 1767225600000,
+      "changed_by": "2",
+      "is_readable": true
+    },
+    "scope": {
+      "kind": "team",
+      "space_id": "5"
+    },
+    "sync": "failed"
+  }
+]

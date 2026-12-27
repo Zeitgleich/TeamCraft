@@ -1,0 +1,6 @@
+{
+  "action": "update_composer_link",
+  "body": "see https://example.com",
+  "conversation": "7",
+  "maybe_thread": "9"
+}

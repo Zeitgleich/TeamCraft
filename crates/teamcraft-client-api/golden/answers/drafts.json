@@ -1,0 +1,15 @@
+{
+  "answer": "drafts",
+  "drafts": [
+    {
+      "body": "half",
+      "conversation": "7",
+      "conversation_name": "general",
+      "edited_at": 1767225600000,
+      "file_count": 2,
+      "is_notes_to_self": true,
+      "maybe_thread": "9",
+      "maybe_thread_root": "The plan"
+    }
+  ]
+}

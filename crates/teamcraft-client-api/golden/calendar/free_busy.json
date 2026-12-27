@@ -1,0 +1,15 @@
+{
+  "state": "loading",
+  "users": [
+    {
+      "periods": [
+        {
+          "ends_at": 1767225601000,
+          "kind": "tentative",
+          "starts_at": 1767225600000
+        }
+      ],
+      "user_id": "2"
+    }
+  ]
+}

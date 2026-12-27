@@ -1,0 +1,11 @@
+{
+  "filter": "all",
+  "kind": "files_page",
+  "max_files": 50,
+  "scope": {
+    "space": "5"
+  },
+  "sort": "newest",
+  "starred": [],
+  "thumbnails": "omitted"
+}

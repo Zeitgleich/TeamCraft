@@ -1,0 +1,6 @@
+{
+  "action": "retry_list",
+  "list": {
+    "name": "call_history"
+  }
+}

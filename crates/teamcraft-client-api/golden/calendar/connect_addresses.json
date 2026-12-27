@@ -1,0 +1,10 @@
+{
+  "calendar_urls": [
+    {
+      "calendar_id": "6",
+      "url": "https://example.com/caldav/team/"
+    }
+  ],
+  "server_url": "https://example.com/caldav/",
+  "setup_uri": "caldav://example.com"
+}
