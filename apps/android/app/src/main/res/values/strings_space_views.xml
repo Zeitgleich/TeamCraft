@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <string name="space_views_open">Show people, calls, meetings, saved messages and files</string>
   <string name="space_views_switch">Switch space</string>
   <string name="space_tab_people">People</string>
   <string name="space_tab_direct_messages">Direct messages</string>

@@ -11,9 +11,7 @@
   <string name="notification_prompt_text">Allow notifications to hear about direct messages, mentions and calls while TeamCraft is closed. Message content stays encrypted until it reaches this phone.</string>
   <string name="notification_prompt_allow">Allow</string>
   <string name="not_now">Not now</string>
-  <string name="new_chat">New chat</string>
   <string name="browse_channels">Browse channels</string>
-  <string name="message_someone">Message someone</string>
   <string name="browse_no_people">People you share a channel with appear here. Join a channel first, or ask a colleague to add you to one.</string>
   <string name="browse_no_channels">Nobody has created a channel you can join here yet. Create one with New channel.</string>
   <string name="browse_no_spaces">You aren\'t in a space yet. Ask your admin to add you to one.</string>

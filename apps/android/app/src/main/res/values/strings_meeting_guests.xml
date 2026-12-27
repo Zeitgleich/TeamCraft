@@ -15,5 +15,4 @@
   <string name="meeting_new_link_confirm">Make new link</string>
   <string name="meeting_new_link_keep">Keep current link</string>
   <string name="meeting_link_renewed">New link made: the old one no longer works.</string>
-  <string name="meeting_new_link_failed">The new link couldn\'t be made. Try again.</string>
 </resources>

@@ -45,13 +45,34 @@ Read before changing behaviour:
 ```
 teamcraft/
 ├── crates/
-│   ├── teamcraft-proto/     # Wire types: API, gateway, SFU signaling (wasm-compatible)
-│   ├── teamcraft-crypto/    # All cryptography: MLS, keys, key bag, rendezvous (wasm-compatible)
-│   ├── teamcraft-media/     # RTP, jitter buffer, codecs, DAVE, video effects shaders
-│   ├── teamcraft-core/      # Client logic shared by desktop, web and mobile
-│   ├── teamcraft-desktop-native/ # The only crate with `unsafe`: native OS calls of the desktop shell
-│   ├── teamcraft-server/    # REST API + gateway (binary)
-│   └── teamcraft-sfu/       # Media forwarding (binary)
+│   ├── teamcraft-proto/            # Wire types: API, gateway, SFU signaling (wasm-compatible)
+│   ├── teamcraft-client-api/       # Model and rules shared by all apps (wasm-compatible)
+│   ├── teamcraft-crypto/           # All cryptography: MLS, keys, key bag, rendezvous (wasm-compatible)
+│   ├── teamcraft-media/            # RTP, jitter buffer, codecs, DAVE, video effects shaders
+│   ├── teamcraft-net/              # Retry policy, Happy Eyeballs, DSCP marking
+│   ├── teamcraft-core/             # Client logic shared by desktop, web and mobile
+│   ├── teamcraft-ui/               # Leptos UI of desktop and web
+│   ├── teamcraft-ffi/              # UniFFI bindings for Android and iOS
+│   ├── teamcraft-uniffi-bindgen/   # Generates the Kotlin/Swift bindings
+│   ├── teamcraft-desktop-native/   # The only crate with `unsafe`: native OS calls of the desktop shell
+│   ├── teamcraft-server/           # REST API + gateway (binary)
+│   ├── teamcraft-db/               # Postgres access, the only crate with SQL
+│   ├── teamcraft-sfu/              # Media forwarding (binary)
+│   ├── teamcraft-ops/              # Health probe and shutdown of the server binaries
+│   ├── teamcraft-bridge/           # Webhooks and logs into encrypted channels (binary)
+│   ├── teamcraft-import/           # Imports another chat system's history (binary)
+│   ├── teamcraft-notetaker/        # Call participant that transcribes (binary)
+│   ├── teamcraft-recorder/         # Call participant that records (binary)
+│   ├── teamcraft-bot-runtime/      # What the call bots share
+│   ├── teamcraft-web-bundle/       # Splits the web app into chunks (build step)
+│   ├── teamcraft-web-calls/        # The web client's calls, loaded after sign-in
+│   ├── teamcraft-web-voice/        # Browser voice decoder with FEC (worker)
+│   ├── teamcraft-web-segmentation/ # Browser background-effect segmentation (worker)
+│   ├── teamcraft-web-sqlite/       # SQLite for the browser store
+│   ├── teamcraft-web-sw/           # Service worker (Web Push)
+│   ├── teamcraft-push-sql/         # Service worker push code with SQLite
+│   └── vendor/                     # Patched third-party crates (VENDORED.md in each)
+├── apps/                    # desktop (Tauri), android (Kotlin), ios (Swift)
 ├── docs/                    # Design documents
 └── .claude/rules/           # Detailed rules (code style, testing, API, security)
 ```

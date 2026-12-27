@@ -413,8 +413,7 @@
   padding: 0 var(--space-2) var(--space-2);
 }
 
-:root[data-layout="compact"] .composer-hint:not(.also-send),
-:root[data-layout="compact"] .markdown-hint {
+:root[data-layout="compact"] .composer-hint:not(.also-send) {
   display: none;
 }
 

@@ -170,7 +170,6 @@
   <string name="push_fcm">Google Firebase Cloud Messaging</string>
   <string name="push_unifiedpush">UnifiedPush</string>
   <string name="push_none">No push service available. Install a UnifiedPush distributor to get notifications while the app is closed.</string>
-  <string name="push_registered">Notifications are set up.</string>
   <string name="notification_channel_messages">Channel messages</string>
   <string name="notification_channel_messages_earlier">Channel messages (earlier settings)</string>
   <string name="notification_channel_messages_earlier_description">Conversations you adjusted before channel messages became as loud as direct messages. Change them here, or pick the conversation under Conversations.</string>

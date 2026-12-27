@@ -43,8 +43,7 @@
   gap: var(--space-1);
 }
 
-.cal-connect-list > li,
-.cal-connect-line {
+.cal-connect-list > li {
   display: flex;
   flex-direction: row;
   align-items: center;

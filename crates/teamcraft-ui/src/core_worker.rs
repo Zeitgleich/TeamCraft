@@ -63,8 +63,8 @@ const WORKER_SCRIPT: &str = "/core-worker.js";
 const GLUE_URL_GLOBAL: &str = "teamcraftMainJs";
 /// Where `core-worker.js` keeps the messages that arrived before [`run`] listened.
 const INBOX_GLOBAL: &str = "teamcraftCoreWorkerInbox";
-/// The switch in `localStorage` that keeps the core in the page (`"0"`), for a browser whose worker
-/// misbehaves; a store that moved runs in the worker anyway.
+/// The switch in `localStorage` that runs a member's core in the worker (`"1"`, #2397; not the
+/// default yet, #2407). A store that already moved to the worker runs there anyway.
 const SWITCH_KEY: &str = "teamcraft.coreWorker";
 /// How long the page waits for the worker to start: instantiating the module and the support check.
 /// The worker compiles nothing (it gets the compiled module), so this is generous.

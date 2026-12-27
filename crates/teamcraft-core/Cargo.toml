@@ -17,14 +17,14 @@ default = ["sqlcipher"]
 # Encrypted local database (SQLCipher) on native targets. Links the system libcrypto.
 # `hooks`: as for `sealed-sqlite`, the writer hands its checkpoints to the log purge.
 sqlcipher = ["dep:rusqlite", "rusqlite/bundled-sqlcipher", "rusqlite/hooks"]
-# Plain SQLite with records sealed by teamcraft-crypto (e2ee.md §9.1): for iOS until it moves to
-# SQLCipher, and for Android to move its old store (`store::sealed_move`, with `sqlcipher`).
+# Plain SQLite with records sealed by teamcraft-crypto (e2ee.md §9.1): the phones' old store, which
+# Android and iOS only read to move it into SQLCipher (`store::sealed_move`, with `sqlcipher`).
 # `hooks`: the writer hands its checkpoints to the log purge's connection (`store::log_purger`).
 sealed-sqlite = ["dep:rusqlite", "rusqlite/bundled", "rusqlite/hooks"]
 # The encrypted SQLite store (`SqlCipherStore`) in the browser (docs/unread-model.md §9, store plan
 # S6): SQLite3 Multiple Ciphers compiled to wasm, on the OPFS `sahpool` VFS, in the member core's
-# dedicated worker. Only has an effect on wasm32 (natively `sqlcipher` is that store). Not in the
-# shipped web bundle yet: the web app doesn't open it until the switch (S6's later PRs).
+# dedicated worker, or in the page on its IndexedDB mirror (S7). Only has an effect on wasm32
+# (natively `sqlcipher` is that store).
 web-sqlite = ["dep:teamcraft-web-sqlite"]
 # Adapter implementing the UI's backend traits (crates/teamcraft-client-api).
 ui = ["dep:teamcraft-client-api", "dep:crc32fast", "dep:jiff"]

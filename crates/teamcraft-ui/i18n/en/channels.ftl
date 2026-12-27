@@ -93,7 +93,6 @@ members-count = { $count ->
   }
 bookmarks-label = Channel bookmarks
 bookmarks-add = Add bookmark
-bookmarks-add-soon = Bookmarks can't be edited yet
 
 ## Messages
 system-joined = { $name } joined the channel.

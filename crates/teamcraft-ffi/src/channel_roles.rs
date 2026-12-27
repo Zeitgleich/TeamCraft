@@ -283,16 +283,6 @@ impl TeamCraft {
       .await
   }
 
-  /// A workspace admin's look at the channel's roles; `None` for anybody else.
-  pub async fn channel_roles_review(
-    &self,
-    conversation_id: String,
-  ) -> Result<Option<ChannelRolesReviewItem>, TeamCraftError> {
-    self
-      .read(move |reads| Ok(reads.channel_members(&conversation_id)?.maybe_review))
-      .await
-  }
-
   /// Reads the channel's members and signed roles afresh: call it when the members section opens,
   /// as desktop and web do (e2ee.md §4.6.1). The change arrives as a store update.
   pub async fn refresh_channel_members(&self, conversation_id: String) -> Result<(), TeamCraftError> {

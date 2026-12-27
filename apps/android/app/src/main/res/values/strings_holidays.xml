@@ -2,7 +2,6 @@
 <resources>
   <!-- Public holidays in the settings (#1450): the texts of the web's settings-holiday-* -->
   <string name="holiday_title">Public holidays</string>
-  <string name="holiday_region_label">Holidays of</string>
   <string name="holiday_region_instance">The workspace\'s region</string>
   <string name="holiday_instance_hint">Your repeating meetings that skip public holidays leave out those of the workspace\'s region: %1$s.</string>
   <string name="holiday_own_hint">Your repeating meetings that skip public holidays leave out those of this region instead of the workspace\'s.</string>

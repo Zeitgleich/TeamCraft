@@ -3,9 +3,7 @@
 //! `:` suggestions and recognise reactions as web and desktop do. The core checks signatures and
 //! pictures; these functions only shape what it kept.
 
-use teamcraft_client_api::custom_emoji::{
-  CustomEmoji, CustomEmojiSet, EmojiSegment, segments, token_shortcode,
-};
+use teamcraft_client_api::custom_emoji::{CustomEmoji, CustomEmojiSet, EmojiSegment, segments};
 use teamcraft_proto::{CustomEmojiHash, CustomEmojiRef};
 
 /// One emoji of the workspace set: its name and the hash that names its picture.
@@ -73,13 +71,6 @@ pub fn custom_emoji_segments(text: String, refs: Vec<CustomEmojiRefItem>) -> Vec
     .collect()
 }
 
-/// The shortcode (without colons) if `token` is a whole `:shortcode:`: a reaction of a workspace
-/// emoji, or one picked to react with.
-#[uniffi::export]
-pub fn custom_emoji_token_shortcode(token: String) -> Option<String> {
-  token_shortcode(&token).map(str::to_owned)
-}
-
 fn refs_from(items: Vec<CustomEmojiRefItem>) -> Vec<CustomEmojiRef> {
   items
     .into_iter()
@@ -142,16 +133,6 @@ mod tests {
         text: ":ship_it:".into()
       }]
     );
-  }
-
-  #[test]
-  fn only_a_whole_token_is_a_reaction_name() {
-    assert_eq!(
-      custom_emoji_token_shortcode(":ship_it:".into()),
-      Some("ship_it".into())
-    );
-    assert_eq!(custom_emoji_token_shortcode("x :ship_it:".into()), None);
-    assert_eq!(custom_emoji_token_shortcode("👍".into()), None);
   }
 
   #[test]

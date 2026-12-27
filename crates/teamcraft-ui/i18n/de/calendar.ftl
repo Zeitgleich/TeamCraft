@@ -361,7 +361,6 @@ calendar-connect-hint-thunderbird = Thunderbird: Neuer Kalender > Im Netzwerk, B
 calendar-connect-hint-apple = Apple Kalender: Einstellungen > Accounts > Account hinzufügen > Anderer CalDAV-Account, „Manuell“ wählen.
 calendar-connect-hint-davx5 = DAVx5: den Code scannen oder mit URL und Benutzername anmelden.
 calendar-connect-hint-outlook = Outlook: ein CalDAV-Add-in installieren, dann die Serveradresse eintragen.
-calendar-connect-notice-title = Für andere Apps freigeben
 calendar-connect-notice = Für die Nutzung in anderen Apps wird „{ $name }“ für den Server lesbar und änderbar.
 calendar-connect-notice-team = Das betrifft den ganzen Kalender, auch die Einträge anderer Mitglieder.
 calendar-connect-notice-more = Mehr

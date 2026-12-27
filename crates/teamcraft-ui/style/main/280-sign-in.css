@@ -50,13 +50,6 @@
   text-align: center;
 }
 
-/* A brand icon: a square beside the name. */
-.auth-icon-img {
-  width: 48px;
-  height: 48px;
-  border-radius: var(--radius-md);
-}
-
 /* The product mark (no server brand yet) above the wordmark (assets/brand). */
 .auth-logo-img.auth-product-icon {
   width: 64px;
