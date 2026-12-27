@@ -21,10 +21,9 @@ const PASTED_PICTURE_NAME: &str = "image.png";
 pub enum PasteKind {
   /// Files (or pictures) the page got with the event.
   Files,
-  /// Copied files named only by their addresses: the shell reads them (desktop app).
-  CopiedFiles,
-  /// Probably a picture the event didn't carry: the shell reads it (desktop app).
-  Picture,
+  /// The event didn't carry what was copied: the shell reads the copied files or the picture from
+  /// the system clipboard (desktop app).
+  FromShell,
   /// Text (or nothing the shell could add).
   Text,
 }
@@ -51,13 +50,14 @@ impl PasteKind {
     };
     // KDE puts the copied files' addresses into `text/plain` too.
     if maybe_uri_list.is_some_and(names_files) || names_files(plain) {
-      return Self::CopiedFiles;
+      return Self::FromShell;
     }
     // "Copy image" in a browser may arrive as an `<img>` alone; a screenshot tool's copy as nothing.
+    // So do files copied in GNOME Files: WebKitGTK names `text/uri-list` and shows none of it.
     let has_text = !plain.trim().is_empty();
     let is_only_pictures = maybe_html.is_none_or(html_is_only_pictures);
     match !has_text && is_only_pictures {
-      true => Self::Picture,
+      true => Self::FromShell,
       false => Self::Text,
     }
   }
@@ -66,7 +66,7 @@ impl PasteKind {
 /// The text "paste without formatting" inserts; `None` when the clipboard has none (only files or a
 /// picture), which pastes as usual.
 pub fn plain_paste_text(kind: PasteKind, plain: &str) -> Option<String> {
-  if plain.is_empty() || kind == PasteKind::CopiedFiles {
+  if plain.is_empty() || kind == PasteKind::FromShell {
     return None;
   }
   Some(unix_newlines(plain))
@@ -96,18 +96,24 @@ pub fn paste_plain_from_shell(state: AppState, i18n: I18n, paste: impl FnOnce(Op
 
 /// Reads what the paste didn't carry from the system clipboard and hands it to `target` (the
 /// composer): copied files like dropped ones, else a picture as PNG. Nothing on the clipboard
-/// pastes nothing; too large a picture says so.
-pub fn paste_from_shell(kind: PasteKind, target: DroppedFiles, state: AppState, i18n: I18n) {
+/// pastes nothing; files that can't be read and too large a picture say so.
+pub fn paste_from_shell(target: DroppedFiles, state: AppState, i18n: I18n) {
   leptos::task::spawn_local(async move {
-    if kind == PasteKind::CopiedFiles {
-      match tauri::call::<usize>("clipboard_paste_files", &serde_json::json!({})).await {
-        Ok(count) if count > 0 => {
+    // Always asked: the event doesn't say whether the clipboard holds files.
+    match tauri::call::<CopiedFiles>("clipboard_paste_files", &serde_json::json!({})).await {
+      Ok(copied) if copied.listed > 0 => {
+        let unreadable = copied.listed.saturating_sub(copied.readable);
+        if unreadable > 0 {
+          let text = i18n.t_count("paste-files-unreadable", unreadable);
+          state.show_error(text, "copied files the shell can't read".to_owned());
+        }
+        if copied.readable > 0 {
           attach_from_shell(Some(target), true, state, i18n).await;
-          return;
-        },
-        Ok(_) => {},
-        Err(error) => tracing::warn!(%error, "could not read the copied files"),
-      }
+        }
+        return;
+      },
+      Ok(_) => {},
+      Err(error) => tracing::warn!(%error, "could not read the copied files"),
     }
     match read_picture().await {
       Ok(Some(picture)) => target.0.set_if_alive(vec![picture.into()]),
@@ -115,6 +121,15 @@ pub fn paste_from_shell(kind: PasteKind, target: DroppedFiles, state: AppState, 
       Err(error) => state.show_error(i18n.t("paste-picture-failed"), error),
     }
   });
+}
+
+/// What `clipboard_paste_files` answers (apps/desktop/src/clipboard_paste.rs).
+#[derive(serde::Deserialize)]
+struct CopiedFiles {
+  /// Files the clipboard names.
+  listed: usize,
+  /// Those the shell can read, waiting like a drop.
+  readable: usize,
 }
 
 /// The clipboard's picture as a PNG `File`; `None` without one.
@@ -191,21 +206,21 @@ mod tests {
   fn copied_files_are_read_by_the_shell() {
     // Dolphin: a URI list, and the same addresses as text.
     let list = "file:///home/user/Pictures/beach%20day.jpg\r\nfile:///home/user/notes.txt\r\n";
-    assert_eq!(classify(false, Some(list), list, None), PasteKind::CopiedFiles);
+    assert_eq!(classify(false, Some(list), list, None), PasteKind::FromShell);
     assert_eq!(
       classify(false, None, "file:///tmp/a.png", None),
-      PasteKind::CopiedFiles
+      PasteKind::FromShell
     );
     assert_eq!(
       classify(false, Some("# copied\nFILE:///tmp/a.png"), "", None),
-      PasteKind::CopiedFiles
+      PasteKind::FromShell
     );
   }
 
   #[test]
   fn a_paste_without_data_or_with_only_a_picture_reads_the_clipboard_picture() {
     // Spectacle, Flameshot: nothing the page can read.
-    assert_eq!(classify(false, None, "", None), PasteKind::Picture);
+    assert_eq!(classify(false, None, "", None), PasteKind::FromShell);
     // A browser's "Copy image" without the picture itself.
     assert_eq!(
       classify(
@@ -214,11 +229,22 @@ mod tests {
         "",
         Some("<meta charset='utf-8'><img src=\"https://example.com/a.png\">")
       ),
-      PasteKind::Picture
+      PasteKind::FromShell
     );
     assert_eq!(
       classify(false, None, "  ", Some("<p>&nbsp;</p>")),
-      PasteKind::Picture
+      PasteKind::FromShell
+    );
+  }
+
+  #[test]
+  fn files_copied_in_gnome_files_are_read_by_the_shell() {
+    // GTK 4 offers addresses and plain paths, and WebKitGTK hands the page neither.
+    assert_eq!(classify(false, None, "", None), PasteKind::FromShell);
+    // Paths as text without a file list (copied in a terminal) are text.
+    assert_eq!(
+      classify(false, None, "/home/user/a.png\n/home/user/b.txt", None),
+      PasteKind::Text
     );
   }
 
@@ -250,11 +276,8 @@ mod tests {
     // Text next to a picture (an office suite's copy) is still text.
     assert_eq!(plain_paste_text(PasteKind::Files, "a"), Some("a".to_owned()));
     // Without text, or with copied files' addresses as text, it is a normal paste.
-    assert_eq!(plain_paste_text(PasteKind::Picture, ""), None);
-    assert_eq!(
-      plain_paste_text(PasteKind::CopiedFiles, "file:///tmp/a.png"),
-      None
-    );
+    assert_eq!(plain_paste_text(PasteKind::FromShell, ""), None);
+    assert_eq!(plain_paste_text(PasteKind::FromShell, "file:///tmp/a.png"), None);
   }
 
   #[test]

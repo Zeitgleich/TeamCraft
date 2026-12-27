@@ -1377,8 +1377,8 @@ pub fn Composer(
     if is_plain && needs_shell_for_plain_paste() {
       ev.prevent_default();
       paste_plain_from_shell(state, i18n, move |maybe_text| match maybe_text {
-        // Without text the clipboard's picture attaches, as with a normal paste.
-        None => paste_from_shell(PasteKind::Picture, drop_zone, state, i18n),
+        // Without text its files or picture attach, as with a normal paste.
+        None => paste_from_shell(drop_zone, state, i18n),
         Some(text) if editor.try_get_untracked().flatten().is_some() => insert_literal(&text),
         Some(_) => {},
       });
@@ -1818,8 +1818,8 @@ pub fn Composer(
         add_files(files.into_iter().map(PageFile::from).collect());
         return;
       },
-      kind @ (PasteKind::CopiedFiles | PasteKind::Picture) => {
-        paste_from_shell(kind, drop_zone, state, i18n);
+      PasteKind::FromShell => {
+        paste_from_shell(drop_zone, state, i18n);
         return;
       },
       PasteKind::Text => {},

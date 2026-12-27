@@ -9,9 +9,11 @@
 //! Linux reads the GTK clipboard (X11 and Wayland); macOS and Windows have no copied-files list
 //! here and read pictures through the clipboard plugin.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use serde::Serialize;
 use tauri::State;
 use tauri::ipc::Response;
 
@@ -20,20 +22,48 @@ use crate::dropped_files::DroppedFilesState;
 /// Largest picture the shell hands over; a bigger one is refused with a message.
 pub const MAX_PASTED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
-/// Copied files on the system clipboard become readable like a drop; answers how many.
+/// What [`clipboard_paste_files`] found.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct CopiedFiles {
+  /// Files the clipboard names.
+  pub listed: usize,
+  /// Those the shell can read, waiting like a drop.
+  pub readable: usize,
+}
+
+/// Copied files on the system clipboard become readable like a drop. A file can be listed and not
+/// readable: a folder, a network share without a local path, or one outside the Flatpak's sandbox.
 #[tauri::command(rename_all = "snake_case")]
 pub async fn clipboard_paste_files(
   app: tauri::AppHandle,
   store: State<'_, Arc<DroppedFilesState>>,
-) -> Result<usize, String> {
+) -> Result<CopiedFiles, String> {
   let uris = copied_uris(&app).await?;
-  let paths = crate::dropped_files::local_paths(uris.iter().map(String::as_str));
-  if paths.is_empty() {
-    return Ok(0);
+  // Asking about a file on a network mount can be slow; not on the main thread.
+  let (listed, paths) = tauri::async_runtime::spawn_blocking(move || readable_files(&uris))
+    .await
+    .map_err(|error| error.to_string())?;
+  let readable = paths.len();
+  if readable > 0 {
+    store.dropped(paths, Instant::now());
   }
-  let count = paths.len();
-  store.dropped(paths, Instant::now());
-  Ok(count)
+  Ok(CopiedFiles { listed, readable })
+}
+
+/// How many files `uris` name (a web address is a link, not a file), and the paths of those there
+/// are to read.
+fn readable_files(uris: &[String]) -> (usize, Vec<PathBuf>) {
+  let files: Vec<&str> = uris
+    .iter()
+    .map(String::as_str)
+    .filter(|uri| {
+      tauri::Url::parse(uri.trim()).is_ok_and(|url| !matches!(url.scheme(), "http" | "https" | "data"))
+    })
+    .collect();
+  let mut paths = crate::dropped_files::local_paths(files.iter().copied());
+  paths
+    .retain(|path| std::fs::File::open(path).is_ok_and(|file| file.metadata().is_ok_and(|it| it.is_file())));
+  (files.len(), paths)
 }
 
 /// The picture on the system clipboard as PNG; empty when there is none.
@@ -143,6 +173,24 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn copied_files_that_cannot_be_read_still_count() {
+    let dir = std::env::temp_dir().join(format!("teamcraft-clipboard-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("beach day.png");
+    std::fs::write(&file, b"x").unwrap();
+    let uri = |path: &std::path::Path| tauri::Url::from_file_path(path).unwrap().to_string();
+    let uris = [
+      uri(&file),
+      uri(&dir),
+      uri(&dir.join("gone.txt")),
+      "sftp://example.com/a.txt".to_owned(),
+      "https://example.com/a.png".to_owned(),
+    ];
+    assert_eq!(readable_files(&uris), (4, vec![file]));
+    std::fs::remove_dir_all(dir).unwrap();
+  }
 
   #[test]
   fn clipboard_pixels_become_a_png() {
