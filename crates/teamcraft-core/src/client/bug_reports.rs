@@ -10,9 +10,7 @@ use serde::{Deserialize, Serialize};
 use teamcraft_proto::{Base64Bytes, ClientMessageId, ConversationKind, MAX_BUG_REPORT_RECIPIENTS, UserId};
 
 use super::Client;
-use super::files::{
-  FileRole, PendingFile, PendingUpload, UploadPurpose, UploadRetry, UploadSource, save_pending_upload,
-};
+use super::files::{PendingFile, PendingUpload, UploadPurpose, UploadSource, save_pending_upload};
 use crate::api::ServerApi;
 use crate::error::CoreError;
 use crate::records::{self, Draft};
@@ -367,25 +365,14 @@ fn report_key(id: ClientMessageId) -> String {
 }
 
 fn pending_file(file: &ReportFile) -> PendingFile {
-  PendingFile {
-    file_name: file.file_name.clone(),
-    media_type: file.media_type.clone(),
-    size_bytes: file.bytes.as_slice().len() as u64,
-    source: UploadSource::Bytes {
+  PendingFile::new(
+    file.file_name.clone(),
+    file.media_type.clone(),
+    UploadSource::Bytes {
       bytes: file.bytes.clone(),
     },
-    maybe_done: None,
-    maybe_failure: None,
-    maybe_slot: None,
-    maybe_parts: None,
-    retry: UploadRetry::default(),
-    maybe_thumbnail: None,
-    maybe_dimensions: None,
-    maybe_duration_ms: None,
-    maybe_waveform: None,
-    is_held: false,
-    role: FileRole::Attachment,
-  }
+    file.bytes.as_slice().len() as u64,
+  )
 }
 
 #[cfg(test)]

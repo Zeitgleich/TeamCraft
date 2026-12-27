@@ -479,24 +479,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       client_message_id: id,
       files: files
         .into_iter()
-        .map(|file| PendingFile {
-          size_bytes: file.content.len() as u64,
-          file_name: file.file_name,
-          media_type: file.media_type,
-          source: UploadSource::Bytes {
-            bytes: Base64Bytes::new(file.content),
-          },
-          maybe_done: None,
-          maybe_failure: None,
-          maybe_slot: None,
-          maybe_parts: None,
-          retry: UploadRetry::default(),
-          maybe_thumbnail: None,
-          maybe_dimensions: None,
-          maybe_duration_ms: None,
-          maybe_waveform: None,
-          is_held: false,
-          role: FileRole::Attachment,
+        .map(|file| {
+          let size_bytes = file.content.len() as u64;
+          PendingFile::new(
+            file.file_name,
+            file.media_type,
+            UploadSource::Bytes {
+              bytes: Base64Bytes::new(file.content),
+            },
+            size_bytes,
+          )
         })
         .collect(),
       purpose: UploadPurpose::Message,
@@ -525,23 +517,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       conversation_id: conversation,
       client_message_id: id,
       files: vec![PendingFile {
-        size_bytes: file.size_bytes,
-        file_name: file.file_name,
-        media_type: file.media_type,
-        source: UploadSource::Path {
-          path: file.path.to_string_lossy().into_owned(),
-        },
-        maybe_done: None,
-        maybe_failure: None,
-        maybe_slot: None,
-        maybe_parts: None,
-        retry: UploadRetry::default(),
-        maybe_thumbnail: None,
-        maybe_dimensions: None,
         maybe_duration_ms: file.maybe_duration_ms,
-        maybe_waveform: None,
-        is_held: false,
-        role: FileRole::Attachment,
+        ..PendingFile::new(
+          file.file_name,
+          file.media_type,
+          UploadSource::Path {
+            path: file.path.to_string_lossy().into_owned(),
+          },
+          file.size_bytes,
+        )
       }],
       purpose: UploadPurpose::Message,
     };
@@ -1465,6 +1449,27 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 }
 
 impl PendingFile {
+  /// A file nothing was done for yet: to upload, as one of its message's files.
+  pub fn new(file_name: String, media_type: String, source: UploadSource, size_bytes: u64) -> Self {
+    Self {
+      file_name,
+      media_type,
+      source,
+      size_bytes,
+      maybe_done: None,
+      maybe_failure: None,
+      maybe_slot: None,
+      retry: UploadRetry::default(),
+      maybe_thumbnail: None,
+      maybe_dimensions: None,
+      maybe_duration_ms: None,
+      maybe_waveform: None,
+      maybe_parts: None,
+      is_held: false,
+      role: FileRole::Attachment,
+    }
+  }
+
   /// Whether this device still has the file's content to upload: a draft's file that another
   /// device removed was only at the server.
   fn has_source(&self) -> bool {
@@ -1965,7 +1970,6 @@ fn find_attachment(
   )
 }
 
-/// Every file of the upload went up or failed for good.
 /// Whether every file is up or failed. A message's file held for a draft is up only once it is kept.
 fn is_finished(upload: &PendingUpload) -> bool {
   let is_message = upload.purpose.is_message();
@@ -2476,24 +2480,18 @@ mod tests {
         maybe_waveform: None,
         maybe_motion: None,
       };
+      let media_type = reference.media_type.clone();
       PendingFile {
-        file_name: name.into(),
-        media_type: reference.media_type.clone(),
-        source: UploadSource::Bytes {
-          bytes: Base64Bytes::new(Vec::new()),
-        },
-        size_bytes: 10,
         maybe_done: Some(reference),
-        maybe_failure: None,
-        maybe_slot: None,
-        retry: UploadRetry::default(),
-        maybe_thumbnail: None,
-        maybe_dimensions: None,
-        maybe_duration_ms: None,
-        maybe_waveform: None,
-        maybe_parts: None,
-        is_held: false,
         role,
+        ..PendingFile::new(
+          name.into(),
+          media_type,
+          UploadSource::Bytes {
+            bytes: Base64Bytes::new(Vec::new()),
+          },
+          10,
+        )
       }
     }
 
@@ -2691,25 +2689,14 @@ mod tests {
     let upload = PendingUpload {
       conversation_id: teamcraft_proto::Id::from_snowflake(teamcraft_proto::Snowflake::new(1).unwrap()),
       client_message_id: ClientMessageId::from_bytes([1; 16]),
-      files: vec![PendingFile {
-        file_name: "pending.pdf".into(),
-        media_type: "application/pdf".into(),
-        source: UploadSource::Path {
+      files: vec![PendingFile::new(
+        "pending.pdf".into(),
+        "application/pdf".into(),
+        UploadSource::Path {
           path: pending.display().to_string(),
         },
-        size_bytes: 1,
-        maybe_done: None,
-        maybe_failure: None,
-        maybe_slot: None,
-        maybe_parts: None,
-        retry: UploadRetry::default(),
-        maybe_thumbnail: None,
-        maybe_dimensions: None,
-        maybe_duration_ms: None,
-        maybe_waveform: None,
-        is_held: false,
-        role: FileRole::Attachment,
-      }],
+        1,
+      )],
       purpose: UploadPurpose::Message,
     };
     save_pending_upload(&store, &upload).unwrap();
@@ -2987,25 +2974,14 @@ mod tests {
 
     #[test]
     fn a_fresh_retry_is_not_stored() {
-      let file = PendingFile {
-        file_name: "a.txt".into(),
-        media_type: "text/plain".into(),
-        source: UploadSource::Bytes {
+      let file = PendingFile::new(
+        "a.txt".into(),
+        "text/plain".into(),
+        UploadSource::Bytes {
           bytes: Base64Bytes::new(b"a".to_vec()),
         },
-        size_bytes: 1,
-        maybe_done: None,
-        maybe_failure: None,
-        maybe_slot: None,
-        maybe_parts: None,
-        retry: UploadRetry::default(),
-        maybe_thumbnail: None,
-        maybe_dimensions: None,
-        maybe_duration_ms: None,
-        maybe_waveform: None,
-        is_held: false,
-        role: FileRole::Attachment,
-      };
+        1,
+      );
       let json = serde_json::to_value(&file).unwrap();
       assert!(json.get("retry").is_none() && json.get("slot").is_none());
       // Files queued by an older version have neither.

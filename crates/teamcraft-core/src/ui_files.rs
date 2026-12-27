@@ -14,9 +14,11 @@ use teamcraft_proto::{AttachmentId, Base64Bytes, ClientMessageId};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::client::disk_downloads::{DownloadRecord, DownloadStatus, download_records};
 use crate::client::draft_files::note_sent_draft_file;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::client::files::UploadRetry;
 use crate::client::files::{
   FileRole, PendingFile, PendingUpload, RetryCause, TransferFailure, TransferState, UploadPurpose,
-  UploadRetry, UploadSource, attachments_of, cancel_pending_file, cancel_pending_upload, failed_uploads,
+  UploadSource, attachments_of, cancel_pending_file, cancel_pending_upload, failed_uploads,
   failed_uploads_prefix, find_file, pending_upload, save_pending_upload, share_links, transfer_state,
 };
 use crate::error::CoreError;
@@ -853,15 +855,6 @@ pub(crate) fn pending_file(file: OutgoingFile) -> Option<PendingFile> {
     UploadSource::Path { .. } | UploadSource::Picked { .. } => None,
   };
   Some(PendingFile {
-    file_name: file.file_name,
-    media_type: file.media_type,
-    source,
-    size_bytes,
-    maybe_done: None,
-    maybe_failure: None,
-    maybe_slot: None,
-    maybe_parts: None,
-    retry: UploadRetry::default(),
     maybe_thumbnail: file.maybe_thumbnail.map(Base64Bytes::new),
     maybe_dimensions,
     maybe_duration_ms: file.maybe_duration_ms,
@@ -869,31 +862,22 @@ pub(crate) fn pending_file(file: OutgoingFile) -> Option<PendingFile> {
       .maybe_waveform
       .and_then(|bytes| Waveform::checked(&bytes))
       .map(|waveform| Base64Bytes::new(waveform.into_bytes())),
-    is_held: false,
-    role: FileRole::Attachment,
+    ..PendingFile::new(file.file_name, file.media_type, source, size_bytes)
   })
 }
 
 /// A draft's file that is no longer there to send, as a file of the message that failed.
 fn gone_draft_file(file_name: String, media_type: String) -> PendingFile {
   PendingFile {
-    file_name,
-    media_type,
-    source: UploadSource::Bytes {
-      bytes: Base64Bytes::new(Vec::new()),
-    },
-    size_bytes: 0,
-    maybe_done: None,
     maybe_failure: Some(TransferFailure::Missing),
-    maybe_slot: None,
-    maybe_parts: None,
-    retry: UploadRetry::default(),
-    maybe_thumbnail: None,
-    maybe_dimensions: None,
-    maybe_duration_ms: None,
-    maybe_waveform: None,
-    is_held: false,
-    role: FileRole::Attachment,
+    ..PendingFile::new(
+      file_name,
+      media_type,
+      UploadSource::Bytes {
+        bytes: Base64Bytes::new(Vec::new()),
+      },
+      0,
+    )
   }
 }
 

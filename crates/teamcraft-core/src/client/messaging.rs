@@ -1028,8 +1028,6 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     })
   }
 
-  /// Applies an edit or delete to its target. Only the target's author may change it; others' edits
-  /// and deletes are ignored (moderator deletion is a server-side feature, PLAN.md).
   /// Tries the parked messages of a conversation again (after new content keys arrived).
   pub(crate) fn retry_undecrypted(&mut self, conversation: ConversationId) -> Result<(), CoreError> {
     let parked: Vec<(String, MessageResponse)> =

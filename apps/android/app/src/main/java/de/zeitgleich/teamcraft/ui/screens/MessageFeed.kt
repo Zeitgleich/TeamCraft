@@ -2154,7 +2154,6 @@ private fun isOnlyFileLabel(body: String, maybeExtras: MessageExtras?): Boolean 
   return files.isNotEmpty() && body.trim() == files.joinToString(" ") { it.fileName }
 }
 
-/** An own message the server rejected: say so, and offer to send it again or drop it. */
 /**
  * Why an own message waits in the outbox (issue #2535), under its bubble: muted, as the message
  * goes out by itself; only signing in again asks something of the user. Polite to TalkBack, which
@@ -2192,6 +2191,7 @@ private fun SendWaitLine(wait: SendWait) {
   }
 }
 
+/** An own message the server rejected: say so, and offer to send it again or drop it. */
 @Composable
 private fun NotSentLine(viewModel: MainViewModel, message: Message) {
   Row(verticalAlignment = Alignment.CenterVertically) {

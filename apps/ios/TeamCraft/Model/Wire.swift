@@ -28,8 +28,6 @@ struct PixelSize: Codable, Hashable, Sendable {
   let height: Int
 }
 
-/// Where a file stands: `remote`, `uploading`, `downloading`, `local`, `failed`, or for an own file
-/// that stopped going up `upload_stalled` (retried on "Try again") and `upload_failed` (for good).
 /// The motion part of a picture (#2181): a file of the message of its own, downloaded and saved by
 /// its `fileId` like any other.
 struct MotionInfo: Decodable, Equatable, Sendable {
@@ -43,6 +41,8 @@ struct MotionInfo: Decodable, Equatable, Sendable {
   var localPath: String? { transfer.state == "local" ? transfer.path : nil }
 }
 
+/// Where a file stands: `remote`, `uploading`, `downloading`, `local`, `failed`, or for an own file
+/// that stopped going up `upload_stalled` (retried on "Try again") and `upload_failed` (for good).
 struct FileTransfer: Decodable, Equatable, Sendable {
   let state: String
   let doneBytes: Int64?
