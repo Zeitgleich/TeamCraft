@@ -232,8 +232,8 @@ struct ChannelNotesView: View {
   /// history while there is more and the limit isn't reached.
   private func read() async {
     let read: CanvasPageItem?
-    if let editor = maybeEditor?.maybeEditor {
-      read = await model.canvasEditorPage(editor)
+    if let editing = maybeEditor, let editor = editing.maybeEditor {
+      read = await editing.refresh(editor)
     } else {
       read = await model.canvasPage(conversationId, pageId: maybePageId)
     }

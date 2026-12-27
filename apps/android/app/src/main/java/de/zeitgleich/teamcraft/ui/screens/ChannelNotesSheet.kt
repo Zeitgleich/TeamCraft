@@ -121,8 +121,12 @@ fun ChannelNotesSheet(
   val editing = rememberNotesEditing(viewModel, conversationId, maybePageId) { maybePage = it }
   LaunchedEffect(maybePageId, changes, editing) {
     changes.collect {
-      val read = editing.maybeEditor?.let { viewModel.canvasEditorPage(it) } ?: viewModel.canvasPage(conversationId, maybePageId)
-      maybePage = read ?: maybePage
+      val maybeEditor = editing.maybeEditor
+      val read = if (maybeEditor != null) {
+        editing.refresh(maybeEditor)
+      } else {
+        viewModel.canvasPage(conversationId, maybePageId)?.also { maybePage = it }
+      }
       // A page deleted meanwhile falls back to the first one, which then gets an editor of its own.
       if (read != null && read.maybePageId != maybePageId) maybePageId = read.maybePageId
     }

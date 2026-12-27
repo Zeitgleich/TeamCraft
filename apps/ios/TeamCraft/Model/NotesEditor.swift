@@ -53,6 +53,20 @@ final class NotesEditor {
     }
   }
 
+  /// Reads the page and hands it over in order with the edits: a read that started before an edit
+  /// and ended after its answer would bring the older text back into the field.
+  func refresh(_ editor: CanvasPageEditor) async -> CanvasPageItem? {
+    let previous = maybeTail
+    let reading = Task { @MainActor in
+      await previous?.value
+      let maybeRead = await model.canvasEditorPage(editor)
+      if let page = maybeRead { onPage(page) }
+      return maybeRead
+    }
+    maybeTail = Task { @MainActor in _ = await reading.value }
+    return await reading.value
+  }
+
   /// The user taps a block to type in it, the caret at its end.
   func startEditing(_ blockId: String, caret: Int) {
     maybeFocus = CanvasFocusItem(blockId: blockId, caret: UInt32(max(caret, 0)))

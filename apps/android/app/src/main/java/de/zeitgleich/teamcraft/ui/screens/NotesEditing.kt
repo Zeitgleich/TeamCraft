@@ -151,6 +151,14 @@ class NotesEditing internal constructor(
     }
   }
 
+  /**
+   * Reads the page and hands it over in order with the edits: a read that started before an edit and
+   * ended after its answer would bring the older text back into the field.
+   */
+  internal suspend fun refresh(editor: CanvasPageEditor): CanvasPageItem? = lock.withLock {
+    viewModel.canvasEditorPage(editor)?.also(onPage)
+  }
+
   /** The user taps a block to type in it, the caret at [caret] (UTF-16 units). */
   fun startEditing(blockId: String, caret: Int) {
     maybeFocus = CanvasFocusItem(blockId, caret.coerceAtLeast(0).toUInt())
@@ -333,8 +341,10 @@ private fun BlockTextField(
   var synced by remember(block.id) { mutableStateOf(shown) }
   // A picked mention isn't in the page yet: its answer says where the caret goes.
   var isMentioning by remember(block.id) { mutableStateOf(false) }
-  LaunchedEffect(shown, editing.inFlight) {
-    if (editing.inFlight > 0) return@LaunchedEffect
+  // Read with the block it belongs to: a count read later, in the effect, may be of a newer page.
+  val inFlight = editing.inFlight
+  LaunchedEffect(shown, inFlight) {
+    if (inFlight > 0) return@LaunchedEffect
     if (shown != synced && value.text == synced) {
       val moved = if (isMentioning) caret else canvasCaretAfter(synced, shown, value.selection.start.toUInt()).toInt()
       value = TextFieldValue(shown, TextRange(moved.coerceIn(0, shown.length)))
