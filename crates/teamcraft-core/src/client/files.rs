@@ -734,7 +734,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         total_bytes: reference.size_bytes,
       },
     )?;
-    match self.start_disk_transfer(&reference).await {
+    match self.start_disk_transfer(&reference, DiskPurpose::Save).await {
       Ok(download) => Ok(DiskDownload::new(
         download,
         &target,
@@ -746,6 +746,24 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         Err(CoreError::InvalidRequest("the download could not start".into()))
       },
     }
+  }
+
+  /// Starts copying a file, decrypted, into `directory` under its own name made safe, for a host that
+  /// hands it to another app (a file dragged out of a conversation, #208). Not one of the user's
+  /// downloads: it is in no list, the file's card keeps its state, and nothing continues it. The
+  /// host deletes the copy.
+  #[cfg(not(target_arch = "wasm32"))]
+  pub(crate) async fn start_file_copy(
+    &self,
+    reference: &AttachmentRef,
+    directory: std::path::PathBuf,
+  ) -> Result<DiskDownload, CoreError> {
+    let download = self.start_disk_transfer(reference, DiskPurpose::Copy).await?;
+    Ok(DiskDownload {
+      download,
+      maybe_directory: Some(directory),
+      maybe_target: None,
+    })
   }
 
   /// Records where a download to disk ended up, or why it failed.
@@ -792,7 +810,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
 
   /// Requests the file's blob: natively from where its partial file ends, in the browser whole.
   #[cfg(not(target_arch = "wasm32"))]
-  async fn start_disk_transfer(&self, reference: &AttachmentRef) -> Result<DiskTransfer, CoreError> {
+  async fn start_disk_transfer(
+    &self,
+    reference: &AttachmentRef,
+    purpose: DiskPurpose,
+  ) -> Result<DiskTransfer, CoreError> {
     // The apps always have a staging directory; tools and tests without one keep partial files in
     // the download directory, hidden, or in the temporary directory.
     let staging = match (
@@ -807,8 +829,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let progress = self
       .transfers
       .start(reference.attachment_id, reference.size_bytes);
-    let partial = disk_downloads::native::partial_path(&staging, reference.attachment_id);
-    disk_downloads::record_partial(&self.store, reference.attachment_id, &partial.to_string_lossy())?;
+    let partial = match purpose {
+      DiskPurpose::Save => {
+        let partial = disk_downloads::native::partial_path(&staging, reference.attachment_id);
+        disk_downloads::record_partial(&self.store, reference.attachment_id, &partial.to_string_lossy())?;
+        partial
+      },
+      DiskPurpose::Copy => disk_downloads::native::copy_partial_path(&staging, reference.attachment_id),
+    };
     Ok(disk_downloads::RangedDownload::start(
       reference.clone(),
       partial,
@@ -818,7 +846,11 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   #[cfg(target_arch = "wasm32")]
-  async fn start_disk_transfer(&self, reference: &AttachmentRef) -> Result<DiskTransfer, CoreError> {
+  async fn start_disk_transfer(
+    &self,
+    reference: &AttachmentRef,
+    _purpose: DiskPurpose,
+  ) -> Result<DiskTransfer, CoreError> {
     self.start_download(reference, MAX_DOWNLOAD_BYTES).await
   }
 
@@ -1559,6 +1591,17 @@ fn is_unreachable(error: &ApiError) -> bool {
   error.is_unreachable()
 }
 
+/// What a transfer to disk is for: each has a partial file of its own, so a copy and a save of the
+/// same file at once never write the same one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiskPurpose {
+  /// The user saves the file.
+  Save,
+  /// A copy for another app ([`Client::start_file_copy`]).
+  #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+  Copy,
+}
+
 /// The transfer of a [`DiskDownload`]: natively ranged into a partial file, in the browser whole.
 #[cfg(not(target_arch = "wasm32"))]
 type DiskTransfer = disk_downloads::RangedDownload;
@@ -2194,12 +2237,18 @@ pub(super) fn is_status(error: &ApiError, status: u16) -> bool {
 }
 
 /// Makes a sender-chosen file name safe to save: path separators and control characters become `_`
-/// and leading dots are dropped, so a file can't land outside the download folder or hide.
+/// and leading dots are dropped, so a file can't land outside the download folder or hide. So do
+/// the characters that reverse text ("invoice\u{202e}fdp.exe" reads as a PDF) and on Windows those
+/// a name can't have (`a.txt:b` would write a hidden stream of `a.txt`).
 fn sanitize_file_name(file_name: &str) -> String {
   let safe: String = file_name
     .chars()
     .map(|character| {
-      if matches!(character, '/' | '\\') || character.is_control() {
+      if matches!(character, '/' | '\\')
+        || character.is_control()
+        || is_text_direction_control(character)
+        || (cfg!(windows) && matches!(character, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+      {
         '_'
       } else {
         character
@@ -2215,6 +2264,12 @@ fn sanitize_file_name(file_name: &str) -> String {
     return format!("_{limited}");
   }
   limited.to_string()
+}
+
+/// Unicode's embeddings, overrides and isolates, which change the order the text around them is
+/// shown in.
+fn is_text_direction_control(character: char) -> bool {
+  matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Longest part of `text` that fits `max_bytes` without splitting a character.
@@ -2505,6 +2560,7 @@ mod tests {
     assert_eq!(sanitize_file_name("../../etc/passwd"), "_.._etc_passwd");
     assert_eq!(sanitize_file_name("a\\b/c.txt"), "a_b_c.txt");
     assert_eq!(sanitize_file_name("tab\there\u{7}\0.txt"), "tab_here__.txt");
+    assert_eq!(sanitize_file_name("invoice\u{202e}fdp.exe"), "invoice_fdp.exe");
     assert_eq!(sanitize_file_name("...hidden"), "hidden");
     assert_eq!(sanitize_file_name(".."), "file");
     assert_eq!(sanitize_file_name(""), "file");

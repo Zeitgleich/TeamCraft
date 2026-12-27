@@ -7,6 +7,8 @@
 //! again (issue #153, `client::disk_downloads`).
 
 use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
@@ -45,6 +47,9 @@ pub struct Downloads {
   /// Files being saved, with what stops their transfer: one transfer per file, so two never write
   /// the same partial file.
   saving: HashMap<AttachmentId, AbortHandle>,
+  /// Files being copied for another app: one copy per file at a time, for the same reason.
+  #[cfg(not(target_arch = "wasm32"))]
+  copying: Rc<RefCell<HashSet<AttachmentId>>>,
   /// What the user asked of downloads in the list, applied on the next [`Self::start_due`].
   controls: Vec<(AttachmentId, DownloadControl)>,
   /// Saved files to open or show, for the host (only an app with a desktop can).
@@ -65,7 +70,7 @@ pub struct Downloads {
 
 /// What a finished download leaves for the host.
 pub enum Finished {
-  /// A file for the viewer was handed to whoever asked for it.
+  /// A file for the viewer, or a copy, was handed to whoever asked for it.
   Viewed,
   /// A file to save; [`Downloads::finish`] records where it went.
   Saved {
@@ -109,6 +114,10 @@ pub struct OpenRequest {
 /// Called with the opened file (or why it couldn't be opened).
 pub type Deliver = Box<dyn FnOnce(Result<SecretBytes, String>)>;
 
+/// Called with where the copy is (or why there is none).
+#[cfg(not(target_arch = "wasm32"))]
+pub type DeliverCopy = Box<dyn FnOnce(Result<PathBuf, String>)>;
+
 /// Whether anybody still wants the result (the caller gave up: the row scrolled away, the viewer
 /// closed). A file nobody wants isn't started.
 pub type IsWanted = Box<dyn Fn() -> bool>;
@@ -146,6 +155,13 @@ enum Job {
     attachment: AttachmentId,
     target: DownloadTarget,
   },
+  /// A decrypted copy for another app ([`Downloads::copy_into`]).
+  #[cfg(not(target_arch = "wasm32"))]
+  Copy {
+    reference: AttachmentRef,
+    directory: PathBuf,
+    deliver: DeliverCopy,
+  },
 }
 
 impl Downloads {
@@ -157,6 +173,8 @@ impl Downloads {
       running: FuturesUnordered::new(),
       viewing: Rc::default(),
       saving: HashMap::new(),
+      #[cfg(not(target_arch = "wasm32"))]
+      copying: Rc::default(),
       controls: Vec::new(),
       opens: Vec::new(),
       is_open_check_due: false,
@@ -226,17 +244,24 @@ impl Downloads {
         *waiting = DownloadPriority::Now;
       }
     }
-    if job.is_urgent() {
-      // Behind other files the user opened, ahead of every preview.
-      let at = self
-        .waiting
-        .iter()
-        .position(|waiting| !waiting.is_urgent())
-        .unwrap_or(self.waiting.len());
-      self.waiting.insert(at, job);
-    } else {
-      self.waiting.push_back(job);
+    self.queue(job);
+  }
+
+  /// Queues a decrypted copy of a file in `directory`, under its own name made safe, for the host to
+  /// hand to another app (a file dragged out of a conversation, #208). The user waits for it, so it
+  /// goes ahead of the previews. It is streamed, whatever its size, and not one of the user's
+  /// downloads; the host deletes it. A file that is being copied already is refused.
+  #[cfg(not(target_arch = "wasm32"))]
+  pub fn copy_into(&mut self, reference: AttachmentRef, directory: PathBuf, deliver: DeliverCopy) {
+    if !self.copying.borrow_mut().insert(reference.attachment_id) {
+      deliver(Err("the file is being copied already".to_owned()));
+      return;
     }
+    self.queue(Job::Copy {
+      reference,
+      directory,
+      deliver,
+    });
   }
 
   /// Queues opening a video to play while it streams ([`crate::media_stream`]).
@@ -344,6 +369,24 @@ impl Downloads {
             Err(error) => deliver_all(delivers, Err(error)),
           }
         },
+        #[cfg(not(target_arch = "wasm32"))]
+        Job::Copy {
+          reference,
+          directory,
+          deliver,
+        } => {
+          let started = client.start_file_copy(&reference, directory).await;
+          let copying = Rc::clone(&self.copying);
+          self.running.push(Box::pin(async move {
+            let copied = match started {
+              Ok(download) => download.save().await,
+              Err(error) => Err(error),
+            };
+            copying.borrow_mut().remove(&reference.attachment_id);
+            deliver(copied.map(PathBuf::from).map_err(|error| error.to_string()));
+            Finished::Viewed
+          }));
+        },
         Job::Save {
           conversation,
           attachment,
@@ -422,6 +465,20 @@ impl Downloads {
 }
 
 impl Downloads {
+  /// Adds a job at its place: what the user waits for goes behind the same, ahead of the rest.
+  fn queue(&mut self, job: Job) {
+    if !job.is_urgent() {
+      self.waiting.push_back(job);
+      return;
+    }
+    let at = self
+      .waiting
+      .iter()
+      .position(|waiting| !waiting.is_urgent())
+      .unwrap_or(self.waiting.len());
+    self.waiting.insert(at, job);
+  }
+
   /// Queues a save unless the file is being saved or waits already.
   fn queue_save(&mut self, conversation: ConversationId, attachment: AttachmentId, target: DownloadTarget) {
     if self.saving.contains_key(&attachment) || self.waiting.iter().any(|job| job.saves(attachment)) {
@@ -562,14 +619,14 @@ impl Job {
     matches!(self, Self::Save { attachment: saved, .. } if *saved == attachment)
   }
 
+  /// The user waits for it.
   fn is_urgent(&self) -> bool {
-    matches!(
-      self,
-      Self::View {
-        priority: DownloadPriority::Now,
-        ..
-      }
-    )
+    match self {
+      Self::View { priority, .. } => *priority == DownloadPriority::Now,
+      Self::Save { .. } => false,
+      #[cfg(not(target_arch = "wasm32"))]
+      Self::Copy { .. } => true,
+    }
   }
 
   fn views(&self, attachment: AttachmentId) -> bool {
@@ -695,12 +752,34 @@ mod tests {
     assert!(delivers.iter().all(|waiter| !(waiter.is_wanted)()));
   }
 
+  #[cfg(not(target_arch = "wasm32"))]
+  #[test]
+  fn a_copy_goes_ahead_of_the_previews_and_is_made_once_at_a_time() {
+    let mut downloads = Downloads::new(2);
+    downloads.view(file(1), DownloadPriority::Background, ignore());
+    downloads.view(file(2), DownloadPriority::Now, ignore());
+    downloads.copy_into(file(3), PathBuf::from("/copies"), Box::new(|_| {}));
+    assert_eq!(waiting(&downloads), [2, 3, 1]);
+
+    let refused = Rc::new(RefCell::new(false));
+    let probe = refused.clone();
+    downloads.copy_into(
+      file(3),
+      PathBuf::from("/copies"),
+      Box::new(move |copied| *probe.borrow_mut() = copied.is_err()),
+    );
+    assert!(*refused.borrow());
+    assert_eq!(waiting(&downloads), [2, 3, 1]);
+  }
+
   fn waiting(downloads: &Downloads) -> Vec<i64> {
     downloads
       .waiting
       .iter()
       .filter_map(|job| match job {
         Job::View { reference, .. } => Some(reference.attachment_id.snowflake().get()),
+        #[cfg(not(target_arch = "wasm32"))]
+        Job::Copy { reference, .. } => Some(reference.attachment_id.snowflake().get()),
         Job::Save { .. } => None,
       })
       .collect()

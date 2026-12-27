@@ -6,7 +6,9 @@
 
 use crate::common;
 
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,10 +20,11 @@ use teamcraft_client_api::backend::ChatBackend;
 use teamcraft_core::ClientSettings;
 use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::client::disk_downloads::{DownloadStatus, download_record, download_records};
-use teamcraft_core::client::files::UploadRetrySettings;
+use teamcraft_core::client::files::{UploadRetrySettings, attachments_of};
 use teamcraft_core::clock::ManualClock;
 use teamcraft_core::downloads::{DownloadControl, Downloads, OpenRequest};
 use teamcraft_core::retry::JitterMode;
+use teamcraft_core::store::{LocalStore, MessageFilter};
 use teamcraft_proto::{AttachmentId, ConversationId, MessageId};
 
 const MIB: u64 = 1024 * 1024;
@@ -396,6 +399,67 @@ async fn the_open_when_done_mark_can_be_taken_back_and_a_cancel_drops_it() {
   assert!(downloads.take_opens().is_empty(), "a cancel drops the mark");
 }
 
+#[tokio::test]
+async fn a_copy_for_another_app_is_no_download_of_the_users() {
+  let mut setup = Setup::new("copy").await;
+  let folder = setup.directory.join("dragged");
+  let mut downloads = Downloads::new(1);
+
+  let copy = setup.copy(&mut downloads, "archive.bin", &folder).await.unwrap();
+
+  assert_eq!(copy, folder.join("archive.bin"));
+  assert!(std::fs::read(&copy).unwrap() == sample(), "the copy is whole");
+  assert_eq!(setup.partial_files(), 0);
+  assert!(download_records(setup.bob.client.store()).unwrap().is_empty());
+  assert_eq!(
+    setup.transfer(),
+    FileTransfer::Remote,
+    "the card still offers to save it"
+  );
+}
+
+#[tokio::test]
+async fn a_copy_never_leaves_its_folder_whatever_its_sender_named_it() {
+  let mut setup = Setup::new("copy-names").await;
+  let folder = setup.directory.join("dragged");
+  let mut downloads = Downloads::new(1);
+  for name in [
+    "../../outside.txt",
+    "/etc/outside.txt",
+    "..",
+    ".",
+    "",
+    "a\0b.txt",
+    "invoice\u{202e}fdp.exe",
+    "line\nbreak.txt",
+  ] {
+    let copy = setup.copy(&mut downloads, name, &folder).await.unwrap();
+    assert_eq!(copy.parent(), Some(folder.as_path()), "{name:?} left the folder");
+    let kept = copy.file_name().unwrap().to_str().unwrap();
+    assert!(
+      !kept.is_empty()
+        && !kept
+          .chars()
+          .any(|c| c.is_control() || c == '\u{202e}' || c == '/'),
+      "{name:?} became {kept:?}"
+    );
+  }
+}
+
+#[tokio::test]
+async fn a_tampered_blob_is_never_copied() {
+  let mut setup = Setup::new("copy-tampered").await;
+  setup.server.tamper_blobs();
+  let folder = setup.directory.join("dragged");
+  let mut downloads = Downloads::new(1);
+
+  assert!(setup.copy(&mut downloads, "archive.bin", &folder).await.is_err());
+
+  let left = std::fs::read_dir(&folder).map(Iterator::count).unwrap_or(0);
+  assert_eq!(left, 0, "no plaintext left");
+  assert_eq!(setup.partial_files(), 0);
+}
+
 /// Alice sends Bob a file of [`FILE_BYTES`]; Bob's downloads go into a folder of their own.
 struct Setup {
   server: FakeServer,
@@ -490,6 +554,29 @@ impl Setup {
       let finished = downloads.next_finished().await;
       Downloads::finish(&mut self.bob.client, finished);
     }
+  }
+
+  /// Copies the file into `folder` as if its sender had named it `name`.
+  async fn copy(&mut self, downloads: &mut Downloads, name: &str, folder: &Path) -> Result<PathBuf, String> {
+    let message = self
+      .bob
+      .client
+      .store()
+      .messages(self.channel, MessageFilter::All)
+      .unwrap();
+    let mut reference = message
+      .iter()
+      .flat_map(|message| attachments_of(&message.content))
+      .find(|file| file.attachment_id == self.attachment)
+      .unwrap()
+      .clone();
+    name.clone_into(&mut reference.file_name);
+    let copied = Rc::new(RefCell::new(None));
+    let result = Rc::clone(&copied);
+    let deliver = Box::new(move |outcome| *result.borrow_mut() = Some(outcome));
+    downloads.copy_into(reference, folder.to_owned(), deliver);
+    self.run(downloads).await;
+    copied.take().unwrap()
   }
 
   fn status(&self) -> DownloadStatus {
