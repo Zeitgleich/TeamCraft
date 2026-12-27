@@ -54,6 +54,14 @@ final class GoldenWireTests: XCTestCase {
     assertUnread(Self.unreadCalendar, unread)
   }
 
+  /// An enum falls back and a number can be optional, so these are checked by value.
+  func testTheWhyOfAMissingFileIsRead() throws {
+    let messages = Wire.decode(ChatAnswer.self, from: try text("answers/messages"))?.messages
+    XCTAssertEqual(messages?.first { $0.id == "11" }?.placeholder, .empty)
+    let extras = Wire.decode(ChatAnswer.self, from: try text("answers/message_extras"))?.extras
+    XCTAssertEqual(extras?.first?.files?.last?.transfer.limitBytes, 1_048_576)
+  }
+
   func testANewerCoreIsStillRead() throws {
     for name in try names("newer") {
       XCTAssertNotNil(Wire.decode(ChatAnswer.self, from: try text("newer/\(name)")), name)

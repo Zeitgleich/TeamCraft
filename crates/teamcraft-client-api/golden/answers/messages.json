@@ -120,7 +120,7 @@
       "maybe_thread": "9",
       "mentions_me": true,
       "pending_id": "4611686018427387905",
-      "placeholder": "waiting",
+      "placeholder": "empty",
       "poll": {
         "are_results_shown": false,
         "can_close": true,
