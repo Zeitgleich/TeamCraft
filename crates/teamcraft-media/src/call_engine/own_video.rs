@@ -26,7 +26,7 @@ impl CallEngine {
   /// Starts publishing a video track under the driver's `publication` id, which must be unused in
   /// this call (a counter does); a reused one is logged and ignored.
   /// [`CallEngineEvent::VideoPublished`] brings the stream id, with `publication` in the track's
-  /// `maybe_publication_id` ([`OwnPublication`] follows it). Screen shares use one layer (no
+  /// `maybe_publication_id` ([`super::OwnPublication`] follows it). Screen shares use one layer (no
   /// simulcast).
   pub fn publish_video(
     &mut self,

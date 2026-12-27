@@ -17,6 +17,9 @@
 //! numbering, own tracks, subscriptions, mute state), starts DAVE over with a new key package and
 //! reconciles everything else with the SFU's fresh `joined` (ARCHITECTURE.md §6.5). Video layers
 //! of own tracks follow the uplink estimate, so audio keeps flowing when bandwidth drops.
+//!
+//! This file holds the state, joining and rejoining, the signaling events and the own sound; each
+//! other job is an `impl CallEngine` in a module of its own.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
