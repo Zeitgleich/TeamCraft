@@ -492,6 +492,17 @@ pub trait ServerApi {
     calendar: teamcraft_proto::CalendarId,
     user: UserId,
   ) -> impl Future<Output = Result<(), ApiError>>;
+  /// `PUT /calendars/{id}/team-share`: offers the caller's calendar to everyone in the team.
+  fn set_calendar_team_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    request: &teamcraft_proto::SetCalendarTeamShareRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `DELETE /calendars/{id}/team-share`: ends the offer with the access it gave.
+  fn end_calendar_team_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+  ) -> impl Future<Output = Result<(), ApiError>>;
   /// `PUT /calendars/{id}/objects/{event_id}`.
   fn put_calendar_object(
     &self,

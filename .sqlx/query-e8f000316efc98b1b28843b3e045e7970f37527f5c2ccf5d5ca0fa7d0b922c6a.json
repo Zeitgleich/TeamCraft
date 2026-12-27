@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT level, is_through_team FROM calendar_shares WHERE calendar_id = $1 AND user_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "level",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendar_shares",
+            "name": "level"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "is_through_team",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "calendar_shares",
+            "name": "is_through_team"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e8f000316efc98b1b28843b3e045e7970f37527f5c2ccf5d5ca0fa7d0b922c6a"
+}

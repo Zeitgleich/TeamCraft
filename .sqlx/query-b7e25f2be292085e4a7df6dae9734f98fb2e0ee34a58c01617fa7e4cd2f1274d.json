@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM calendar_share_requests WHERE calendar_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b7e25f2be292085e4a7df6dae9734f98fb2e0ee34a58c01617fa7e4cd2f1274d"
+}

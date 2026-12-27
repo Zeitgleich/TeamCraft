@@ -880,7 +880,7 @@ pub fn calendar_views(store: &impl LocalStore, me: UserId) -> Result<Vec<Calenda
         is_waiting_for_access: calendar.is_waiting_for_access,
         maybe_protection_notice: calendar.maybe_protection_notice.clone(),
         maybe_readable_by: calendar.maybe_readable_by,
-        maybe_sharing: crate::client::calendar_sharing_view(store, &calendar)?,
+        maybe_sharing: crate::client::calendar_sharing_view(store, &calendar, &data)?,
       })
     })
     .collect::<Result<_, CoreError>>()?;
@@ -1942,6 +1942,7 @@ mod tests {
       maybe_owner_user_id: None,
       maybe_share_level: None,
       shares: Vec::new(),
+      maybe_team_share: None,
     })
   }
 

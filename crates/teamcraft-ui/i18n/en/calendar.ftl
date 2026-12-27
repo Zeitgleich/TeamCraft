@@ -456,6 +456,8 @@ calendar-shared-with = { $count ->
     [one] Shared with 1 person
    *[other] Shared with { $count } people
 }
+calendar-shared-with-team = Shared with everyone in the team
+calendar-shared-empty = No shared calendars yet.
 calendar-people-open = Share…
 calendar-people-title = Share “{ $name }”
 calendar-people-chosen = People to share with
@@ -466,6 +468,16 @@ calendar-people-level-read = All details
 calendar-people-level-edit = Edit
 calendar-people-share = Share
 calendar-people-hint = Everyone with access sees all entries, including past ones. Once shared, the calendar can't be used in other apps.
+calendar-people-team = Everyone in the team
+calendar-people-level-none = No access
+calendar-people-team-hint = Team members can add this calendar themselves. Guests can't.
+calendar-people-team-waiting = Not available yet. TeamCraft keeps trying.
+calendar-people-team-end-question = { $count ->
+    [one] 1 person who added this calendar loses access.
+   *[other] { $count } people who added this calendar lose access.
+}
+calendar-people-team-end = Remove access
+calendar-people-through-team = Added through “Everyone in the team”
 calendar-people-access = People with access
 calendar-people-remove = Remove access for { $name }
 calendar-people-no-device = Gets access after the next sign-in.
@@ -476,6 +488,17 @@ calendar-people-entries-wait = Some existing entries aren't shared yet. TeamCraf
 calendar-people-in-apps = This calendar is shared with other apps. Stop that first to share it with people.
 calendar-people-gone = This calendar no longer exists.
 calendar-connect-shared-with-people = Calendars that are or were shared with people can't be used in other apps.
+calendar-offers-title = Add shared calendar
+calendar-offers-hint = Calendars your colleagues share with everyone in the team.
+calendar-offers-loading = Loading…
+calendar-offers-failed = The calendars couldn't be loaded.
+calendar-offers-empty = No calendars to add.
+calendar-offers-more = Show more
+calendar-offers-add = Add
+calendar-offers-add-of = Add the calendar of { $name }
+calendar-offers-cancel-of = Cancel the request to { $name }
+calendar-offers-requested = Requested. Appears once the owner is online.
+calendar-offers-added = Added
 calendar-leave = Remove calendar
 calendar-leave-question = Remove this calendar?
 calendar-leave-consequences = You lose access until the owner shares it with you again.

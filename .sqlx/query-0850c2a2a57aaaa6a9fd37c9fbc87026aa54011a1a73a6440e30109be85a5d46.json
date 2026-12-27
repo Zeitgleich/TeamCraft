@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"all!\", COALESCE(bool_or(user_id = $2), false) AS \"is_known!\" FROM (\n           SELECT user_id FROM calendar_shares WHERE calendar_id = $1\n           UNION SELECT user_id FROM calendar_share_requests WHERE calendar_id = $1\n         ) AS held",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "all!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "is_known!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "0850c2a2a57aaaa6a9fd37c9fbc87026aa54011a1a73a6440e30109be85a5d46"
+}

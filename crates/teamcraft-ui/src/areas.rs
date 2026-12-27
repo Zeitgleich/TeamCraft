@@ -36,6 +36,7 @@ use crate::components::admin_console::AdminConsole;
 use crate::components::bookmarks::BookmarksDialog;
 use crate::components::calendar_colleagues::OpenColleaguesDialog;
 use crate::components::calendar_connect::CalendarConnectDialog;
+use crate::components::calendar_offers::CalendarOffersDialog;
 use crate::components::calendar_share::CalendarShareDialog;
 use crate::components::calendar_sidebar::CalendarSidebar;
 use crate::components::calendar_view::CalendarArea;
@@ -273,6 +274,8 @@ areas! {
   member calendar_connect(maybe_calendar: Option<teamcraft_proto::CalendarId>) => calendar: view! { <CalendarConnectDialog maybe_calendar=maybe_calendar /> };
   /// "Share calendar" with people (docs/calendar.md §5.4).
   member calendar_share(calendar: teamcraft_proto::CalendarId) => calendar: view! { <CalendarShareDialog calendar=calendar /> };
+  /// "Add shared calendar": what colleagues offer to everyone in the team (docs/calendar.md §5.4).
+  member calendar_offers(_unit: ()) => calendar: view! { <CalendarOffersDialog /> };
   /// "Open a colleague's calendar" (docs/calendar.md §6.3).
   member calendar_colleagues(_unit: ()) => calendar: view! { <OpenColleaguesDialog /> };
   member schedule_meeting(_unit: ()) => meetings: view! { <ScheduleMeetingDialog /> };

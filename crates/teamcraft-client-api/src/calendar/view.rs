@@ -99,6 +99,9 @@ pub enum CalendarSharingView {
   Mine {
     people: Vec<SharedPersonView>,
     entries: SharedEntries,
+    /// Everyone in the team may add the calendar.
+    #[serde(rename = "team", default, skip_serializing_if = "Option::is_none")]
+    maybe_team: Option<TeamShareView>,
   },
   /// Somebody shares theirs with the user.
   WithMe { owner: UserId },
@@ -112,6 +115,18 @@ pub struct SharedPersonView {
   pub user_id: UserId,
   pub level: CalendarShareLevel,
   pub state: SharedPersonState,
+  /// They added a calendar offered to everyone in the team: their level is the offer's.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_through_team: bool,
+}
+
+/// A calendar the user offers to everyone in the team.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamShareView {
+  pub level: CalendarShareLevel,
+  /// Decided, and nobody can add the calendar yet.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub is_pending: bool,
 }
 
 /// Where somebody's access to a shared calendar stands.
@@ -763,6 +778,16 @@ pub enum CalendarCommand {
     calendar: CalendarId,
     user: UserId,
   },
+  /// Lets everyone in the team add an own personal calendar, or changes the level of the offer and
+  /// of everybody who added it (docs/calendar.md §5.4). Fails while offline.
+  OfferToTeam {
+    calendar: CalendarId,
+    level: CalendarShareLevel,
+  },
+  /// Ends the offer and the access of everybody who added the calendar; finished later when offline.
+  EndTeamOffer {
+    calendar: CalendarId,
+  },
   /// Gives up a calendar somebody shares with the user.
   LeaveCalendar {
     calendar: CalendarId,
@@ -841,6 +866,8 @@ impl std::fmt::Debug for CalendarCommand {
       Self::ConfirmReadable { .. } => "ConfirmReadable",
       Self::ShareCalendar { .. } => "ShareCalendar",
       Self::WithdrawShare { .. } => "WithdrawShare",
+      Self::OfferToTeam { .. } => "OfferToTeam",
+      Self::EndTeamOffer { .. } => "EndTeamOffer",
       Self::LeaveCalendar { .. } => "LeaveCalendar",
       Self::SetSettings { .. } => "SetSettings",
       Self::SetEntryReminders { .. } => "SetEntryReminders",

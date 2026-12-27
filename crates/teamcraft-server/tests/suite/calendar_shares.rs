@@ -1,4 +1,4 @@
-//! Personal calendars shared with single people, against a real server and Postgres
+//! Personal calendars shared with people of the team, against a real server and Postgres
 //! (docs/calendar.md §5.4, issue #2565): what each level may do, which form a write needs, how access
 //! ends, and that nobody but the owner decides about it. The apps don't trust any of this; they
 //! decide by the owner's signed list.
@@ -417,6 +417,226 @@ mod ending {
   }
 }
 
+/// A calendar offered to everyone in the team: what the offer alone gives (nothing), who may ask for
+/// it, and what ends with it.
+mod team_offers {
+  use super::*;
+
+  #[tokio::test]
+  async fn whoever_asks_waits_for_the_owner_and_loses_it_with_the_offer() {
+    let app = app!();
+    let scene = scene(&app).await;
+    // Asked for before it is offered: as if there were no such calendar.
+    let early = scene.ask(&app, &scene.sam).await;
+    assert_eq!(early.status, StatusCode::NOT_FOUND, "{}", early.body);
+    let through_nothing = scene.answer(&app, &scene.sam, "read").await;
+    assert_eq!(through_nothing.status, StatusCode::CONFLICT);
+    scene.offer(&app, "read").await;
+
+    let offers = scene.offers(&app, &scene.sam).await;
+    assert_eq!(offers.len(), 1, "{offers:?}");
+    assert_eq!(offers[0]["calendar_id"], scene.calendar.as_str());
+    assert_eq!(offers[0]["owner"]["id"], scene.olga.id.as_str());
+    assert_eq!(offers[0]["level"], "read");
+    assert!(offers[0]["is_requested"].is_null());
+    for (person, why) in [(&scene.olga, "the owner"), (&scene.rita, "who has it")] {
+      assert!(
+        scene.offers(&app, person).await.is_empty(),
+        "{why} isn't offered it"
+      );
+    }
+    let guests = app.get(&scene.gina.user, "/calendar-offers").await;
+    assert_eq!(guests.status, StatusCode::FORBIDDEN, "{}", guests.body);
+    let guests = scene.ask(&app, &scene.gina).await;
+    assert_eq!(guests.status, StatusCode::FORBIDDEN, "{}", guests.body);
+
+    // Asking gives nothing yet; the owner's devices hear of it.
+    let mut socket = ws::connect(&app, &scene.olga.user, &scene.olga.device).await;
+    for _ in 0..2 {
+      let asked = scene.ask(&app, &scene.sam).await;
+      assert_eq!(asked.status, StatusCode::NO_CONTENT, "{}", asked.body);
+    }
+    let events = ws::events(&mut socket, Duration::from_millis(500)).await;
+    let updates = events
+      .iter()
+      .filter(|event| matches!(event, GatewayEvent::CalendarUpdate { .. }))
+      .count();
+    assert_eq!(updates, 1, "asking again changes nothing");
+    assert_eq!(scene.listed(&app, &scene.sam).await, None);
+    let read = app
+      .get(&scene.sam.user, &format!("/calendars/{}/objects", scene.calendar))
+      .await;
+    assert_eq!(read.status, StatusCode::NOT_FOUND, "{}", read.body);
+    assert!(!scene.group_members(&app).await.contains(&scene.sam.id));
+    assert_eq!(scene.offers(&app, &scene.sam).await[0]["is_requested"], true);
+    let mine = scene.listed(&app, &scene.olga).await.unwrap();
+    assert_eq!(
+      mine["team_share"],
+      json!({"level": "read", "requests": [scene.sam.id]})
+    );
+    let readers = scene.listed(&app, &scene.rita).await.unwrap();
+    assert!(readers["team_share"].is_null(), "the owner's business: {readers}");
+
+    let let_in = scene.answer(&app, &scene.sam, "read").await;
+    assert_eq!(let_in.status, StatusCode::OK, "{}", let_in.body);
+    assert_eq!(let_in.body["team_share"], json!({"level": "read"}));
+    assert_eq!(
+      scene.listed(&app, &scene.sam).await.unwrap()["share_level"],
+      "read"
+    );
+    assert!(scene.offers(&app, &scene.sam).await.is_empty());
+
+    // The level of the offer is the level of everybody who came through it, and of nobody else.
+    scene.offer(&app, "edit").await;
+    assert_eq!(
+      scene.listed(&app, &scene.sam).await.unwrap()["share_level"],
+      "edit"
+    );
+    assert_eq!(
+      scene.listed(&app, &scene.rita).await.unwrap()["share_level"],
+      "read"
+    );
+
+    let path = format!("/calendars/{}/team-share", scene.calendar);
+    for _ in 0..2 {
+      let ended = app.delete(&scene.olga.user, &path).await;
+      assert_eq!(ended.status, StatusCode::NO_CONTENT, "{}", ended.body);
+    }
+    assert_eq!(scene.listed(&app, &scene.sam).await, None);
+    let write = scene.put(&app, &scene.sam, EVENT_A, 0).await;
+    assert_eq!(write.status, StatusCode::NOT_FOUND, "{}", write.body);
+    let members = scene.group_members(&app).await;
+    assert!(!members.contains(&scene.sam.id) && members.contains(&scene.rita.id));
+    assert!(scene.listed(&app, &scene.rita).await.is_some());
+    app.stop().await;
+  }
+
+  /// Named by the owner afterwards, somebody who came through the offer keeps their access.
+  #[tokio::test]
+  async fn a_share_of_ones_own_outlives_the_offer() {
+    let app = app!();
+    let scene = scene(&app).await;
+    scene.offer(&app, "read").await;
+    scene.ask(&app, &scene.sam).await;
+    scene.answer(&app, &scene.sam, "read").await;
+    scene.share(&app, &scene.sam, "read").await;
+    let path = format!("/calendars/{}/team-share", scene.calendar);
+    app.delete(&scene.olga.user, &path).await;
+    assert!(scene.listed(&app, &scene.sam).await.is_some());
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn a_request_can_be_taken_back_and_goes_with_the_account() {
+    let app = app!(|settings| settings.limits.max_calendar_shares = 3);
+    let scene = scene(&app).await;
+    scene.offer(&app, "read").await;
+    scene.ask(&app, &scene.sam).await;
+    // Rita, Ed and Sam's request are three.
+    let full = scene.ask(&app, &scene.bob).await;
+    assert_eq!(full.status, StatusCode::CONFLICT, "{}", full.body);
+    assert_eq!(full.body["error_code"], "calendar_limit");
+
+    let path = format!("/calendars/{}/share-request", scene.calendar);
+    for _ in 0..2 {
+      let cancelled = app.delete(&scene.sam.user, &path).await;
+      assert_eq!(cancelled.status, StatusCode::NO_CONTENT, "{}", cancelled.body);
+    }
+    assert_eq!(scene.requests(&app).await, json!(null));
+    scene.ask(&app, &scene.bob).await;
+    assert_eq!(scene.requests(&app).await, json!([scene.bob.id]));
+    sqlx_exec(
+      &app,
+      &format!(
+        "UPDATE users SET deactivated_at = now() WHERE id = {}",
+        scene.bob.id
+      ),
+    )
+    .await;
+    assert_eq!(scene.requests(&app).await, json!(null));
+    // A deactivated owner offers nothing.
+    sqlx_exec(
+      &app,
+      &format!(
+        "UPDATE users SET deactivated_at = now() WHERE id = {}",
+        scene.olga.id
+      ),
+    )
+    .await;
+    assert!(scene.offers(&app, &scene.sam).await.is_empty());
+    assert_eq!(scene.ask(&app, &scene.sam).await.status, StatusCode::NOT_FOUND);
+    app.stop().await;
+  }
+
+  #[tokio::test]
+  async fn only_the_owner_offers_a_shared_calendar() {
+    let app = app!();
+    let scene = scene(&app).await;
+    let path = format!("/calendars/{}/team-share", scene.calendar);
+    let level = json!({"level": "read"});
+    for (person, status) in [
+      (&scene.ed, StatusCode::FORBIDDEN),
+      (&scene.sam, StatusCode::NOT_FOUND),
+      (&scene.bob, StatusCode::NOT_FOUND),
+      (&scene.gina, StatusCode::NOT_FOUND),
+    ] {
+      let name = &person.user.username;
+      let set = app.put(&person.user, &path, level.clone()).await;
+      assert_eq!(set.status, status, "{name}: {}", set.body);
+      let ended = app.delete(&person.user, &path).await;
+      assert_eq!(ended.status, status, "{name}: {}", ended.body);
+    }
+    let unknown = app.put(&scene.olga.user, &path, json!({"level": "titles"})).await;
+    assert_eq!(unknown.status, StatusCode::BAD_REQUEST);
+    let unshared = personal_calendar(&app, &scene.olga.user).await;
+    let no_group = app
+      .put(
+        &scene.olga.user,
+        &format!("/calendars/{unshared}/team-share"),
+        level,
+      )
+      .await;
+    assert_eq!(no_group.status, StatusCode::CONFLICT, "{}", no_group.body);
+    app.stop().await;
+  }
+
+  /// Pages by the owners' names, each calendar once.
+  #[tokio::test]
+  async fn offers_come_in_pages() {
+    let app = app!();
+    let scene = scene(&app).await;
+    scene.offer(&app, "read").await;
+    for name in ["Zoe", "adam", "Mia"] {
+      let owner = person(&app, member(&name.to_lowercase())).await;
+      sqlx_exec(
+        &app,
+        &format!("UPDATE users SET display_name = '{name}' WHERE id = {}", owner.id),
+      )
+      .await;
+      let calendar = personal_calendar(&app, &owner.user).await;
+      share_group(&app, &owner.user, &calendar).await;
+      let path = format!("/calendars/{calendar}/team-share");
+      let reply = app.put(&owner.user, &path, json!({"level": "read"})).await;
+      assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    }
+    let mut names = Vec::new();
+    let mut path = "/calendar-offers?limit=2".to_owned();
+    loop {
+      let page = app.get(&scene.sam.user, &path).await;
+      for offer in page.body["offers"].as_array().unwrap() {
+        names.push(offer["owner"]["display_name"].as_str().unwrap().to_lowercase());
+      }
+      match page.body["next_after"].as_str() {
+        Some(after) => path = format!("/calendar-offers?limit=2&after={after}"),
+        None => break,
+      }
+    }
+    assert_eq!(names.len(), 4, "{names:?}");
+    assert!(names.is_sorted(), "{names:?}");
+    app.stop().await;
+  }
+}
+
 /// The owner signs again what somebody without the right wrote last, deletions included.
 #[tokio::test]
 async fn only_the_owner_signs_a_deletion_again() {
@@ -475,6 +695,36 @@ impl Scene {
     let path = format!("/calendars/{}/shares/{}", self.calendar, person.id);
     let reply = app.put(&self.olga.user, &path, json!({"level": level})).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+  }
+
+  /// Olga offers the calendar to everyone in the team.
+  async fn offer(&self, app: &TestApp, level: &str) {
+    let path = format!("/calendars/{}/team-share", self.calendar);
+    let reply = app.put(&self.olga.user, &path, json!({"level": level})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+  }
+
+  async fn ask(&self, app: &TestApp, person: &Person) -> Reply {
+    let path = format!("/calendars/{}/share-request", self.calendar);
+    app.put(&person.user, &path, json!({})).await
+  }
+
+  /// One of Olga's devices lets somebody in who asked.
+  async fn answer(&self, app: &TestApp, person: &Person, level: &str) -> Reply {
+    let path = format!("/calendars/{}/shares/{}", self.calendar, person.id);
+    let body = json!({"level": level, "is_through_team": true});
+    app.put(&self.olga.user, &path, body).await
+  }
+
+  async fn offers(&self, app: &TestApp, person: &Person) -> Vec<Value> {
+    let reply = app.get(&person.user, "/calendar-offers").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.body["offers"].as_array().unwrap().clone()
+  }
+
+  /// Who waits for the calendar.
+  async fn requests(&self, app: &TestApp) -> Value {
+    self.listed(app, &self.olga).await.unwrap()["team_share"]["requests"].clone()
   }
 
   /// The calendar as the person's list shows it.

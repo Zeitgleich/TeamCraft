@@ -1,15 +1,16 @@
 //! The fake server's calendars (docs/calendar.md §4, §5, §11): the server's rules for revisions,
 //! retries, tombstones and sync tokens, kept in memory for the core's tests.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use teamcraft_proto::{
   CalendarChangesResponse, CalendarDetails, CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind,
   CalendarObjectResponse, CalendarObjectWriteResponse, CalendarOccurrenceKey, CalendarPayload,
   CalendarProtection, CalendarResponse, CalendarShare, CalendarShareGroupResponse, CalendarShareLevel,
-  CalendarSyncToken, ChannelRole, ConversationId, ConversationKind, DeleteCalendarObjectRequest, DeviceId,
-  ErrorCode, GatewayEvent, HistoryPolicy, ListCalendarObjectsResponse, PutCalendarObjectRequest,
-  SetCalendarProtectionRequest, SpaceId, SpaceRole, UnixMillis, UpdateCalendarRequest, UserId, UserKind,
+  CalendarSyncToken, CalendarTeamShare, ChannelRole, ConversationId, ConversationKind,
+  DeleteCalendarObjectRequest, DeviceId, ErrorCode, GatewayEvent, HistoryPolicy, ListCalendarObjectsResponse,
+  PutCalendarObjectRequest, SetCalendarProtectionRequest, SetCalendarShareRequest, SpaceId, SpaceRole,
+  UnixMillis, UpdateCalendarRequest, UserId, UserKind,
 };
 
 use super::{FakeServer, FakeServerApi, State, calendars};
@@ -39,6 +40,9 @@ pub(super) struct Calendar {
   pub maybe_owner: Option<UserId>,
   /// Who the owner shares it with, as the server keeps it (docs/calendar.md §5.4).
   pub shares: BTreeMap<UserId, CalendarShareLevel>,
+  /// Who of them came through the offer to the team: gone with it.
+  pub joiners: BTreeSet<UserId>,
+  pub maybe_team_share: Option<CalendarTeamShare>,
   change_seq: u64,
   /// Tokens below this are refused with `calendar_sync_token_expired`.
   pruned_seq: u64,
@@ -102,6 +106,8 @@ impl Calendars {
         response: response.clone(),
         maybe_owner,
         shares: BTreeMap::new(),
+        joiners: BTreeSet::new(),
+        maybe_team_share: None,
         change_seq: 0,
         pruned_seq: 0,
         objects: BTreeMap::new(),
@@ -525,7 +531,7 @@ impl State {
     &mut self,
     id: CalendarId,
     user: UserId,
-    level: &CalendarShareLevel,
+    request: &SetCalendarShareRequest,
     me: UserId,
   ) -> Result<CalendarResponse, ApiError> {
     self.check_calendar_owner(id, me)?;
@@ -539,7 +545,19 @@ impl State {
     if self.calendars.get(id)?.response.maybe_conversation_id.is_none() {
       return Err(ApiError::status(409, ErrorCode::Conflict, "no share group yet"));
     }
-    self.force_calendar_share(id, user, Some(level.clone()));
+    let calendar = self.calendars.get_mut(id)?;
+    if request.is_through_team {
+      if calendar.maybe_team_share.is_none() {
+        return Err(ApiError::status(409, ErrorCode::Conflict, "not offered any more"));
+      }
+      calendar.joiners.insert(user);
+    } else {
+      calendar.joiners.remove(&user);
+    }
+    if let Some(offer) = &mut calendar.maybe_team_share {
+      offer.requests.retain(|asking| *asking != user);
+    }
+    self.force_calendar_share(id, user, Some(request.level.clone()));
     let rights = self.calendar_rights(id, me)?;
     Ok(self.calendars.get(id)?.response_for(me, rights))
   }
@@ -555,6 +573,48 @@ impl State {
     }
     self.force_calendar_share(id, user, None);
     Ok(())
+  }
+
+  pub(super) fn set_calendar_team_share(
+    &mut self,
+    id: CalendarId,
+    level: &CalendarShareLevel,
+    me: UserId,
+  ) -> Result<CalendarResponse, ApiError> {
+    self.check_calendar_owner(id, me)?;
+    let calendar = self.calendars.get_mut(id)?;
+    if calendar.response.maybe_conversation_id.is_none() {
+      return Err(ApiError::status(409, ErrorCode::Conflict, "no share group yet"));
+    }
+    match &mut calendar.maybe_team_share {
+      Some(offer) => offer.level = level.clone(),
+      none => {
+        *none = Some(CalendarTeamShare {
+          level: level.clone(),
+          requests: Vec::new(),
+        });
+      },
+    }
+    calendar.response.version += 1;
+    for joiner in calendar.joiners.clone() {
+      self.force_calendar_share(id, joiner, Some(level.clone()));
+    }
+    self.publish_calendar_by_id(id)?;
+    let rights = self.calendar_rights(id, me)?;
+    Ok(self.calendars.get(id)?.response_for(me, rights))
+  }
+
+  pub(super) fn end_calendar_team_share(&mut self, id: CalendarId, me: UserId) -> Result<(), ApiError> {
+    self.check_calendar_owner(id, me)?;
+    let calendar = self.calendars.get_mut(id)?;
+    if calendar.maybe_team_share.take().is_none() {
+      return Ok(());
+    }
+    calendar.response.version += 1;
+    for joiner in std::mem::take(&mut calendar.joiners) {
+      self.force_calendar_share(id, joiner, None);
+    }
+    self.publish_calendar_by_id(id)
   }
 
   /// Changes the server's copy and the group's member list with it, and tells everybody concerned.
@@ -640,6 +700,7 @@ impl Calendar {
           level: level.clone(),
         })
         .collect();
+      response.maybe_team_share = self.maybe_team_share.clone();
     } else {
       response.maybe_owner_user_id = self.maybe_owner;
       response.maybe_share_level = self.shares.get(&user).cloned();
@@ -724,6 +785,7 @@ pub(super) fn new_calendar(
     maybe_owner_user_id: None,
     maybe_share_level: None,
     shares: Vec::new(),
+    maybe_team_share: None,
   }
 }
 
@@ -848,6 +910,36 @@ impl FakeServer {
     maybe_level: Option<teamcraft_proto::CalendarShareLevel>,
   ) {
     self.lock().force_calendar_share(calendar, user, maybe_level);
+  }
+
+  /// Asks for a calendar offered to the team in `user`'s name; a hostile server does it for
+  /// somebody who didn't.
+  pub fn request_calendar_share(&self, calendar: teamcraft_proto::CalendarId, user: UserId) {
+    let mut state = self.lock();
+    if let Ok(stored) = state.calendars.get_mut(calendar)
+      && let Some(offer) = &mut stored.maybe_team_share
+    {
+      if !offer.requests.contains(&user) {
+        offer.requests.push(user);
+      }
+      stored.response.version += 1;
+    }
+    let _ = state.publish_calendar_by_id(calendar);
+  }
+
+  /// Offers a calendar to the team behind its owner's back, or ends the offer (`None`), as a hostile
+  /// server could.
+  pub fn force_calendar_team_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    maybe_offer: Option<CalendarTeamShare>,
+  ) {
+    let mut state = self.lock();
+    if let Ok(stored) = state.calendars.get_mut(calendar) {
+      stored.maybe_team_share = maybe_offer;
+      stored.response.version += 1;
+    }
+    let _ = state.publish_calendar_by_id(calendar);
   }
 
   /// The busy records `user`'s devices published, by source (docs/calendar.md §6.3).

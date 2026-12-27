@@ -9,6 +9,7 @@ use leptos::html;
 use leptos::prelude::*;
 use teamcraft_client_api::calendar::view::{
   CalendarCommand, CalendarSharingView, ProtectionView, SharedEntries, SharedPersonState, SharedPersonView,
+  TeamShareView,
 };
 use teamcraft_proto::{CalendarId, CalendarShareLevel, UserId};
 
@@ -25,6 +26,17 @@ use crate::state::use_app_state;
 
 /// The levels on offer, the weaker one first.
 const LEVELS: [CalendarShareLevel; 2] = [CalendarShareLevel::Read, CalendarShareLevel::Edit];
+
+/// The select's value for a calendar that isn't offered to everyone.
+const NO_ACCESS: &str = "none";
+
+/// How the calendar is shared, as the dialog shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sharing {
+  people: Vec<SharedPersonView>,
+  entries: SharedEntries,
+  maybe_team: Option<TeamShareView>,
+}
 
 #[component]
 pub fn CalendarShareDialog(calendar: CalendarId) -> impl IntoView {
@@ -56,8 +68,20 @@ pub fn CalendarShareDialog(calendar: CalendarId) -> impl IntoView {
   });
   let sharing = Memo::new(
     move |_| match maybe_view.get().and_then(|view| view.maybe_sharing) {
-      Some(CalendarSharingView::Mine { people, entries }) => (people, entries),
-      _ => (Vec::new(), SharedEntries::All),
+      Some(CalendarSharingView::Mine {
+        people,
+        entries,
+        maybe_team,
+      }) => Sharing {
+        people,
+        entries,
+        maybe_team,
+      },
+      _ => Sharing {
+        people: Vec::new(),
+        entries: SharedEntries::All,
+        maybe_team: None,
+      },
     },
   );
   // Whoever was picked here from the directory has a name before the workspace's list knows them.
@@ -78,6 +102,7 @@ pub fn CalendarShareDialog(calendar: CalendarId) -> impl IntoView {
           }
         >
           <ShareForm calendar=calendar sharing=sharing met=met />
+          <TeamAccess calendar=calendar sharing=sharing />
           <PeopleWithAccess calendar=calendar sharing=sharing met=met />
         </Show>
       </div>
@@ -92,26 +117,25 @@ pub fn CalendarShareDialog(calendar: CalendarId) -> impl IntoView {
 /// Picks people and their level, and gives them access. Needs the server: a failure stays here
 /// with the people picked.
 #[component]
-fn ShareForm(
-  calendar: CalendarId,
-  sharing: Memo<(Vec<SharedPersonView>, SharedEntries)>,
-  met: RwSignal<Vec<User>>,
-) -> impl IntoView {
+fn ShareForm(calendar: CalendarId, sharing: Memo<Sharing>, met: RwSignal<Vec<User>>) -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let chosen = RwSignal::new(Vec::<User>::new());
   let level = RwSignal::new(CalendarShareLevel::Read);
   let pending = PendingAction::new();
   let have_access = Signal::derive(move || {
-    sharing.with(|(people, _)| {
-      people
+    sharing.with(|sharing| {
+      sharing
+        .people
         .iter()
+        .filter(|person| !person.is_through_team)
         .map(|person| person.user_id)
         .collect::<HashSet<UserId>>()
     })
   });
   // A new picker, with an empty search, once everybody picked has access.
   let round = RwSignal::new(0_u32);
+  // Who added the calendar through the offer to the team can still be named here, to keep it.
   // Who got access leaves the picked ones, also when a later one of them failed.
   Effect::new(move |_| {
     let have_access = have_access.get();
@@ -181,18 +205,126 @@ fn ShareForm(
   }
 }
 
+/// Whether everyone in the team may add the calendar, and at which level. Taking the offer back
+/// asks first when people would lose the calendar.
 #[component]
-fn PeopleWithAccess(
-  calendar: CalendarId,
-  sharing: Memo<(Vec<SharedPersonView>, SharedEntries)>,
-  met: RwSignal<Vec<User>>,
-) -> impl IntoView {
+fn TeamAccess(calendar: CalendarId, sharing: Memo<Sharing>) -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let pending = PendingAction::new();
+  let is_confirming = RwSignal::new(false);
+  let maybe_team = Memo::new(move |_| sharing.with(|sharing| sharing.maybe_team.clone()));
+  let joiners = Memo::new(move |_| {
+    sharing.with(|sharing| {
+      sharing
+        .people
+        .iter()
+        .filter(|person| person.is_through_team)
+        .count()
+    })
+  });
+  let shown = move || {
+    maybe_team.with(|team| {
+      team
+        .as_ref()
+        .map_or_else(|| NO_ACCESS.to_owned(), |team| team.level.as_str().to_owned())
+    })
+  };
+  let select = NodeRef::<html::Select>::new();
+  // A pick that comes to nothing, refused or not confirmed, goes back to what stands.
+  Effect::new(move |_| {
+    let shown = shown();
+    if !pending.is_pending()
+      && !is_confirming.get()
+      && let Some(select) = select.get()
+    {
+      select.set_value(&shown);
+    }
+  });
+  let end = move || {
+    is_confirming.set(false);
+    pending.run(move || {
+      state.write(|backend| backend.calendar_command(CalendarCommand::EndTeamOffer { calendar }))
+    });
+  };
+  let pick = move |value: String| {
+    if value == NO_ACCESS {
+      if joiners.get_untracked() > 0 {
+        is_confirming.set(true);
+      } else {
+        end();
+      }
+      return;
+    }
+    let level = CalendarShareLevel::from(value);
+    pending.run(move || {
+      state.write(|backend| backend.calendar_command(CalendarCommand::OfferToTeam { calendar, level }))
+    });
+  };
+  let is_waiting = move || {
+    !pending.is_pending() && maybe_team.with(|team| team.as_ref().is_some_and(|team| team.is_pending))
+  };
+  view! {
+    <div class="cal-share-line cal-share-team">
+      <Icon name=IconName::Users />
+      <label class="cal-share-name" for="cal-share-team">{move || i18n.t("calendar-people-team")}</label>
+      <Show when=move || pending.is_pending() fallback=|| ()>
+        <span class="spinner" role="status" aria-label=move || i18n.t("action-running")></span>
+      </Show>
+      <select
+        id="cal-share-team"
+        node_ref=select
+        class="input"
+        aria-describedby="cal-share-team-hint"
+        prop:disabled=move || pending.is_pending() || is_confirming.get()
+        on:change=move |ev| pick(event_target_value(&ev))
+      >
+        <option value=NO_ACCESS>{move || i18n.t("calendar-people-level-none")}</option>
+        {LEVELS
+          .into_iter()
+          .map(|option| {
+            let key = level_key(&option);
+            view! { <option value=option.as_str().to_owned()>{move || i18n.t(key)}</option> }
+          })
+          .collect_view()}
+      </select>
+    </div>
+    <Show when=move || is_confirming.get() fallback=|| ()>
+      <div class="set-confirm" role="alertdialog" aria-labelledby="cal-share-team-question">
+        <p id="cal-share-team-question">{move || i18n.t_count("calendar-people-team-end-question", joiners.get())}</p>
+        <div class="set-confirm-actions">
+          <button type="button" class="btn btn-small" data-autofocus on:click=move |_| {
+            is_confirming.set(false);
+            request_animation_frame(|| focus_element("cal-share-team"));
+          }>{move || i18n.t("cancel")}</button>
+          <button type="button" class="btn btn-small btn-danger" on:click=move |_| {
+            end();
+            request_animation_frame(|| focus_element("cal-share-people"));
+          }>{move || i18n.t("calendar-people-team-end")}</button>
+        </div>
+      </div>
+    </Show>
+    <ShareFailure pending=pending />
+    <p class="hint" id="cal-share-team-hint">
+      {move || i18n.t(if is_waiting() { "calendar-people-team-waiting" } else { "calendar-people-team-hint" })}
+    </p>
+  }
+}
+
+#[component]
+fn PeopleWithAccess(calendar: CalendarId, sharing: Memo<Sharing>, met: RwSignal<Vec<User>>) -> impl IntoView {
   let i18n = use_i18n();
   let ids = Memo::new(move |_| {
-    sharing.with(|(people, _)| people.iter().map(|person| person.user_id).collect::<Vec<_>>())
+    sharing.with(|sharing| {
+      sharing
+        .people
+        .iter()
+        .map(|person| person.user_id)
+        .collect::<Vec<_>>()
+    })
   });
   let maybe_progress = Memo::new(move |_| {
-    sharing.with(|(people, entries)| {
+    sharing.with(|Sharing { people, entries, .. }| {
       let has_readers = people
         .iter()
         .any(|person| person.state != SharedPersonState::Withdrawing);
@@ -227,14 +359,20 @@ fn PeopleWithAccess(
 fn PersonRow(
   calendar: CalendarId,
   user: UserId,
-  sharing: Memo<(Vec<SharedPersonView>, SharedEntries)>,
+  sharing: Memo<Sharing>,
   met: RwSignal<Vec<User>>,
 ) -> impl IntoView {
   let state = use_app_state();
   let i18n = use_i18n();
   let pending = PendingAction::new();
   let person = Memo::new(move |_| {
-    sharing.with(|(people, _)| people.iter().find(|person| person.user_id == user).cloned())
+    sharing.with(|sharing| {
+      sharing
+        .people
+        .iter()
+        .find(|person| person.user_id == user)
+        .cloned()
+    })
   });
   let level = Signal::derive(move || {
     person
@@ -259,6 +397,9 @@ fn PersonRow(
   let level_label = move || i18n.t_with("calendar-people-level-of", &[("name", &name())]);
   let is_locked =
     Signal::derive(move || pending.is_pending() || access.get() == Some(SharedPersonState::Withdrawing));
+  // Their level is the offer's; it is changed there.
+  let is_through_team =
+    Memo::new(move |_| person.with(|person| person.as_ref().is_some_and(|person| person.is_through_team)));
   // Not while the change runs: then the state is on its way to the next one.
   let maybe_note = move || {
     if pending.is_pending() {
@@ -268,16 +409,16 @@ fn PersonRow(
       SharedPersonState::NoDevice => Some("calendar-people-no-device"),
       SharedPersonState::Granting => Some("calendar-people-granting"),
       SharedPersonState::Withdrawing => Some("calendar-people-withdrawing"),
+      SharedPersonState::Active if is_through_team.get() => Some("calendar-people-through-team"),
       SharedPersonState::Active | SharedPersonState::Unknown => None,
     }
   };
-  view! {
-    <li class="settings-member cal-share-person">
-      {move || maybe_user.get().map(|user| view! { <Avatar user=user size=AvatarSize::Small /> })}
-      <span class="member-name cal-share-name" translate="no" title=name>{name}</span>
-      <Show when=move || pending.is_pending() fallback=|| ()>
-        <span class="spinner" role="status" aria-label=move || i18n.t("action-running")></span>
-      </Show>
+  let controls = move || {
+    if is_through_team.get() {
+      return view! { <span class="muted-text">{move || i18n.t(level_key(&level.get()))}</span> }.into_any();
+    }
+    let level_id = level_id.clone();
+    view! {
       <label class="visually-hidden" for=level_id.clone()>{level_label}</label>
       <LevelSelect
         id=level_id
@@ -305,6 +446,17 @@ fn PersonRow(
       >
         <Icon name=IconName::Close />
       </button>
+    }
+    .into_any()
+  };
+  view! {
+    <li class="settings-member cal-share-person">
+      {move || maybe_user.get().map(|user| view! { <Avatar user=user size=AvatarSize::Small /> })}
+      <span class="member-name cal-share-name" translate="no" title=name>{name}</span>
+      <Show when=move || pending.is_pending() fallback=|| ()>
+        <span class="spinner" role="status" aria-label=move || i18n.t("action-running")></span>
+      </Show>
+      {controls}
       {move || maybe_note().map(|key| view! { <p class="settings-member-note hint">{move || i18n.t(key)}</p> })}
       <ShareFailure pending=pending />
     </li>
@@ -362,7 +514,7 @@ fn ShareFailure(pending: PendingAction) -> impl IntoView {
   }
 }
 
-fn level_key(level: &CalendarShareLevel) -> &'static str {
+pub(super) fn level_key(level: &CalendarShareLevel) -> &'static str {
   match level {
     CalendarShareLevel::Edit => "calendar-people-level-edit",
     CalendarShareLevel::Read | CalendarShareLevel::Unknown(_) => "calendar-people-level-read",

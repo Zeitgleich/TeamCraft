@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE calendars SET team_share_level = NULL, team_shared_at = NULL WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fcffc1b7a8608b1ab05a2ea6ae8b74a0c7e497866945236467f14e1a9ad5c456"
+}

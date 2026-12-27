@@ -7,13 +7,14 @@
 //! its last change and removals stay as tombstones; merging keeps the newer side per entry. Clocks
 //! of one user's devices are close enough for "last edit wins" on personal data.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use teamcraft_crypto::channel_anchor::AnchorFloor;
 use teamcraft_proto::synced_settings::StoredSettings;
 use teamcraft_proto::{
-  BackgroundId, Base64Bytes, ClientMessageId, ConversationId, MessageId, ThreadId, UserId,
+  BackgroundId, Base64Bytes, CalendarId, CalendarShareLevel, ClientMessageId, ConversationId, MessageId,
+  ThreadId, UserId,
 };
 
 use crate::reminder_store::merge_reminders;
@@ -169,11 +170,27 @@ pub struct AccountData {
   /// personal key any more, whatever the server lists.
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub calendar_share_groups: BTreeMap<String, ConversationId>,
+  /// The personal calendars the user offers to everyone in the team (docs/calendar.md §5.4), by
+  /// calendar ID: the user's own word, which the server's copy never stands in for. A removed entry
+  /// is kept for good, so a device that was away for long can't bring an ended offer back.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub calendar_team_offers: BTreeMap<String, Stamped<CalendarShareLevel>>,
+  /// Who has access to one of these calendars because they added it, keyed by [`team_joiner_key`]:
+  /// their level is the offer's, and their access ends with it.
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub calendar_team_joiners: BTreeMap<String, Stamped<TeamJoiner>>,
   /// The voice messages the user played (issue #204), with their own merge rule and bound. `None`
   /// until a device merged the account once: nothing counts as unplayed then. An older app drops
   /// the field on upload, and the next newer device puts it back.
   #[serde(rename = "voice_played", default, skip_serializing_if = "Option::is_none")]
   pub maybe_voice_played: Option<PlayedVoices>,
+}
+
+/// Somebody who added a personal calendar that is offered to everyone in the team.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamJoiner {
+  pub calendar_id: CalendarId,
+  pub user_id: UserId,
 }
 
 /// A personal calendar's newest verified protection switch, as the user's devices hold it.
@@ -291,6 +308,15 @@ pub struct Stamped<T> {
   pub updated_at_ms: i64,
   #[serde(default)]
   pub is_removed: bool,
+}
+
+impl<T> Stamped<T> {
+  /// Stamps a change made now. Later than the one it replaces, also on a device whose clock is
+  /// behind: the user changed what they saw.
+  fn restamp(&mut self, is_removed: bool, now_ms: i64) {
+    self.updated_at_ms = now_ms.max(self.updated_at_ms.saturating_add(1));
+    self.is_removed = is_removed;
+  }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,6 +443,8 @@ impl AccountData {
     for (calendar, theirs) in &other.calendar_share_groups {
       self.note_calendar_share_group(calendar, *theirs);
     }
+    merge_map(&mut self.calendar_team_offers, &other.calendar_team_offers);
+    merge_map(&mut self.calendar_team_joiners, &other.calendar_team_joiners);
     for (key, theirs) in &other.pruned_senders {
       let entry = self.pruned_senders.entry(key.clone()).or_insert(*theirs);
       entry.left_at_ms = entry.left_at_ms.max(theirs.left_at_ms);
@@ -524,6 +552,9 @@ impl AccountData {
         !entry.value.is_choice() && now_ms.saturating_sub(entry.updated_at_ms) >= TOMBSTONE_LIFETIME_MS;
       is_fresh(entry.is_removed, entry.updated_at_ms) && !is_spent_note
     });
+    self
+      .calendar_team_joiners
+      .retain(|_, entry| is_fresh(entry.is_removed, entry.updated_at_ms));
     self
       .pruned_senders
       .retain(|_, tombstone| is_fresh(true, tombstone.pruned_at_ms));
@@ -645,6 +676,82 @@ impl AccountData {
       return false;
     }
     self.calendar_share_groups.insert(calendar.to_owned(), group);
+    true
+  }
+
+  /// At which level the user offers a personal calendar to everyone in the team, if they do.
+  pub fn calendar_team_offer(&self, calendar: CalendarId) -> Option<&CalendarShareLevel> {
+    self
+      .calendar_team_offers
+      .get(&calendar.to_string())
+      .filter(|entry| !entry.is_removed)
+      .map(|entry| &entry.value)
+  }
+
+  /// Notes the user's offer, or that it ended (`None`); returns whether that changed anything.
+  pub fn note_calendar_team_offer(
+    &mut self,
+    calendar: CalendarId,
+    maybe_level: Option<CalendarShareLevel>,
+    now_ms: i64,
+  ) -> bool {
+    if self.calendar_team_offer(calendar) == maybe_level.as_ref() {
+      return false;
+    }
+    let entry = self
+      .calendar_team_offers
+      .entry(calendar.to_string())
+      .or_insert_with(|| Stamped {
+        value: CalendarShareLevel::Read,
+        updated_at_ms: i64::MIN,
+        is_removed: true,
+      });
+    entry.restamp(maybe_level.is_none(), now_ms);
+    if let Some(level) = maybe_level {
+      entry.value = level;
+    }
+    true
+  }
+
+  /// Who has access to the calendar because they added it.
+  pub fn calendar_team_joiners(&self, calendar: CalendarId) -> BTreeSet<UserId> {
+    self
+      .calendar_team_joiners
+      .values()
+      .filter(|entry| !entry.is_removed && entry.value.calendar_id == calendar)
+      .map(|entry| entry.value.user_id)
+      .collect()
+  }
+
+  /// Notes that `user` has access through the offer, or not (any more); returns whether that changed
+  /// anything.
+  pub fn note_calendar_team_joiner(
+    &mut self,
+    calendar: CalendarId,
+    user: UserId,
+    is_joined: bool,
+    now_ms: i64,
+  ) -> bool {
+    let key = team_joiner_key(calendar, user);
+    let was_joined = self
+      .calendar_team_joiners
+      .get(&key)
+      .is_some_and(|entry| !entry.is_removed);
+    if was_joined == is_joined {
+      return false;
+    }
+    self
+      .calendar_team_joiners
+      .entry(key)
+      .or_insert_with(|| Stamped {
+        value: TeamJoiner {
+          calendar_id: calendar,
+          user_id: user,
+        },
+        updated_at_ms: i64::MIN,
+        is_removed: true,
+      })
+      .restamp(!is_joined, now_ms);
     true
   }
 
@@ -1191,6 +1298,11 @@ pub fn draft_key(conversation: ConversationId, maybe_thread: Option<ThreadId>) -
 
 /// Per key, the entry with the later change wins; on a tie the removal wins (it is the safer
 /// outcome for personal data and keeps merging symmetric).
+/// The key of a [`TeamJoiner`].
+fn team_joiner_key(calendar: CalendarId, user: UserId) -> String {
+  format!("{calendar}/{user}")
+}
+
 fn merge_map<K: Ord + Clone, T: Clone>(
   local: &mut BTreeMap<K, Stamped<T>>,
   remote: &BTreeMap<K, Stamped<T>>,
@@ -1214,6 +1326,39 @@ mod tests {
   use teamcraft_proto::{Id, Snowflake};
 
   use super::*;
+
+  /// An offer that ended stays ended: against the copy of a device whose clock is ahead, and of one
+  /// that was away for longer than other removals are remembered.
+  #[test]
+  fn an_ended_team_offer_doesnt_come_back() {
+    let calendar = CalendarId::from_snowflake(Snowflake::new(7).unwrap());
+    let mut offered = AccountData::default();
+    assert!(offered.note_calendar_team_offer(calendar, Some(CalendarShareLevel::Edit), 5_000));
+    let mut ended = offered.clone();
+    assert!(ended.note_calendar_team_offer(calendar, None, 1_000));
+    assert!(!ended.note_calendar_team_offer(calendar, None, 2_000));
+    let much_later = 5_000 + 10 * TOMBSTONE_LIFETIME_MS;
+    ended.forget_tombstones(much_later);
+    ended.merge(&offered, much_later);
+    assert_eq!(ended.calendar_team_offer(calendar), None);
+    offered.merge(&ended, much_later);
+    assert_eq!(offered.calendar_team_offer(calendar), None);
+  }
+
+  #[test]
+  fn team_joiners_are_kept_per_calendar() {
+    let calendar = |raw: i64| CalendarId::from_snowflake(Snowflake::new(raw).unwrap());
+    let user = UserId::from_snowflake(Snowflake::new(70).unwrap());
+    let mut data = AccountData::default();
+    assert!(data.note_calendar_team_joiner(calendar(1), user, true, 10));
+    assert!(!data.note_calendar_team_joiner(calendar(1), user, true, 20));
+    assert_eq!(data.calendar_team_joiners(calendar(1)), BTreeSet::from([user]));
+    assert!(data.calendar_team_joiners(calendar(11)).is_empty());
+    let read = AccountData::from_bytes(&data.to_bytes().unwrap()).unwrap();
+    assert_eq!(read, data);
+    assert!(data.note_calendar_team_joiner(calendar(1), user, false, 30));
+    assert!(data.calendar_team_joiners(calendar(1)).is_empty());
+  }
 
   /// The account data keeps a reminder note as its JSON (every device merges it, a guest's too);
   /// the calendar decodes it, and a note of a newer version reads as unknown, not as an error.

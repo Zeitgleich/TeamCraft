@@ -23,6 +23,8 @@ mod calendar_retention;
 #[cfg(feature = "ui")]
 mod calendar_shares;
 #[cfg(feature = "ui")]
+mod calendar_team_shares;
+#[cfg(feature = "ui")]
 mod calendar_writes;
 #[cfg(feature = "ui")]
 mod calendars;

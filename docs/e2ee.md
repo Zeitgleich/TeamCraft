@@ -6089,6 +6089,11 @@ is refused, so such a group is never renamed, turned strict or made readable by 
 `ShareAccess::writer_standing` and `judge_share_writer` decide from this state alone whether an entry's
 writer could edit in the epoch it names, on top of `judge_team_writer`.
 
+A calendar offered to everyone in the team uses the same list and rules. That it is offered, at which
+level, and who came in through the offer are the owner's records in the account data (§6.4); the server
+only passes requests on. An owner's device grants one only to a member the signed roster vouches for and
+only while its own record says that the calendar is offered.
+
 **Edit rule** (calendar.md §4.2b, D6). The anchor also carries the calendar's edit rule (`everyone` or
 `creator_and_admins`), so changing it is a signed re-anchoring. Every entry names its creator inside the
 sealed, signed payload; under `creator_and_admins` a reader refuses a revision whose writer is neither

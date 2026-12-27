@@ -21,10 +21,10 @@ use teamcraft_proto::{
   Base64Bytes, CalendarChangesQuery, CalendarChangesResponse, CalendarDetails, CalendarEditRule,
   CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind, CalendarObjectResponse,
   CalendarObjectWriteResponse, CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse,
-  CalendarShare, CalendarShareLevel, CalendarSyncToken, ConversationId, CreatePersonalCalendarRequest,
-  CreateTeamCalendarRequest, DEFAULT_CALENDAR_PAGE_SIZE, DeleteCalendarObjectRequest, DeviceId, GatewayEvent,
-  ListCalendarObjectsQuery, ListCalendarObjectsResponse, ListCalendarsResponse,
-  MAX_CALENDAR_ACCESS_NAME_CHARS, MAX_CALENDAR_ANCHOR_BYTES, MAX_CALENDAR_PAGE_SIZE,
+  CalendarShare, CalendarShareLevel, CalendarSyncToken, CalendarTeamShare, ConversationId,
+  CreatePersonalCalendarRequest, CreateTeamCalendarRequest, DEFAULT_CALENDAR_PAGE_SIZE,
+  DeleteCalendarObjectRequest, DeviceId, GatewayEvent, ListCalendarObjectsQuery, ListCalendarObjectsResponse,
+  ListCalendarsResponse, MAX_CALENDAR_ACCESS_NAME_CHARS, MAX_CALENDAR_ANCHOR_BYTES, MAX_CALENDAR_PAGE_SIZE,
   MAX_CALENDAR_PROTECTION_RECORD_BYTES, MAX_SEALED_CALENDAR_DETAILS_BYTES, Permission,
   PutCalendarObjectRequest, SealedCalendarPayload, SetCalendarProtectionRequest, SpaceId,
   SpaceMembersGroupResponse, SpaceRole, UpdateCalendarRequest, UserId, UserKind, is_brand_hex_color,
@@ -758,7 +758,7 @@ pub(super) async fn rights(
 }
 
 /// A member account that isn't a guest by its role either: who reads whole-team calendars.
-fn is_workspace_member(caller: &AuthenticatedUser) -> bool {
+pub(super) fn is_workspace_member(caller: &AuthenticatedUser) -> bool {
   caller.user.kind == UserKind::Member && !is_guest(caller)
 }
 
@@ -1171,6 +1171,14 @@ pub(super) async fn response_for(
           level: share.level,
         })
         .collect();
+      response.maybe_team_share = state
+        .database
+        .calendar_team_share(calendar.id)
+        .await?
+        .map(|offer| CalendarTeamShare {
+          level: offer.level,
+          requests: offer.requests,
+        });
     },
     _ => {},
   }
@@ -1204,6 +1212,7 @@ fn calendar_response(calendar: &StoredCalendar, rights: CalendarRights) -> Calen
     maybe_owner_user_id: None,
     maybe_share_level: None,
     shares: Vec::new(),
+    maybe_team_share: None,
   }
 }
 

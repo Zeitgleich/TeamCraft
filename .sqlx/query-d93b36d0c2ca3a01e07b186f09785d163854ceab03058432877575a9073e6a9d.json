@@ -1,0 +1,73 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id, c.owner_user_id AS \"owner_user_id!\", c.team_share_level AS \"level!\",\n                c.team_shared_at AS \"offered_at!\",\n                EXISTS (SELECT 1 FROM calendar_share_requests r\n                          WHERE r.calendar_id = c.id AND r.user_id = $1) AS \"is_requested!\"\n         FROM calendars c JOIN users u ON u.id = c.owner_user_id\n         WHERE c.team_share_level IS NOT NULL AND c.archived_at IS NULL AND c.owner_user_id <> $1\n           AND u.kind = 'member' AND u.deactivated_at IS NULL\n           AND NOT EXISTS (SELECT 1 FROM calendar_shares s WHERE s.calendar_id = c.id AND s.user_id = $1)\n           AND ($2::bigint IS NULL OR (lower(u.display_name), c.id) > (\n             SELECT lower(o.display_name), a.id FROM calendars a JOIN users o ON o.id = a.owner_user_id\n               WHERE a.id = $2))\n         ORDER BY lower(u.display_name), c.id\n         LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "owner_user_id!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "owner_user_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "level!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "team_share_level"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "offered_at!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "calendars",
+            "name": "team_shared_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "is_requested!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "d93b36d0c2ca3a01e07b186f09785d163854ceab03058432877575a9073e6a9d"
+}
