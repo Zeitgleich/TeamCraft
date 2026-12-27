@@ -46,12 +46,14 @@
 //!   that message.
 
 mod editor;
+mod format;
 mod history;
 
 pub use editor::{
   COMPACT_ABOVE, FLUSH_IDLE_MS, FLUSH_MAX_WAIT_MS, Focus, MAX_SNAPSHOT_BYTES, Outgoing, PageEditor,
   SNAPSHOT_EVERY, Typed,
 };
+pub use format::{LinkAt, page_link};
 pub use history::{
   CanvasMark, CanvasOrigin, CanvasVersion, EDITING_WINDOW_MS, compaction, editors_since, marks, origin_of,
   page_at, versions,
@@ -301,14 +303,6 @@ impl Block {
       }
     }
     false
-  }
-
-  /// The address of the link at the start of the range, or before a caret.
-  pub fn link_at(&self, start: u32) -> Option<&str> {
-    self
-      .style_before(byte_offset(&self.text, start))
-      .or_else(|| self.style_at(byte_offset(&self.text, start)))
-      .and_then(|style| style.maybe_link.as_deref())
   }
 
   /// The mention that ends right before a caret at `caret` (UTF-16 units), as its range: what
@@ -1195,11 +1189,13 @@ fn replace(txn: &mut TransactionMut, text: &TextRef, edit: &TextEdit, new: &str)
 /// What new text replacing part of a formatted text gets: the formatting of what it replaces. `None`
 /// when nothing is replaced (typing takes the formatting around it) or the text has no formatting.
 /// A mention is never passed on (issue #2361): text typed over one, or right after one, is plain
-/// text with the rest of the formatting there.
+/// text with the rest of the formatting there. A link isn't to text typed right after it.
 fn replaced_attributes(txn: &TransactionMut, text: &TextRef, edit: &TextEdit) -> Option<Attrs> {
   let mut offset = 0;
-  let mut maybe_found = None;
+  let mut maybe_found: Option<Attrs> = None;
   let mut has_formatting = false;
+  // Typing right behind a link: whether the link goes on after the caret.
+  let mut is_link_ending = false;
   for chunk in text.diff(txn, YChange::identity) {
     let Out::Any(Any::String(piece)) = chunk.insert else {
       continue;
@@ -1212,19 +1208,30 @@ fn replaced_attributes(txn: &TransactionMut, text: &TextRef, edit: &TextEdit) ->
     } else {
       end > edit.start
     };
-    if maybe_found.is_none() && is_here {
-      maybe_found = Some(chunk.attributes.map(|boxed| *boxed).unwrap_or_default());
+    let attributes = chunk.attributes.map(|boxed| *boxed).unwrap_or_default();
+    match &maybe_found {
+      None if is_here => {
+        is_link_ending = edit.removed == 0 && end == edit.start && attributes.contains_key(LINK);
+        maybe_found = Some(attributes);
+      },
+      Some(found) if is_link_ending && offset == edit.start => {
+        is_link_ending = attributes.get(LINK) != found.get(LINK);
+      },
+      _ => {},
     }
     offset = end;
   }
   let mut attributes = maybe_found.filter(|_| has_formatting)?;
-  let mention: Arc<str> = Arc::from(MENTION);
-  if edit.removed == 0 {
-    // Typing goes on in the formatting around it (Yjs), unless that is a mention.
-    attributes.get(&mention)?;
+  let is_mention = attributes.contains_key(MENTION);
+  if edit.removed == 0 && !is_mention && !is_link_ending {
+    // Typing goes on in the formatting around it (Yjs).
+    return None;
   }
-  if attributes.contains_key(&mention) {
-    attributes.insert(mention, Any::Null);
+  if is_mention {
+    attributes.insert(Arc::from(MENTION), Any::Null);
+  }
+  if is_link_ending {
+    attributes.insert(Arc::from(LINK), Any::Null);
   }
   Some(attributes)
 }
@@ -1835,6 +1842,24 @@ mod tests {
   }
 
   #[test]
+  fn typing_behind_a_link_is_not_linked_and_inside_it_is() {
+    let mut page = CanvasDoc::new();
+    let (id, _) = page.insert_block(None, BlockKind::Paragraph, "docs");
+    page.set_mark(&id, 0, 4, InlineMark::Bold, true).unwrap();
+    page.set_link(&id, 0, 4, Some("https://example.com")).unwrap();
+    page.set_text(&id, "docs!").unwrap();
+    let block = page.blocks().remove(0);
+    assert_eq!(block.link_in(0, 1).map(|link| link.end), Some(4));
+    assert!(block.has_mark(0, 5, InlineMark::Bold), "the rest goes on");
+    page.set_text(&id, "doXcs!").unwrap();
+    assert_eq!(page.blocks()[0].link_in(0, 1).map(|link| link.end), Some(5));
+    // At a seam inside the link (its second half isn't bold) it still is.
+    page.set_mark(&id, 3, 5, InlineMark::Bold, false).unwrap();
+    page.set_text(&id, "doXYcs!").unwrap();
+    assert_eq!(page.blocks()[0].link_in(0, 1).map(|link| link.end), Some(6));
+  }
+
+  #[test]
   fn toggling_a_mark_and_asking_about_it() {
     let mut page = CanvasDoc::new();
     let (id, _) = page.insert_block(None, BlockKind::Paragraph, "Grüße");
@@ -1983,7 +2008,10 @@ mod tests {
     assert!(page.set_link(&id, 0, 4, Some("javascript:alert(1)")).is_none());
     page.set_link(&id, 0, 4, Some("https://example.com/a")).unwrap();
     let block = page.blocks().remove(0);
-    assert_eq!(block.link_at(2), Some("https://example.com/a"));
+    assert_eq!(
+      block.link_in(2, 2).map(|link| link.url),
+      Some("https://example.com/a")
+    );
     page.set_link(&id, 0, 4, None).unwrap();
     assert!(page.blocks()[0].spans.is_empty());
     // A hostile client writes the attribute directly: it is not read as a link.

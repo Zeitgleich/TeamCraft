@@ -1315,7 +1315,7 @@ pub fn Composer(
     after_edit();
   };
   let save_link = move || {
-    let url = with_scheme(link_url.get_untracked().trim());
+    let url = markdown::with_scheme(link_url.get_untracked().trim());
     if !markdown::is_allowed_link(&url) {
       is_link_invalid.set(true);
       return;
@@ -2595,15 +2595,6 @@ fn focus_first_item(menu: NodeRef<html::Div>) {
     .and_then(|item| item.dyn_into::<web_sys::HtmlElement>().ok())
   {
     drop(item.focus());
-  }
-}
-
-/// `example.com` means `https://example.com`.
-pub fn with_scheme(url: &str) -> String {
-  if url.contains("://") || url.starts_with(markdown::PERMALINK_PREFIX) {
-    url.to_owned()
-  } else {
-    format!("https://{url}")
   }
 }
 

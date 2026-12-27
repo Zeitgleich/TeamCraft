@@ -668,6 +668,16 @@ pub fn is_allowed_link(url: &str) -> bool {
   link_at(url) == Some(url)
 }
 
+/// `example.com` means `https://example.com`; an address with a scheme (or a permalink into the
+/// app) stays as it is.
+pub fn with_scheme(url: &str) -> String {
+  if url.contains("://") || url.starts_with(PERMALINK_PREFIX) {
+    url.to_owned()
+  } else {
+    format!("https://{url}")
+  }
+}
+
 /// Writes blocks in the subset so that [`parse`] reads the same text with the same formatting back.
 /// Text that would read as markup is escaped; formatting the subset can't express at a spot
 /// (underline starting inside a word) is dropped there rather than shown as stray markers, and the

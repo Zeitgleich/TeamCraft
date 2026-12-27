@@ -311,7 +311,7 @@ impl CanvasDoc {
   }
 
   /// The block with `id` as shown, if it is there.
-  fn block(&self, id: &str) -> Option<Block> {
+  pub(super) fn block(&self, id: &str) -> Option<Block> {
     self.blocks().into_iter().find(|block| block.id == id)
   }
 }
@@ -330,7 +330,7 @@ fn moved_by(maybe_change: Option<&TextEdit>, at: usize) -> usize {
   }
 }
 
-fn utf16_len(text: &str) -> u32 {
+pub(super) fn utf16_len(text: &str) -> u32 {
   u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
 }
 
