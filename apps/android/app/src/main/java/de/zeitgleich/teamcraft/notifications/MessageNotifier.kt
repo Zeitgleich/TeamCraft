@@ -224,46 +224,6 @@ class MessageNotifier(
     return isThere
   }
 
-  /** Ends the hold of the placeholder of this wake-up as `end` says. Returns whether one was held. */
-  fun endHold(payload: ByteArray, end: HoldEnd): Boolean {
-    val encoded = Base64.getEncoder().encodeToString(payload)
-    synchronized(lock) {
-      val shown = shown()
-      val entry = shown.conversations.values.firstOrNull { entry ->
-        entry.lines.any { it.maybePayload == encoded && it.isAlertHeld }
-      } ?: return false
-      val lines = entry.lines.map { if (it.maybePayload == encoded) it.copy(isAlertHeld = false) else it }
-      if (end == HoldEnd.DROP) {
-        val id = entry.lines.first { it.maybePayload == encoded }.maybeMessageId
-        val left = id?.let { NotificationLines.withoutPlaceholder(lines, it) } ?: lines
-        if (left.isEmpty()) {
-          update(shown.copy(conversations = shown.conversations - entry.conversationId))
-          cancelConversation(entry.conversationId)
-          postSummary()
-          return true
-        }
-        val updated = entry.copy(lines = left)
-        update(shown.copy(conversations = shown.conversations + (updated.conversationId to updated)))
-        post(updated, NotificationAlerting.SILENT)
-        return true
-      }
-      val updated = entry.copy(lines = lines)
-      update(shown.copy(conversations = shown.conversations + (updated.conversationId to updated)))
-      post(updated, if (end == HoldEnd.ALERT) NotificationAlerting.ALERT else NotificationAlerting.SILENT)
-      return true
-    }
-  }
-
-  /** The placeholders whose alert is held now. */
-  fun heldLines(): List<HeldLine> = synchronized(lock) {
-    shown().conversations.values.flatMap { it.lines }
-      .filter { it.isAlertHeld }
-      .mapNotNull { line ->
-        val payload = line.maybePayload ?: return@mapNotNull null
-        runCatching { Base64.getDecoder().decode(payload) }.getOrNull()?.let { HeldLine(it, line.maybeArrivedAtMs) }
-      }
-  }
-
   /** Whether a placeholder of this wake-up shows now. */
   fun hasPlaceholderFor(payload: ByteArray): Boolean {
     val encoded = Base64.getEncoder().encodeToString(payload)
@@ -1225,6 +1185,3 @@ class MessageNotifier(
     private const val TAG = "TeamCraftNotify"
   }
 }
-
-/** A placeholder whose alert is held: its sealed wake-up, and when it came (`elapsedRealtime`). */
-class HeldLine(val payload: ByteArray, val maybeArrivedAtMs: Long?)

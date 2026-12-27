@@ -4,8 +4,22 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import de.zeitgleich.teamcraft.core.WireJson
 
 class NotificationLinesTest {
+  /** Versions before #1369 stored `is_alert_held`, which nothing reads any more. */
+  @Test
+  fun linesStoredByAnOlderVersionAreStillRead() {
+    val stored = """{"conversations":{"42":{"conversation_id":"42","lines":[{"message_id":"1000","sender_key":"user-1",""" +
+      """"sender_name":"Alice","text":"New message","sent_at_ms":10,"is_placeholder":true,"payload":"AQID",""" +
+      """"is_alert_held":true,"arrived_at_ms":7}]}}}"""
+    val line = WireJson.decodeFromString(ShownNotifications.serializer(), stored).conversations.getValue("42").lines.single()
+    assertEquals("1000", line.maybeMessageId)
+    assertTrue(line.isPlaceholder)
+    assertEquals("AQID", line.maybePayload)
+    assertEquals(7L, line.maybeArrivedAtMs)
+  }
+
   @Test
   fun markAsReadReadsThroughTheNewestMessageTheNotificationShows() {
     val lines = listOf(line("900", sentAtMs = 10), line("1100", sentAtMs = 30), line("1000", sentAtMs = 20))

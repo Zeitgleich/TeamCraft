@@ -5,8 +5,6 @@ import android.os.SystemClock
 import android.util.Log
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ProcessLifecycleOwner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -17,7 +15,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import de.zeitgleich.teamcraft.core.CoreRepository
 import de.zeitgleich.teamcraft.core.NotSignedInException
-import de.zeitgleich.teamcraft.notifications.CarProjection
 import de.zeitgleich.teamcraft.notifications.MentionPrefs
 import de.zeitgleich.teamcraft.notifications.NotificationContentPrefs
 import de.zeitgleich.teamcraft.notifications.PushDecision
@@ -39,7 +36,6 @@ class PushManager(
   private val handler: PushHandler,
   private val mentionPrefs: MentionPrefs,
   private val contentPrefs: NotificationContentPrefs,
-  private val car: CarProjection,
   private val managedConfig: ManagedConfig,
   /** A validated network the app may use (not cut off by Doze): what a try of a fetch waits for. */
   private val isOnline: StateFlow<Boolean>,
@@ -60,9 +56,6 @@ class PushManager(
         prepare(core)
         return core.notificationForLatePush(payload, utcOffsetMinutes())
       }
-
-      override suspend fun fromStore(payload: ByteArray): PushNotification =
-        core.core().notificationFromStore(payload, utcOffsetMinutes())
     },
     target = handler,
     scheduler = object : RetryScheduler {
@@ -75,8 +68,6 @@ class PushManager(
 
       override fun maxChains(): Int = managedConfig.maxPushRetryChains()
     },
-    isInCar = car::isActive,
-    isAppVisible = { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) },
     isSigningOut = { isSigningOut },
     elapsedNow = SystemClock::elapsedRealtime,
     awaitNetwork = { timeoutMs -> withTimeoutOrNull(timeoutMs) { isOnline.first { it } } ?: false },
@@ -263,9 +254,6 @@ class PushManager(
   fun onRetryTimedOut(payload: ByteArray, attempt: Int, retryOf: RetryOf, arrivedAtMs: Long) {
     retries.onTimedOut(payload, attempt, retryOf, arrivedAtMs)
   }
-
-  /** Ends the holds past their bound, or all of them; returns whether any is left. */
-  suspend fun endHolds(isForced: Boolean = false): Boolean = retries.endHolds(isForced)
 
   private companion object {
     const val TAG = "TeamCraftPush"

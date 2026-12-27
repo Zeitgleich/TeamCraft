@@ -28,7 +28,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import de.zeitgleich.teamcraft.notifications.AvatarCache
 import de.zeitgleich.teamcraft.notifications.ConversationShortcuts
-import de.zeitgleich.teamcraft.notifications.HoldEnd
 import de.zeitgleich.teamcraft.notifications.MessageNotifier
 import de.zeitgleich.teamcraft.notifications.NotificationChannels
 import de.zeitgleich.teamcraft.notifications.NotificationContentPrefs
@@ -158,41 +157,19 @@ class NotificationsOnDeviceTest {
     }
   }
 
-  /** Bridges and Android Auto never get "New message"; the phone waits a moment for the text. */
+  /**
+   * Bridges and Android Auto never get "New message": the placeholder alerts on the phone only, and
+   * its text then goes to them without a second sound on the phone.
+   */
   @Test
-  fun aPlaceholderStaysOnThePhoneThenAlertsOnceWithItsText() {
+  fun aPlaceholderAlertsOnThePhoneOnlyAndIsFilledInSilentlyAndMirrored() {
     notifier.show(placeholder("1000"), isAlerting = true, payload = PAYLOAD)
     eventually {
-      val held = active(CONVERSATION)!!.notification
-      assertTrue(isLocalOnly(held))
-      assertTrue(isSilent(held))
+      val shown = active(CONVERSATION)!!.notification
+      assertTrue(isLocalOnly(shown))
+      assertFalse(isSilent(shown))
     }
     assertEquals(listOf(PAYLOAD.toList()), notifier.placeholderPayloads().map { it.toList() })
-
-    assertTrue(notifier.fillIn(message("1000", text = "lunch?")))
-    eventually {
-      val filled = active(CONVERSATION)!!.notification
-      assertFalse(isLocalOnly(filled))
-      assertFalse(isSilent(filled))
-      assertFalse(filled.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
-      assertEquals("lunch?", filled.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
-    }
-    assertTrue(notifier.placeholderPayloads().isEmpty())
-    // Already complete: nothing to post again.
-    assertFalse(notifier.fillIn(message("1000", text = "lunch?")))
-  }
-
-  /** The hold ended: the phone alerted once; the text then goes to bridges without a second sound. */
-  @Test
-  fun aPlaceholderThatAlertedIsFilledInSilentlyAndMirrored() {
-    notifier.show(placeholder("1000"), isAlerting = true, payload = PAYLOAD)
-    assertTrue(notifier.endHold(PAYLOAD, HoldEnd.ALERT))
-    assertFalse(notifier.endHold(PAYLOAD, HoldEnd.ALERT))
-    eventually {
-      val released = active(CONVERSATION)!!.notification
-      assertTrue(isLocalOnly(released))
-      assertFalse(isSilent(released))
-    }
 
     assertTrue(notifier.fillIn(message("1000", text = "lunch?")))
     eventually {
@@ -201,15 +178,19 @@ class NotificationsOnDeviceTest {
       assertTrue(isSilent(filled))
       // Bridges skip updates with this flag.
       assertFalse(filled.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+      assertEquals("lunch?", filled.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     }
+    assertTrue(notifier.placeholderPayloads().isEmpty())
+    // Already complete: nothing to post again.
+    assertFalse(notifier.fillIn(message("1000", text = "lunch?")))
   }
 
-  /** In a car a late text alerts anyway: Android Auto announces what alerts. */
+  /** In a car a late text alerts again: Android Auto announces what alerts. */
   @Test
   fun inACarALateTextAlerts() {
     val inCar = notifier(isInCar = true)
     inCar.show(placeholder("1000"), isAlerting = true, payload = PAYLOAD)
-    assertTrue(inCar.endHold(PAYLOAD, HoldEnd.ALERT))
+    eventually { assertTrue(isLocalOnly(active(CONVERSATION)!!.notification)) }
     assertTrue(inCar.fillIn(message("1000", text = "lunch?")))
     eventually {
       val filled = active(CONVERSATION)!!.notification
@@ -218,42 +199,16 @@ class NotificationsOnDeviceTest {
     }
   }
 
-  /** A second object reads what the first stored; a real process death needs a shell (see the PR). */
+  /** A second object reads what the first stored; a real process death needs a shell. */
   @Test
-  fun aPlaceholderAndItsHoldAreReadBackFromTheStore() {
+  fun aPlaceholderIsReadBackFromTheStore() {
     notifier.show(placeholder("1000"), isAlerting = true, payload = PAYLOAD)
-    eventually { assertTrue(isSilent(active(CONVERSATION)!!.notification)) }
+    eventually { assertTrue(isLocalOnly(active(CONVERSATION)!!.notification)) }
 
     val restarted = notifier()
     assertEquals(listOf(PAYLOAD.toList()), restarted.placeholderPayloads().map { it.toList() })
-    assertEquals(listOf(PAYLOAD.toList()), restarted.heldLines().map { it.payload.toList() })
-    assertTrue(restarted.endHold(PAYLOAD, HoldEnd.ALERT))
-    eventually { assertFalse(isSilent(active(CONVERSATION)!!.notification)) }
     assertTrue(restarted.fillIn(message("1000", text = "lunch?")))
     eventually { assertFalse(isLocalOnly(active(CONVERSATION)!!.notification)) }
-  }
-
-  @Test
-  fun anUrgentMessageIsNotHeld() {
-    notifier.show(placeholder("1000").copy(isUrgent = true), isAlerting = true, payload = PAYLOAD)
-    eventually {
-      val shown = active(CONVERSATION)!!.notification
-      assertFalse(isSilent(shown))
-      assertTrue(isLocalOnly(shown))
-    }
-    assertTrue(notifier.heldLines().isEmpty())
-  }
-
-  @Test
-  fun aHoldEndsSilentlyOrWithTheLineGone() {
-    notifier.show(placeholder("1000"), isAlerting = true, payload = PAYLOAD)
-    assertTrue(notifier.endHold(PAYLOAD, HoldEnd.SILENT))
-    eventually { assertTrue(isSilent(active(CONVERSATION)!!.notification)) }
-    assertTrue(notifier.placeholderPayloads().isNotEmpty())
-
-    notifier.show(placeholder("2000"), isAlerting = true, payload = OTHER_PAYLOAD)
-    assertTrue(notifier.endHold(OTHER_PAYLOAD, HoldEnd.DROP))
-    assertEquals(listOf(PAYLOAD.toList()), notifier.placeholderPayloads().map { it.toList() })
   }
 
   /** The message was read on another device before the text came. */
@@ -280,15 +235,6 @@ class NotificationsOnDeviceTest {
     repeat(UPDATE_BURST) { notifier.repostAll() }
     assertTrue(notifier.fillIn(message("1000", text = "lunch?")))
     eventually(timeoutMs = 5_000) { assertFalse(isLocalOnly(active(CONVERSATION)!!.notification)) }
-  }
-
-  @Test
-  fun anAlertAtTheEndOfAHoldSurvivesABurstOfUpdates() {
-    notifier.show(placeholder("1000"), isAlerting = true, payload = PAYLOAD)
-    eventually { assertTrue(isSilent(active(CONVERSATION)!!.notification)) }
-    repeat(UPDATE_BURST) { notifier.repostAll() }
-    assertTrue(notifier.endHold(PAYLOAD, HoldEnd.ALERT))
-    eventually(timeoutMs = 5_000) { assertFalse(isSilent(active(CONVERSATION)!!.notification)) }
   }
 
   /** The newest line had its text all along: only the system's revision shows the older one's fill. */
@@ -423,7 +369,6 @@ class NotificationsOnDeviceTest {
     const val RATE_LIMIT_REST_MS = 1_200L
     const val UPDATE_BURST = 20
     val PAYLOAD = byteArrayOf(1, 2, 3)
-    val OTHER_PAYLOAD = byteArrayOf(4, 5, 6)
   }
 }
 

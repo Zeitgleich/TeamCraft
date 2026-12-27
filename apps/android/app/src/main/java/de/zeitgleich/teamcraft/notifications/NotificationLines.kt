@@ -48,8 +48,6 @@ data class NotificationLine(
   @SerialName("is_placeholder") val isPlaceholder: Boolean = false,
   /** The sealed wake-up (Base64) of a placeholder, to read the message later, also after a restart. */
   @SerialName("payload") val maybePayload: String? = null,
-  /** A placeholder that hasn't alerted yet: it does so when the text comes or the hold ends. */
-  @SerialName("is_alert_held") val isAlertHeld: Boolean = false,
   /** When a placeholder's wake-up came, on `elapsedRealtime`: a wrong clock doesn't move it. */
   @SerialName("arrived_at_ms") val maybeArrivedAtMs: Long? = null,
   /** The photo or video's picture, kept by [NotificationPictures]; [text] is then the caption or its label. */

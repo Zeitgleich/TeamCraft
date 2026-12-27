@@ -155,16 +155,10 @@ object PushRetry {
    */
   const val SETTLE_BOUND_MS = 2 * 60_000L
 
-  /** The longest an alert held by an earlier version waits, with room to spare. */
-  private const val HOLD_BOUND_MS = 20_000L
-
-  /** The longest an alert waits while the phone projects to a car (no network needed to end it). */
-  private const val HOLD_BOUND_IN_CAR_MS = 2 * 60_000L
-
   /** A burst of wake-ups with nothing to show puts up one quiet note; a minute is one burst. */
   private const val QUIET_NOTE_GAP_MS = 60_000L
 
-  /** After this, a message doesn't alert any more when it gets its text or its hold ends. */
+  /** After this, a message doesn't alert any more when it gets its text. */
   private const val MAX_LATE_ALERT_MS = 5 * 60_000L
 
   /** The server's ring lasts 30 s by default, this device's 45 s: past this, the ring is over. */
@@ -197,9 +191,6 @@ object PushRetry {
   fun isQuietNoteDue(maybeLastAtMs: Long?, nowMs: Long): Boolean =
     maybeLastAtMs == null || nowMs - maybeLastAtMs >= QUIET_NOTE_GAP_MS
 
-  /** How long an alert may be held. */
-  fun holdBoundMs(isInCar: Boolean): Long = if (isInCar) HOLD_BOUND_IN_CAR_MS else HOLD_BOUND_MS
-
   /**
    * Whether it is too late to alert for a wake-up that came at `maybeArrivedAtMs`. Both on
    * `elapsedRealtime`, so a wrong clock doesn't matter; earlier than that means the phone restarted
@@ -210,15 +201,6 @@ object PushRetry {
     return nowMs < arrivedAtMs || nowMs - arrivedAtMs > MAX_LATE_ALERT_MS
   }
 
-  /** How a hold ends, from what is known now; `maybeOpened` is `null` when the wake-up didn't open. */
-  fun holdEnd(maybeOpened: PushNotification?, maybeArrivedAtMs: Long?, nowMs: Long, isAppVisible: Boolean): HoldEnd =
-    when {
-      maybeOpened?.isRead == true -> HoldEnd.DROP
-      maybeOpened?.maybeSuppression != null -> HoldEnd.SILENT
-      isAppVisible || isTooLateToAlert(maybeArrivedAtMs, nowMs) -> HoldEnd.SILENT
-      else -> HoldEnd.ALERT
-    }
-
   /**
    * Whether a ring in a wake-up sent at `maybeSentAtMs` (the server's time) is over at `nowMs` (this
    * device's). Only asked of a wake-up reopened after its first run; a clock far ahead costs a ring
@@ -227,18 +209,6 @@ object PushRetry {
    */
   fun isRingOver(maybeSentAtMs: Long?, nowMs: Long): Boolean =
     maybeSentAtMs != null && nowMs - maybeSentAtMs > RING_OVER_AFTER_MS
-}
-
-/** How a held alert ends. */
-enum class HoldEnd {
-  /** The phone alerts now, without the text. */
-  ALERT,
-
-  /** Muted meanwhile, too old, or the user is in the app: it stays, without a sound. */
-  SILENT,
-
-  /** Read meanwhile: the line goes. */
-  DROP,
 }
 
 enum class IgnoreReason {

@@ -114,10 +114,7 @@ data class ShortcutSpec(
 )
 
 enum class NotificationAlerting {
-  /**
-   * Sound, vibration and heads-up (once per message). Android Auto announces this, with the text;
-   * a placeholder that was held back alerts this way when it gets its text.
-   */
+  /** Sound, vibration and heads-up (once per message). Android Auto announces this, with the text. */
   ALERT,
 
   /** An update of what is shown: replaces it without alerting again (`setOnlyAlertOnce`). */
@@ -292,11 +289,9 @@ object MessageNotificationSpecs {
   }
 
   /**
-   * How a conversation's notification is posted again. A new message alerts. A placeholder that
-   * got its text alerts now if it was held back, so the phone, bridges and Android Auto announce
-   * one message once and with its text; if the phone already alerted for it, it stays silent
-   * there ([NotificationAlerting.REFRESH]) unless the phone projects to a car, where being
-   * announced matters more than a second sound. A text that comes late doesn't alert any more, and
+   * How a conversation's notification is posted again. A new message alerts. A placeholder alerted
+   * when it went out, so its text comes silently ([NotificationAlerting.REFRESH]) unless the phone
+   * projects to a car, where being announced matters more than a second sound. A text that comes late doesn't alert any more, and
    * a muted one or one the sender sent silently never does. Everything else is a silent update.
    */
   fun alerting(
@@ -311,12 +306,12 @@ object MessageNotificationSpecs {
     val read = maybePrevious?.lines.orEmpty().filter { before ->
       before.isPlaceholder && entry.lines.any { it.maybeMessageId == before.maybeMessageId && !it.isPlaceholder }
     }
-    val canStillAlert = read.filter { !PushRetry.isTooLateToAlert(it.maybeArrivedAtMs, nowMs) }
+    val canStillAlert = read.any { !PushRetry.isTooLateToAlert(it.maybeArrivedAtMs, nowMs) }
     return when {
       isAlerting -> NotificationAlerting.ALERT
       read.isEmpty() || isSuppressed -> NotificationAlerting.SILENT
-      isSenderSilent || canStillAlert.isEmpty() -> NotificationAlerting.REFRESH
-      isInCar || canStillAlert.any { it.isAlertHeld } -> NotificationAlerting.ALERT
+      isSenderSilent || !canStillAlert -> NotificationAlerting.REFRESH
+      isInCar -> NotificationAlerting.ALERT
       else -> NotificationAlerting.REFRESH
     }
   }

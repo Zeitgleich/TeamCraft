@@ -142,8 +142,8 @@ class AppGraph(context: Context) {
   val calls = CallController(context, core, notificationContent, scope)
   val pushStats = PushStats(context)
   val pushHandler = PushHandler(context, notifier, calls, pushStats)
-  val push = PushManager(context, core, pushHandler, mentionPrefs, notificationContent, carProjection, managedConfig, network.isOnline, scope)
-  val placeholderWatcher = PlaceholderWatcher(core, notifier, pushHandler, scope, endDueHolds = { push.endHolds() })
+  val push = PushManager(context, core, pushHandler, mentionPrefs, notificationContent, managedConfig, network.isOnline, scope)
+  val placeholderWatcher = PlaceholderWatcher(core, notifier, pushHandler, scope)
   val segmentPrefetch = SegmentPrefetch(context)
   /** The core's badge totals and rows (docs/unread-model.md §4.5): tab bar, widget, read watcher. */
   val attention = Attention(core, scope)
@@ -213,7 +213,7 @@ class TeamCraftApplication : Application(), Configuration.Provider {
     }
     // The first use starts WorkManager (its database), which needn't hold up the first frame.
     graph.scope.launch(Dispatchers.IO) { graph.segmentPrefetch.schedule() }
-    graph.carProjection.start { graph.scope.launch { graph.push.endHolds(isForced = true) } }
+    graph.carProjection.start()
     graph.attention.start(pushes = graph.pushHandler.handledCount)
     graph.readWatcher.start()
     graph.notificationLimits.start()

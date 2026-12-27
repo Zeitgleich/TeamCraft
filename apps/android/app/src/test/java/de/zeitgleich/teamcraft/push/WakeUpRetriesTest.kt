@@ -3,17 +3,13 @@ package de.zeitgleich.teamcraft.push
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import de.zeitgleich.teamcraft.core.NotSignedInException
-import de.zeitgleich.teamcraft.notifications.HeldLine
-import de.zeitgleich.teamcraft.notifications.HoldEnd
 import de.zeitgleich.teamcraft.notifications.PushDecisionTest
 import de.zeitgleich.teamcraft.notifications.PushPath
 import de.zeitgleich.teamcraft.notifications.PushRetry
 import uniffi.teamcraft_ffi.NotificationGap
-import uniffi.teamcraft_ffi.NotificationSuppression
 import uniffi.teamcraft_ffi.PushNotification
 import uniffi.teamcraft_ffi.PushNotificationKind
 
@@ -24,20 +20,19 @@ class WakeUpRetriesTest {
   private val text = PushDecisionTest.push(PushNotificationKind.MESSAGE)
 
   @Test
-  fun aFailedRetryEndsTheHoldAndTheChainGoesOn() = runBlocking {
-    world.hold()
+  fun theChainGoesOnAfterAFailedRetry() = runBlocking {
+    world.isPlaceholderShown = true
     world.openAgain = { throw IllegalArgumentException("busy store") }
 
     world.retries.retry(PAYLOAD, attempt = 1, RetryOf.PLACEHOLDER, NOW)
 
-    assertEquals(listOf(HoldEnd.ALERT), world.holdEnds)
     assertEquals(listOf(2), world.enqueued)
   }
 
   /** A closed core's error is an IllegalStateException too, and passes when the core opens again. */
   @Test
   fun aClosedCoreDoesNotEndTheChain() = runBlocking {
-    world.hold()
+    world.isPlaceholderShown = true
     world.openAgain = { throw IllegalStateException("the object was destroyed") }
 
     world.retries.retry(PAYLOAD, attempt = 1, RetryOf.PLACEHOLDER, NOW)
@@ -47,7 +42,7 @@ class WakeUpRetriesTest {
 
   @Test
   fun beingSignedOutEndsTheChain() = runBlocking {
-    world.hold()
+    world.isPlaceholderShown = true
     world.openAgain = { throw NotSignedInException("not signed in") }
 
     world.retries.retry(PAYLOAD, attempt = 1, RetryOf.PLACEHOLDER, NOW)
@@ -57,7 +52,7 @@ class WakeUpRetriesTest {
 
   @Test
   fun aCancelledRetryIsNotAFailedOne() {
-    world.hold()
+    world.isPlaceholderShown = true
     world.openAgain = { throw CancellationException("the job was stopped") }
 
     var wasCancelled = false
@@ -69,113 +64,40 @@ class WakeUpRetriesTest {
 
     assertTrue(wasCancelled)
     assertTrue(world.enqueued.isEmpty())
-    assertTrue(world.holdEnds.isEmpty())
   }
 
   @Test
-  fun aTimedOutRetryEndsTheHoldAndTheNextTakesOver() {
-    world.hold()
+  fun theNextRetryTakesOverFromATimedOutOne() {
+    world.isPlaceholderShown = true
 
     world.retries.onTimedOut(PAYLOAD, attempt = 2, RetryOf.PLACEHOLDER, NOW)
 
-    assertEquals(listOf(HoldEnd.ALERT), world.holdEnds)
     assertEquals(listOf(3), world.enqueued)
   }
 
   @Test
-  fun theLastFailedTryEndsTheHoldAndGivesUp() = runBlocking {
-    world.hold()
+  fun theLastFailedTryGivesUp() = runBlocking {
+    world.isPlaceholderShown = true
     world.openAgain = { throw IllegalArgumentException("busy store") }
 
     world.retries.retry(PAYLOAD, attempt = PushRetry.MAX_ATTEMPTS, RetryOf.PLACEHOLDER, NOW)
 
-    assertEquals(listOf(HoldEnd.ALERT), world.holdEnds)
     assertTrue(world.enqueued.isEmpty())
     assertEquals(1, world.gaveUp)
   }
 
   @Test
-  fun inACarAStillUnreadableRetryKeepsTheHoldUntilTheLastTry() = runBlocking {
-    world.hold()
-    world.isInCar = true
+  fun aStillUnreadableRetryKeepsTryingUntilTheLastTry() = runBlocking {
+    world.isPlaceholderShown = true
     world.openAgain = { placeholder }
 
     world.retries.retry(PAYLOAD, attempt = 1, RetryOf.PLACEHOLDER, NOW)
-    assertTrue(world.holdEnds.isEmpty())
     assertEquals(listOf(2), world.enqueued)
+    assertEquals(0, world.gaveUp)
 
     world.retries.retry(PAYLOAD, attempt = PushRetry.MAX_ATTEMPTS, RetryOf.PLACEHOLDER, NOW)
-    assertEquals(listOf(HoldEnd.ALERT), world.holdEnds)
+    assertEquals(listOf(2), world.enqueued)
     assertEquals(1, world.gaveUp)
-  }
-
-  @Test
-  fun inACarAFailureEndsTheHoldToo() = runBlocking {
-    world.hold()
-    world.isInCar = true
-    world.openAgain = { throw IllegalArgumentException("busy store") }
-
-    world.retries.retry(PAYLOAD, attempt = 1, RetryOf.PLACEHOLDER, NOW)
-
-    assertEquals(listOf(HoldEnd.ALERT), world.holdEnds)
-  }
-
-  /** The job without a network: a dead zone in a car still ends the hold on time. */
-  @Test
-  fun aHoldEndsAtItsBoundAndNotBefore() = runBlocking {
-    world.hold()
-    world.isInCar = true
-    world.now = NOW + PushRetry.holdBoundMs(isInCar = true) - 1
-    assertTrue(world.retries.endHolds())
-    assertTrue(world.holdEnds.isEmpty())
-
-    world.now = NOW + PushRetry.holdBoundMs(isInCar = true)
-    assertFalse(world.retries.endHolds())
-    assertEquals(listOf(HoldEnd.ALERT), world.holdEnds)
-  }
-
-  /** The car went away: nothing keeps the alert back any more. */
-  @Test
-  fun aForcedEndDoesNotWaitForTheBound() = runBlocking {
-    world.hold()
-    assertFalse(world.retries.endHolds(isForced = true))
-    assertEquals(listOf(HoldEnd.ALERT), world.holdEnds)
-  }
-
-  /** What another process left: muted, read or old by now, it must not alert. */
-  @Test
-  fun aHoldLeftBehindLooksAtTheStateFirst() = runBlocking {
-    world.now = NOW + PushRetry.holdBoundMs(isInCar = false)
-
-    world.hold()
-    world.fromStore = { placeholder.copy(maybeSuppression = NotificationSuppression.DO_NOT_DISTURB) }
-    world.retries.endHolds()
-    assertEquals(HoldEnd.SILENT, world.holdEnds.last())
-
-    world.hold()
-    world.fromStore = { placeholder.copy(isRead = true) }
-    world.retries.endHolds()
-    assertEquals(HoldEnd.DROP, world.holdEnds.last())
-
-    world.hold()
-    world.fromStore = { placeholder }
-    world.isAppVisible = true
-    world.retries.endHolds()
-    assertEquals(HoldEnd.SILENT, world.holdEnds.last())
-    world.isAppVisible = false
-
-    world.hold()
-    world.now = NOW + 6 * 60_000L
-    world.retries.endHolds()
-    assertEquals(HoldEnd.SILENT, world.holdEnds.last())
-  }
-
-  @Test
-  fun aHoldEndFillsInWhatTheSyncBrought() = runBlocking {
-    world.hold()
-    world.fromStore = { text }
-    world.retries.endHolds(isForced = true)
-    assertEquals(listOf(PushPath.FILLED_STORE), world.filled)
   }
 
   /** The radio wakes a moment after the push: the message is read before anything is posted. */
@@ -254,7 +176,7 @@ class WakeUpRetriesTest {
 
   @Test
   fun aLaterTryAsksHowFarTheUserHasRead() = runBlocking {
-    world.hold()
+    world.isPlaceholderShown = true
     world.openAgain = { text }
 
     world.retries.retry(PAYLOAD, attempt = 1, RetryOf.PLACEHOLDER, NOW)
@@ -280,7 +202,7 @@ class WakeUpRetriesTest {
     assertTrue(world.enqueued.isEmpty())
     assertEquals(1, world.capped)
 
-    world.hold()
+    world.isPlaceholderShown = true
     world.openAgain = { placeholder }
     world.retries.retry(PAYLOAD, attempt = 1, RetryOf.PLACEHOLDER, NOW)
     assertEquals(listOf(2), world.enqueued)
@@ -327,17 +249,12 @@ class WakeUpRetriesTest {
 
   private class World {
     var openAgain: suspend () -> PushNotification = { error("not set") }
-    var fromStore: suspend () -> PushNotification = { throw IllegalStateException("no core") }
-    val holdEnds = mutableListOf<HoldEnd>()
     val enqueued = mutableListOf<Int>()
     val enqueuedFor = mutableListOf<RetryOf>()
     val pauses = mutableListOf<Long>()
     var isOnline = true
     val cancelled = mutableListOf<Int>()
-    val filled = mutableListOf<PushPath>()
     val openedLate = mutableListOf<Boolean>()
-    var isInCar = false
-    var isAppVisible = false
     var now = NOW
     var pending = 0
     val maxChains = 3
@@ -346,12 +263,9 @@ class WakeUpRetriesTest {
     var gaveUp = 0
     var capped = 0
     var announcedUnopened = 0
-    private var held = listOf<HeldLine>()
 
-    /** A placeholder of [PAYLOAD] shows, with its alert held. */
-    fun hold() {
-      held = listOf(HeldLine(PAYLOAD, NOW))
-    }
+    /** A placeholder of [PAYLOAD] shows. */
+    var isPlaceholderShown = false
 
     val retries = WakeUpRetries(
       opener = object : WakeUpOpener {
@@ -364,32 +278,19 @@ class WakeUpRetriesTest {
           opened += 1
           return openAgain()
         }
-
-        override suspend fun fromStore(payload: ByteArray): PushNotification = fromStore()
       },
       target = object : RetryTarget {
         override fun handleRetry(notification: PushNotification, path: PushPath) {
-          if (notification.maybeGap == null) {
-            filled += path
-            held = emptyList()
-          }
+          if (notification.maybeGap == null) isPlaceholderShown = false
         }
 
         override fun handleOpenedLate(notification: PushNotification, payload: ByteArray, wasAnnounced: Boolean, arrivedAtMs: Long) {
           openedLate += wasAnnounced
         }
 
-        override fun isPlaceholderShowing(notification: PushNotification) = held.isNotEmpty()
+        override fun isPlaceholderShowing(notification: PushNotification) = isPlaceholderShown
 
-        override fun hasPlaceholderFor(payload: ByteArray) = held.isNotEmpty()
-
-        override fun heldLines() = held
-
-        override fun endHold(payload: ByteArray, end: HoldEnd) {
-          holdEnds += end
-          // The line stays a placeholder, without a hold; the fake tells that by what it keeps.
-          held = emptyList()
-        }
+        override fun hasPlaceholderFor(payload: ByteArray) = isPlaceholderShown
 
         override fun recordGaveUp() {
           gaveUp += 1
@@ -417,8 +318,6 @@ class WakeUpRetriesTest {
 
         override fun maxChains() = maxChains
       },
-      isInCar = { isInCar },
-      isAppVisible = { isAppVisible },
       isSigningOut = { false },
       elapsedNow = { now },
       awaitNetwork = { timeoutMs ->
