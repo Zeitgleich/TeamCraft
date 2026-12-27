@@ -2,6 +2,7 @@
 //! package waits for its binding, which the host hands in later.
 
 use super::*;
+use crate::call_auth::BindingRole;
 
 #[test]
 fn the_key_package_goes_out_once_its_binding_is_handed_in() {
