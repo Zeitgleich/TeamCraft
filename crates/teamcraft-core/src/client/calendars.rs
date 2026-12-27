@@ -855,6 +855,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let Some(mut calendar) = calendar_store::calendar(&self.store, id)? else {
       return Ok(false);
     };
+    self.reread_series_without_secret(&mut calendar)?;
     calendar.is_reading_news = calendar.maybe_token.is_some();
     let mut is_changed = match calendar.maybe_token.clone() {
       None => self.list_calendar_fully(&mut calendar).await?,
@@ -879,6 +880,27 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     calendar.has_failed = false;
     calendar_store::put_calendar(&self.store, &calendar)?;
     Ok(is_changed)
+  }
+
+  /// Once per calendar: up to v1.0.57 a device didn't keep the secret of a series it wrote itself, and
+  /// could neither change single occurrences nor open those changed elsewhere. The secret is in the
+  /// entry on the server, so such entries are read again.
+  fn reread_series_without_secret(&self, calendar: &mut StoredCalendar) -> Result<(), CoreError> {
+    if calendar.has_series_secrets {
+      return Ok(());
+    }
+    calendar.has_series_secrets = true;
+    for mut object in calendar_store::objects(&self.store, calendar.server.id)? {
+      if object.maybe_occurrence.is_none()
+        && object.maybe_ical.is_some()
+        && object.maybe_series_secret.is_none()
+      {
+        object.revision = 0;
+        calendar_store::put_object(&self.store, &object)?;
+        calendar.maybe_token = None;
+      }
+    }
+    Ok(())
   }
 
   async fn read_calendar_changes(

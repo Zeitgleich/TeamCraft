@@ -73,6 +73,9 @@ pub struct StoredCalendar {
   /// Where this device's copy of the objects stands; `None` until it listed them once.
   #[serde(rename = "token", default, skip_serializing_if = "Option::is_none")]
   pub maybe_token: Option<CalendarSyncToken>,
+  /// Every series this device wrote has its secret (`Client::reread_series_without_secret`).
+  #[serde(default)]
+  pub has_series_secrets: bool,
   /// The gateway (or a listing) said the objects changed since [`Self::maybe_token`].
   #[serde(default)]
   pub is_stale: bool,
@@ -363,6 +366,7 @@ impl StoredCalendar {
     Self {
       server,
       maybe_token: None,
+      has_series_secrets: false,
       is_stale: true,
       has_failed: false,
       maybe_seen_switch: None,

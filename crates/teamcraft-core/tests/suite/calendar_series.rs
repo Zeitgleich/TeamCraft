@@ -11,6 +11,7 @@ use teamcraft_client_api::calendar::view::{
   RangeQuery, ShowAsView,
 };
 use teamcraft_core::api::fake::FakeServer;
+use teamcraft_core::calendar_store;
 use teamcraft_core::store::MemoryStore;
 use teamcraft_core::ui_backend::CoreChatBackend;
 use teamcraft_proto::{CalendarEventId, CalendarId};
@@ -200,6 +201,52 @@ async fn default_calendar(peer: &mut Peer) -> CalendarId {
     .unwrap()
     .server
     .id
+}
+
+/// Changes one occurrence of a series on the device that made it, after the series went up; also
+/// where an older version left the series without the secret its occurrences need.
+#[tokio::test]
+async fn one_occurrence_changes_on_the_device_that_made_the_series() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  let calendar = default_calendar(&mut alice).await;
+  let series = EntryRef {
+    calendar_id: calendar,
+    event_id: CalendarEventId::random(),
+    maybe_recurrence_key: None,
+  };
+  alice
+    .client
+    .save_calendar_entry(&series, EditScope::Series, &standup("Standup"))
+    .unwrap();
+  alice.client.flush_calendar_outbox().await.unwrap();
+  rename_occurrence(&mut alice, "2027-03-08", "Standup, by phone").await;
+
+  let key = calendar_store::object_key(calendar, series.event_id, None);
+  let mut object = calendar_store::object(&alice.store, &key).unwrap().unwrap();
+  assert!(object.maybe_series_secret.take().is_some());
+  calendar_store::put_object(&alice.store, &object).unwrap();
+  let mut stored = calendar_store::calendar(&alice.store, calendar).unwrap().unwrap();
+  stored.has_series_secrets = false;
+  calendar_store::put_calendar(&alice.store, &stored).unwrap();
+  alice.client.sync_calendars(true).await.unwrap();
+  rename_occurrence(&mut alice, "2027-03-15", "Standup, in the park").await;
+
+  let titles = titles(&alice);
+  assert_eq!(titles.len(), 6);
+  assert_eq!(titles[1].1, "Standup, by phone");
+  assert_eq!(titles[2].1, "Standup, in the park");
+}
+
+async fn rename_occurrence(peer: &mut Peer, day: &str, title: &str) {
+  let occurrence = occurrence_on(peer, day).entry;
+  let mut changed = ui(peer).calendar_entry(&occurrence).unwrap().draft;
+  changed.title = title.into();
+  peer
+    .client
+    .save_calendar_entry(&occurrence, EditScope::ThisOccurrence, &changed)
+    .unwrap();
+  assert_eq!(peer.client.flush_calendar_outbox().await.unwrap(), 1);
 }
 
 fn ui(peer: &Peer) -> CoreChatBackend<Arc<MemoryStore>> {

@@ -1022,13 +1022,13 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       None
     };
     let maybe_series_secret = match (&write.op, &write.maybe_occurrence) {
-      (PendingOp::Put { .. }, None) => match self.series_secret(calendar.server.id, write.event_id)? {
-        Some(secret) => Some(secret),
-        None => {
-          let secret = SeriesSecret::generate(&mut OsRng);
-          write.maybe_series_secret = Some(Base64Bytes::new(secret.to_bytes().to_vec()));
-          Some(secret)
-        },
+      (PendingOp::Put { .. }, None) => {
+        let secret = self
+          .series_secret(calendar.server.id, write.event_id)?
+          .unwrap_or_else(|| SeriesSecret::generate(&mut OsRng));
+        // Goes with the write into the stored object: this device needs it for the occurrences.
+        write.maybe_series_secret = Some(Base64Bytes::new(secret.to_bytes().to_vec()));
+        Some(secret)
       },
       (PendingOp::Put { .. }, Some(_)) => match self.series_secret(calendar.server.id, write.event_id)? {
         Some(secret) => Some(secret),
