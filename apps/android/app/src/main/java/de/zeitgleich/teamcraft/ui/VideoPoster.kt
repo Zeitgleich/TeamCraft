@@ -19,16 +19,24 @@ private const val POSTER_AT_US = 1_000_000L
  */
 fun withVideoPoster(file: PickedFile): PickedFile {
   if (!file.mediaType.startsWith("video/")) return file
+  // Not readable here (a codec the device lacks): it goes as a file card, as before.
+  val poster = readPoster(file.path, POSTER_SIDE_PX) ?: return file
+  return file.copy(maybeThumbnail = poster.maybeFrame?.let(::jpeg), maybeDurationMs = poster.maybeDurationMs)
+}
+
+/** A video's poster frame and its length, as far as the device can read them. */
+class VideoPoster(val maybeFrame: Bitmap?, val maybeDurationMs: Long?)
+
+/** The poster of the video at [path], its frame at most [maxSidePx] wide and high; blocks. */
+fun readPoster(path: String, maxSidePx: Int): VideoPoster? {
   val retriever = MediaMetadataRetriever()
   return try {
-    retriever.setDataSource(file.path)
+    retriever.setDataSource(path)
     val maybeDuration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
     val at = maybeDuration?.let { minOf(POSTER_AT_US, it * 1_000 / 2) } ?: 0L
-    val maybeFrame = retriever.getScaledFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, POSTER_SIDE_PX, POSTER_SIDE_PX)
-    file.copy(maybeThumbnail = maybeFrame?.let(::jpeg), maybeDurationMs = maybeDuration)
+    VideoPoster(retriever.getScaledFrameAtTime(at, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxSidePx, maxSidePx), maybeDuration)
   } catch (failure: RuntimeException) {
-    // Not readable here (a codec the device lacks): it goes as a file card, as before.
-    file
+    null
   } finally {
     retriever.release()
   }

@@ -151,6 +151,7 @@ fun SharePickerScreen(
         )
         return@Column
       }
+      if (maybeContent.files.isNotEmpty()) SharedFileStrip(maybeContent.files) { viewModel.sharedFilePath(maybeContent, it) }
       when (val current = targets) {
         ShareTargets.Loading -> LoadingScreen()
         ShareTargets.Failed -> EmptyState(
