@@ -135,7 +135,7 @@ class NotificationActionsTest {
   @Test
   fun aNotificationWithoutActionsShowsNoState() {
     val entry = direct(line("1000", "Alice", "lunch?"))
-    val hidden = MessagePrivacy.of(NotificationContent.CONTENT, isAppLockOn = true, isVerified = true)
+    val hidden = NotificationPrivacy.of(NotificationContent.CONTENT, isAppLockOn = true, isVerified = true)
     val spec = MessageNotificationSpecs.conversation(entry, hidden, false, LABELS, maybeActionStatus = ActionStatus.MARKING_READ)!!
     assertNull(spec.maybeActionStatus)
   }

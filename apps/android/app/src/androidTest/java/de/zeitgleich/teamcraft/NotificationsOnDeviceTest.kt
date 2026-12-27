@@ -3,6 +3,7 @@ package de.zeitgleich.teamcraft
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
@@ -30,7 +31,9 @@ import de.zeitgleich.teamcraft.notifications.HoldEnd
 import de.zeitgleich.teamcraft.notifications.MessageNotifier
 import de.zeitgleich.teamcraft.notifications.NotificationChannels
 import de.zeitgleich.teamcraft.notifications.NotificationContentPrefs
+import de.zeitgleich.teamcraft.notifications.NotificationPrivacy
 import de.zeitgleich.teamcraft.notifications.SourcePictureIcons
+import uniffi.teamcraft_ffi.NotificationContent
 import uniffi.teamcraft_ffi.NotificationGap
 import uniffi.teamcraft_ffi.PushNotification
 import uniffi.teamcraft_ffi.PushNotificationKind
@@ -113,7 +116,8 @@ class NotificationsOnDeviceTest {
   @Test
   fun aRingShowsAnIncomingCallUntilCancelled() {
     val ringer = IncomingCallNotifier(context)
-    ringer.show(IncomingRing(CONVERSATION, maybeCallId = "77", displayName = "planning", maybeCallerName = "Alice", isVerified = true))
+    val privacy = NotificationPrivacy.of(NotificationContent.CONTENT, isAppLockOn = false, isVerified = true)
+    ringer.show(IncomingRing(CONVERSATION, maybeCallId = "77", displayName = "planning", maybeCallerName = "Alice", isVerified = true), privacy)
     eventually {
       val ring = system.activeNotifications.firstOrNull { it.notification.channelId == NotificationChannels.INCOMING_CALLS }
       assertNotNull(ring)
@@ -368,18 +372,8 @@ class NotificationsOnDeviceTest {
     }
   }
 
-  private fun notifier(isInCar: Boolean = false): MessageNotifier {
-    val retries = PictureRetries(CoroutineScope(Dispatchers.Default), MutableStateFlow(true), CoreRetryRounds())
-    val noCore: suspend () -> TeamCraft = { error("no core in this test") }
-    return MessageNotifier(
-      context,
-      NotificationContentPrefs(context),
-      AvatarCache(context, noCore, retries),
-      VersionedPictureCache.channels(context, noCore, retries),
-      SourcePictureIcons(noCore),
-      isInCar = { isInCar },
-    )
-  }
+  private fun notifier(isInCar: Boolean = false): MessageNotifier =
+    testNotifier(context, NotificationContentPrefs(context).apply { updateWorkspace(NotificationContent.CONTENT) }, isInCar)
 
   private fun messages() =
     NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(active(CONVERSATION)!!.notification)
@@ -430,4 +424,18 @@ class NotificationsOnDeviceTest {
     val PAYLOAD = byteArrayOf(1, 2, 3)
     val OTHER_PAYLOAD = byteArrayOf(4, 5, 6)
   }
+}
+
+/** A notifier without a core: pictures stay out. */
+internal fun testNotifier(context: Context, contentPrefs: NotificationContentPrefs, isInCar: Boolean = false): MessageNotifier {
+  val retries = PictureRetries(CoroutineScope(Dispatchers.Default), MutableStateFlow(true), CoreRetryRounds())
+  val noCore: suspend () -> TeamCraft = { error("no core in this test") }
+  return MessageNotifier(
+    context,
+    contentPrefs,
+    AvatarCache(context, noCore, retries),
+    VersionedPictureCache.channels(context, noCore, retries),
+    SourcePictureIcons(noCore),
+    isInCar = { isInCar },
+  )
 }

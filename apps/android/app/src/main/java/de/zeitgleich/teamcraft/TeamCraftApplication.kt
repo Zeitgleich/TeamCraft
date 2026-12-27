@@ -54,6 +54,7 @@ import de.zeitgleich.teamcraft.notifications.MeetingWatch
 import de.zeitgleich.teamcraft.notifications.MentionPrefs
 import de.zeitgleich.teamcraft.notifications.MessageNotifier
 import de.zeitgleich.teamcraft.notifications.NotificationContentPrefs
+import de.zeitgleich.teamcraft.notifications.NotificationLimits
 import de.zeitgleich.teamcraft.widget.HomeWidgets
 import de.zeitgleich.teamcraft.widget.WidgetSnapshotStore
 import de.zeitgleich.teamcraft.notifications.NotificationActions
@@ -108,6 +109,7 @@ class AppGraph(context: Context) {
     startCache.delete()
     MediaDraftStore.deleteAll(context)
     homeWidgets.clear()
+    notificationContent.forgetWorkspace()
   })
   // Decrypted pictures leave memory with the account they belong to.
   val core: CoreRepository = CoreRepository(context, auth, scope, onAccountClosed = {
@@ -121,6 +123,8 @@ class AppGraph(context: Context) {
   val notificationContent = NotificationContentPrefs(context)
   val carProjection = CarProjection(context)
   val notifier = MessageNotifier(context, notificationContent, avatars, channelPictures, sourcePictures, isInCar = carProjection::isActive)
+  /** What is in the shade follows a policy that gets stricter (#2823). */
+  val notificationLimits = NotificationLimits(context, core, notificationContent, notifier, scope)
   /** Reply, mark as read and mute from a notification, with their state on it (#1972). */
   val notificationActions = NotificationActions(
     core = { CoreNotificationActions(core.core()) },
@@ -130,7 +134,7 @@ class AppGraph(context: Context) {
   val mentionPrefs = MentionPrefs(context)
   /** Settings that follow the account to the user's other devices (#945). */
   val settingsSync = SettingsSync(context, core, mentionPrefs, scope)
-  val calls = CallController(context, core, scope)
+  val calls = CallController(context, core, notificationContent, scope)
   val pushStats = PushStats(context)
   val pushHandler = PushHandler(context, notifier, calls, pushStats)
   val push = PushManager(context, core, pushHandler, mentionPrefs, notificationContent, carProjection, managedConfig, network.isOnline, scope)
@@ -141,11 +145,11 @@ class AppGraph(context: Context) {
   val readWatcher = ReadWatcher(attention, notifier, scope)
   /** Admins asking to join a channel the user owns: notified while the app runs (#799). */
   val joinRequestNotifier = JoinRequestNotifier(context, notificationContent)
-  val joinRequestWatcher = JoinRequestWatcher(core, joinRequestNotifier, scope)
+  val joinRequestWatcher = JoinRequestWatcher(core, joinRequestNotifier, notificationContent, scope)
   /** Somebody let into a meeting by this device without a click, with "Remove" (#2258). */
   val linkArrivalNotifier = LinkArrivalNotifier(context, notificationContent)
   /** The meetings while the app runs: the organizer's upkeep and link arrivals let in (#2258). */
-  val meetingWatch = MeetingWatch(core, linkArrivalNotifier, calls.callState, scope)
+  val meetingWatch = MeetingWatch(core, linkArrivalNotifier, notificationContent, calls.callState, scope)
 
   /** Calendar reminders scheduled with AlarmManager (docs/calendar.md §8). */
   val calendarReminders = CalendarReminders(context, core, notificationContent, scope)
@@ -207,6 +211,7 @@ class TeamCraftApplication : Application(), Configuration.Provider {
     graph.carProjection.start { graph.scope.launch { graph.push.endHolds(isForced = true) } }
     graph.attention.start(pushes = graph.pushHandler.handledCount)
     graph.readWatcher.start()
+    graph.notificationLimits.start()
     graph.settingsSync.start()
     graph.placeholderWatcher.start()
     graph.joinRequestWatcher.start()

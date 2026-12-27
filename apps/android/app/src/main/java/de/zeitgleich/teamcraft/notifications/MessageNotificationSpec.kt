@@ -2,7 +2,7 @@ package de.zeitgleich.teamcraft.notifications
 
 /**
  * What a conversation's message notification shows and does, worked out from its decrypted lines
- * and [MessagePrivacy]. Pure, so the mapping is unit-tested; [MessageNotifier] only turns it into a
+ * and [NotificationPrivacy]. Pure, so the mapping is unit-tested; [MessageNotifier] only turns it into a
  * `NotificationCompat` notification.
  *
  * One conversation is one notification (tag = conversation ID): a new message, a late decryption
@@ -187,7 +187,7 @@ object MessageNotificationSpecs {
   /** The conversation's notification, or `null` when it has no message from somebody else. */
   fun conversation(
     entry: ConversationNotification,
-    privacy: MessagePrivacy,
+    privacy: NotificationPrivacy,
     isAlerting: Boolean,
     labels: NotificationText.Labels,
     /** The user opted in for this conversation and the system allows bubbles (see [BubblePrefs]). */
@@ -269,7 +269,7 @@ object MessageNotificationSpecs {
    */
   fun summary(
     conversations: Collection<ConversationNotification>,
-    privacy: MessagePrivacy,
+    privacy: NotificationPrivacy,
     maybeBadge: Int?,
     isShown: Boolean,
     labels: NotificationText.Labels,
@@ -278,7 +278,7 @@ object MessageNotificationSpecs {
     if (conversations.isEmpty()) return null
     if (conversations.size < 2 && !isShown) return null
     val messageCount = conversations.sumOf { entry -> entry.lines.count { it.isCounted } }
-    val names = MessagePrivacy.summaryLines(privacy, conversations).filter { it.isNotBlank() }
+    val names = NotificationPrivacy.summaryLines(privacy, conversations).filter { it.isNotBlank() }
     val title = conversationsTitle(conversations.size)
     val text = if (names.isEmpty()) newMessages(messageCount.coerceAtLeast(1), labels) else names.joinToString(", ")
     return SummarySpec(

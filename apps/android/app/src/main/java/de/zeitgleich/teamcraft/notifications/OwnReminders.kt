@@ -170,7 +170,7 @@ class OwnReminders(
   /** Posts one reminder; `false` when notifications can't be posted: another device may still show it. */
   private suspend fun post(reminder: Reminder): Boolean {
     if (!canPost()) return false
-    val privacy = MessagePrivacy.ofReminders(context, core, contentPrefs.content.value)
+    val privacy = contentPrefs.currentPrivacy(core)
     val subject = reminder.subject
     val publicTitle = context.getString(R.string.reminder_title)
     val maybeWhere = conversationLabel(context, subject)
@@ -180,7 +180,7 @@ class OwnReminders(
       subject.authorName.isNotEmpty() -> "${subject.authorName}: ${subjectText(context, subject)}"
       else -> subjectText(context, subject)
     }
-    val builder = NotificationCompat.Builder(context, NotificationChannels.REMINDERS)
+    val builder = limitedNotification(context, NotificationChannels.REMINDERS, privacy)
       .setSmallIcon(R.drawable.ic_notification)
       .setCategory(NotificationCompat.CATEGORY_REMINDER)
       .setContentTitle(title)
@@ -192,7 +192,7 @@ class OwnReminders(
       .setContentIntent(openIntent(reminder))
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setPublicVersion(
-        NotificationCompat.Builder(context, NotificationChannels.REMINDERS).setSmallIcon(R.drawable.ic_notification).setContentTitle(publicTitle).build(),
+        namelessNotification(context, NotificationChannels.REMINDERS).setSmallIcon(R.drawable.ic_notification).setContentTitle(publicTitle).build(),
       )
       .addAction(R.drawable.ic_notification, context.getString(R.string.reminder_snooze), broadcast(reminder.id, ACTION_SNOOZE))
       .addAction(R.drawable.ic_notification, context.getString(R.string.reminder_dismiss), broadcast(reminder.id, ACTION_DISMISS))

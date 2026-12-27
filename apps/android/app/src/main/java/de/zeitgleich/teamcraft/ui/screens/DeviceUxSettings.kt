@@ -80,7 +80,7 @@ fun rememberAppLock(): Pair<Boolean, (Boolean) -> Unit> {
     // Notifications already shown follow the new setting at once; off the main thread (the
     // notifier's lock waits behind a push).
     val graph = TeamCraftApplication.graph(context)
-    graph.scope.launch { graph.notifier.repostAll() }
+    graph.scope.launch { graph.notificationLimits.apply() }
     // The home screen widget hides everything personal while the lock is on (#2076).
     graph.homeWidgets.requestRefresh()
   }
