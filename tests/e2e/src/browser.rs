@@ -13,6 +13,12 @@ use futures_util::{FutureExt, StreamExt};
 /// something that never comes fails the test after this, not after the job's timeout.
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Starts the browser with a stderr that stays open; the script says why.
+const CHROME_LAUNCHER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/chrome.sh");
+/// What the browser wrote to its stderr, in its profile: gone with it when the test closes the
+/// browser, there to read after a failure.
+const CHROME_STDERR_FILE: &str = "stderr.log";
+
 /// A browser process with one page; closed on drop of the handler task.
 pub struct BrowserSession {
   browser: Browser,
@@ -74,6 +80,7 @@ impl BrowserSession {
     };
     // A fresh profile per launch: the default one is shared and would keep Keycloak's session cookie.
     let profile = std::env::temp_dir().join(format!("teamcraft-e2e-chrome-{:016x}", random_u64()));
+    std::fs::create_dir_all(&profile).expect("creating the browser's profile");
     let mut builder = BrowserConfig::builder();
     if viewport == ViewportEmulation::Off {
       builder = builder.viewport(None);
@@ -83,7 +90,12 @@ impl BrowserSession {
       builder = builder.arg(arg.trim_start_matches('-'));
     }
     let config = builder
-      .chrome_executable(executable)
+      .chrome_executable(CHROME_LAUNCHER)
+      .env("E2E_CHROME", executable.to_string_lossy())
+      .env(
+        "E2E_CHROME_STDERR",
+        profile.join(CHROME_STDERR_FILE).to_string_lossy(),
+      )
       .user_data_dir(profile.clone())
       // CI containers run as root without user namespaces.
       .no_sandbox()
