@@ -1,5 +1,8 @@
 package de.zeitgleich.teamcraft.core
 
+import android.util.Log
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -20,6 +23,18 @@ val WireJson = Json {
   explicitNulls = false
   encodeDefaults = true
 }
+
+/**
+ * Decodes a payload of the core or the server. One this build can't read is logged with its type's
+ * name only, never the payload or the exception, which quote content, and thrown on.
+ */
+fun <T> Json.decodePayload(deserializer: DeserializationStrategy<T>, json: String): T =
+  try {
+    decodeFromString(deserializer, json)
+  } catch (failure: SerializationException) {
+    Log.w("TeamCraftWire", "undecodable payload: ${deserializer.descriptor.serialName.substringAfterLast('.')}")
+    throw failure
+  }
 
 @Serializable
 data class CustomStatus(val emoji: String, val text: String, val expiry: String = "Today")

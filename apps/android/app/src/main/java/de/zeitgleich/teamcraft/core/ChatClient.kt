@@ -99,7 +99,7 @@ class ChatClient(
   fun forget() = kept.clear()
 
   private suspend fun readSnapshot(): ChatSnapshot {
-    val snapshot = WireJson.decodeFromString(ChatSnapshot.serializer(), core().snapshot())
+    val snapshot = WireJson.decodePayload(ChatSnapshot.serializer(), core().snapshot())
     return deletedUserName?.let { snapshot.namingDeletedUsers(it()) } ?: snapshot
   }
 
@@ -111,7 +111,7 @@ class ChatClient(
   }
 
   suspend fun window(conversation: String, start: Int, len: Int): MessageWindow =
-    WireJson.decodeFromString(
+    WireJson.decodePayload(
       MessageWindow.serializer(),
       core().messageWindow(conversation, start.toUInt(), len.toUInt()),
     )
@@ -121,7 +121,7 @@ class ChatClient(
    * and [older] messages before it; without [maybeOldest] the newest [older] (issue #1058).
    */
   suspend fun tail(conversation: String, maybeOldest: Message?, older: Int): MessageTail =
-    WireJson.decodeFromString(
+    WireJson.decodePayload(
       MessageTail.serializer(),
       core().messageTail(conversation, maybeOldest?.id, maybeOldest?.sentAt ?: 0, older.toUInt()),
     )
@@ -133,7 +133,7 @@ class ChatClient(
   suspend fun span(conversation: String, read: FeedRead): MessageTail {
     fun edge(message: Message?) = message?.let { FeedEdge(it.id, it.sentAt) }
     val span = FeedWindowSpan(edge(read.maybeOldest), read.older.toUInt(), edge(read.maybeNewest), read.newer.toUInt(), read.maxRows.toUInt())
-    return WireJson.decodeFromString(MessageTail.serializer(), core().messageSpan(conversation, span))
+    return WireJson.decodePayload(MessageTail.serializer(), core().messageSpan(conversation, span))
   }
 
   /**
@@ -143,7 +143,7 @@ class ChatClient(
    * is no row of the feed (a thread reply, deleted, not on this device).
    */
   suspend fun windowAt(conversation: String, message: String, older: Int, newer: Int): MessageTail? =
-    core().messageWindowAt(conversation, message, older.toUInt(), newer.toUInt())?.let { WireJson.decodeFromString(MessageTail.serializer(), it) }
+    core().messageWindowAt(conversation, message, older.toUInt(), newer.toUInt())?.let { WireJson.decodePayload(MessageTail.serializer(), it) }
 
   /** [MessageTail.authorsSnapshot], with deleted accounts named like the snapshot's. */
   fun authorsSnapshot(tail: MessageTail): ChatSnapshot? {
@@ -156,15 +156,15 @@ class ChatClient(
    * (#1876). It doesn't move the catch-up focus: listing a conversation isn't opening it.
    */
   suspend fun chatPreviews(conversations: List<String>): ChatPreviews =
-    WireJson.decodeFromString(ChatPreviews.serializer(), core().chatPreviews(conversations))
+    WireJson.decodePayload(ChatPreviews.serializer(), core().chatPreviews(conversations))
 
   /** The hits for [query] (`from:`, `in:` and the other filters), with their authors. */
   suspend fun search(query: String): NamedSearchResults =
-    WireJson.decodeFromString(NamedSearchResults.serializer(), core().search(query))
+    WireJson.decodePayload(NamedSearchResults.serializer(), core().search(query))
 
   /** The newest [len] messages, read ahead without moving the catch-up focus (the user isn't there yet). */
   suspend fun tailAhead(conversation: String, len: Int): MessageTail =
-    WireJson.decodeFromString(MessageTail.serializer(), core().messageTailAhead(conversation, len.toUInt()))
+    WireJson.decodePayload(MessageTail.serializer(), core().messageTailAhead(conversation, len.toUInt()))
 
   suspend fun query(query: String): ChatAnswer = decodeAnswer(core().query(query))
 
@@ -254,14 +254,14 @@ class ChatClient(
   }
 
   suspend fun notificationSettings(): NotificationSettings =
-    WireJson.decodeFromString(NotificationSettings.serializer(), api("GET", "/me/notification-settings"))
+    WireJson.decodePayload(NotificationSettings.serializer(), api("GET", "/me/notification-settings"))
 
   suspend fun setNotificationSettings(settings: NotificationSettings) {
     api("PUT", "/me/notification-settings", WireJson.encodeToString(NotificationSettings.serializer(), settings))
   }
 
   suspend fun conversationNotifications(conversation: String): ConversationNotificationSettings =
-    WireJson.decodeFromString(
+    WireJson.decodePayload(
       ConversationNotificationSettings.serializer(),
       api("GET", "/conversations/$conversation/notification-settings"),
     )
@@ -384,16 +384,16 @@ class ChatClient(
 
   /** What others see of `userId` now (`online`, `away`, `dnd`, `offline`); `null` if unknown. */
   suspend fun presenceState(userId: String): String? =
-    WireJson.decodeFromString(PresenceList.serializer(), api("GET", "/presence?user_ids=$userId"))
+    WireJson.decodePayload(PresenceList.serializer(), api("GET", "/presence?user_ids=$userId"))
       .presences.firstOrNull { it.userId == userId }?.state
 
   /** Whose public holidays the member's repeating meetings skip (#1450). */
   suspend fun holidayRegion(): HolidayRegion =
-    WireJson.decodeFromString(HolidayRegion.serializer(), api("GET", "/me/holiday-region"))
+    WireJson.decodePayload(HolidayRegion.serializer(), api("GET", "/me/holiday-region"))
 
   /** Picks [maybeRegion] (`null`: the workspace's); answers what is stored now. */
   suspend fun setHolidayRegion(maybeRegion: String?): HolidayRegion =
-    WireJson.decodeFromString(
+    WireJson.decodePayload(
       HolidayRegion.serializer(),
       api("PUT", "/me/holiday-region", WireJson.encodeToString(SetHolidayRegion.serializer(), SetHolidayRegion(maybeRegion))),
     )
@@ -404,7 +404,7 @@ class ChatClient(
    * owed are finished.
    */
   suspend fun meetings(): List<Meeting> =
-    WireJson.decodeFromString(MeetingList.serializer(), core().meetingUpkeep()).meetings
+    WireJson.decodePayload(MeetingList.serializer(), core().meetingUpkeep()).meetings
 
   /**
    * The meetings screen's read (#1905): [meetings] through the same upkeep, and the lobbies of the
@@ -412,7 +412,7 @@ class ChatClient(
    */
   suspend fun meetingsWithLobbies(): MeetingsRead {
     val read = core().meetingsWithLobbies()
-    return MeetingsRead(WireJson.decodeFromString(MeetingList.serializer(), read.meetingsJson).meetings, read.lobbies)
+    return MeetingsRead(WireJson.decodePayload(MeetingList.serializer(), read.meetingsJson).meetings, read.lobbies)
   }
 
   /** "Invite guests": a one-time link with the organizer's key fingerprint as this device pinned it. */
@@ -446,7 +446,7 @@ class ChatClient(
 
   /** The Past view: meetings of the last 30 days that ended, latest first (#1905). */
   suspend fun pastMeetings(): List<Meeting> =
-    WireJson.decodeFromString(MeetingList.serializer(), core().pastMeetings()).meetings
+    WireJson.decodePayload(MeetingList.serializer(), core().pastMeetings()).meetings
 
   /** The meeting's link with the organizer's key fingerprint as this device pinned it; fails without. */
   suspend fun meetingLink(meetingId: String): String = core().meetingLink(meetingId)

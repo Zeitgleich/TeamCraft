@@ -240,6 +240,13 @@ kotlin {
   }
 }
 
+// The golden wire files of the core (crates/teamcraft-client-api/golden), read by GoldenWireTest.
+tasks.withType<Test>().configureEach {
+  val golden = rootProject.file("../../crates/teamcraft-client-api/golden")
+  inputs.dir(golden).withPathSensitivity(PathSensitivity.RELATIVE)
+  systemProperty("teamcraft.golden", golden.absolutePath)
+}
+
 dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.activity.compose)
