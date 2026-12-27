@@ -23,5 +23,63 @@
       "space_id": "5"
     },
     "sync": "failed"
+  },
+  {
+    "can_manage": true,
+    "can_write": true,
+    "color": "#336699",
+    "edit_rule": "everyone",
+    "failed_writes": 1,
+    "id": "7",
+    "is_archived": true,
+    "is_default": false,
+    "is_hidden": true,
+    "is_waiting_for_access": true,
+    "name": "Alice Example",
+    "pending_writes": 2,
+    "protection": "encrypted",
+    "scope": {
+      "kind": "personal"
+    },
+    "sharing": {
+      "entries": "waiting",
+      "kind": "mine",
+      "people": [
+        {
+          "level": "read",
+          "state": "active",
+          "user_id": "2"
+        },
+        {
+          "level": "edit",
+          "state": "withdrawing",
+          "user_id": "3"
+        }
+      ]
+    },
+    "sync": "failed"
+  },
+  {
+    "can_manage": false,
+    "can_write": true,
+    "color": "#336699",
+    "edit_rule": "everyone",
+    "failed_writes": 1,
+    "id": "8",
+    "is_archived": true,
+    "is_default": false,
+    "is_hidden": true,
+    "is_waiting_for_access": true,
+    "name": "Bob Example",
+    "pending_writes": 2,
+    "protection": "encrypted",
+    "scope": {
+      "kind": "personal"
+    },
+    "sharing": {
+      "kind": "with_me",
+      "owner": "3"
+    },
+    "sync": "failed"
   }
 ]

@@ -849,7 +849,7 @@ pub fn calendar_views(store: &impl LocalStore, me: UserId) -> Result<Vec<Calenda
           }
         },
       );
-      CalendarView {
+      Ok(CalendarView {
         id,
         scope: match (&calendar.server.kind, calendar.server.maybe_space_id) {
           (CalendarKind::Workspace, _) => CalendarScope::Workspace,
@@ -880,15 +880,17 @@ pub fn calendar_views(store: &impl LocalStore, me: UserId) -> Result<Vec<Calenda
         is_waiting_for_access: calendar.is_waiting_for_access,
         maybe_protection_notice: calendar.maybe_protection_notice.clone(),
         maybe_readable_by: calendar.maybe_readable_by,
-      }
+        maybe_sharing: crate::client::calendar_sharing_view(store, &calendar)?,
+      })
     })
-    .collect();
-  // The default calendar first, then personal ones, then team and whole-team calendars, each by
-  // name.
+    .collect::<Result<_, CoreError>>()?;
+  // The default calendar first, then own personal ones, those shared with the user, then team and
+  // whole-team calendars, each by name.
   views.sort_by_key(|view| {
     (
       !view.is_default,
       view.scope != CalendarScope::Personal,
+      view.is_shared_with_me(),
       view.name.to_lowercase(),
       view.id,
     )

@@ -538,6 +538,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         )),
       },
       CalendarCommand::ConfirmReadable { calendar } => self.confirm_calendar_readable(calendar),
+      // A change that isn't through yet shows at the person, in the calendar's view.
+      CalendarCommand::ShareCalendar {
+        calendar,
+        user,
+        level,
+      } => self.share_calendar(calendar, user, level).await.map(drop),
+      CalendarCommand::WithdrawShare { calendar, user } => {
+        self.withdraw_calendar_share(calendar, user).await.map(drop)
+      },
+      CalendarCommand::LeaveCalendar { calendar } => self.leave_shared_calendar(calendar).await,
       CalendarCommand::SetSettings { settings } => self.set_calendar_settings(&settings),
       CalendarCommand::SetEntryReminders { entry, reminders } => self.set_entry_reminders(&entry, reminders),
       CalendarCommand::HandleReminder {

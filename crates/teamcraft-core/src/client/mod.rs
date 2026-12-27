@@ -144,6 +144,8 @@ pub use calendar_meetings::{meeting_entry_id, meeting_occurrences, own_answer};
 #[cfg(feature = "ui")]
 pub use calendar_shares::ShareChange;
 #[cfg(feature = "ui")]
+pub(crate) use calendar_shares::calendar_sharing_view;
+#[cfg(feature = "ui")]
 pub use calendars::ProtectionSwitchOutcome;
 pub use devices::OwnDeviceCheck;
 #[cfg(feature = "ui")]

@@ -561,6 +561,7 @@ final class GoldenWireTests: XCTestCase {
   private static let unreadCalendar: Set<String> = [
     "[].edit_rule",
     "[].losing",
+    "[].sharing",
     "setup_uri",
   ]
 }

@@ -5,17 +5,26 @@
 
 use std::sync::Arc;
 
+#[cfg(feature = "ui")]
+use teamcraft_client_api::backend::ChatBackend as _;
 use teamcraft_client_api::calendar::view::{
   AuthorMark, DraftTiming, EditScope, EntryDetailsView, EntryDraft, EntryKindView, EntryRef, ShowAsView,
+};
+#[cfg(feature = "ui")]
+use teamcraft_client_api::calendar::view::{
+  CalendarCommand, CalendarSharingView, CalendarView, SharedEntries, SharedPersonState,
 };
 use teamcraft_core::api::fake::FakeServer;
 use teamcraft_core::calendar_store::{self, SharingRight, SharingState, StoredCalendar};
 use teamcraft_core::client::{ProtectionSwitchOutcome, ShareChange};
+#[cfg(feature = "ui")]
+use teamcraft_core::clock::ManualClock;
+use teamcraft_core::error::CoreError;
 use teamcraft_core::store::MemoryStore;
 use teamcraft_core::workspace::RosterRole;
 use teamcraft_proto::{
   CalendarEventId, CalendarId, CalendarObjectResponse, CalendarPayload, CalendarShareLevel, ConversationId,
-  WorkspacePolicy,
+  UserId, WorkspacePolicy,
 };
 
 use crate::calendar_series::{occurrence_on, owned, standup, titles};
@@ -596,6 +605,164 @@ async fn a_shared_calendar_stays_encrypted() {
 }
 
 /// Alice owns the workspace; Bob and Carol are on its signed roster.
+/// What the share dialog shows, driven the way it drives the core: given, changed, taken away while
+/// offline and later through, given up; and who shares it on the other side.
+#[cfg(feature = "ui")]
+#[tokio::test]
+async fn the_screens_show_where_a_share_stands() {
+  let (server, mut alice, mut bob, mut carol) = team().await;
+  let calendar = default_calendar(&mut alice).await;
+  let (alice_id, bob_id) = (alice.client.user_id(), bob.client.user_id());
+  assert_eq!(view(&alice, calendar).maybe_sharing, None);
+  let share = |level| CalendarCommand::ShareCalendar {
+    calendar,
+    user: bob_id,
+    level,
+  };
+  command(&mut alice, share(CalendarShareLevel::Read)).await;
+  assert_eq!(
+    shown_people(&alice, calendar).0,
+    vec![(bob_id, CalendarShareLevel::Read, SharedPersonState::Active)],
+    "at once, before the calendar list is read again"
+  );
+  finish(&mut [&mut alice, &mut bob, &mut carol]).await;
+  assert_eq!(
+    shown_people(&alice, calendar),
+    (
+      vec![(bob_id, CalendarShareLevel::Read, SharedPersonState::Active)],
+      SharedEntries::All
+    )
+  );
+  let shown = view(&bob, calendar);
+  assert_eq!(shown.maybe_sharer(), Some(alice_id));
+  assert_eq!((shown.can_manage, shown.can_write), (false, false));
+  assert_eq!(shown.name, "Alice");
+
+  command(&mut alice, share(CalendarShareLevel::Edit)).await;
+  finish(&mut [&mut alice, &mut bob, &mut carol]).await;
+  assert!(view(&bob, calendar).can_write);
+
+  server.set_rest_failing(alice_id, true);
+  let withdraw = CalendarCommand::WithdrawShare {
+    calendar,
+    user: bob_id,
+  };
+  command(&mut alice, withdraw).await;
+  assert_eq!(
+    shown_people(&alice, calendar).0,
+    vec![(bob_id, CalendarShareLevel::Edit, SharedPersonState::Withdrawing)]
+  );
+  server.set_rest_failing(alice_id, false);
+  finish(&mut [&mut alice, &mut bob, &mut carol]).await;
+  assert_eq!(shown_people(&alice, calendar), (vec![], SharedEntries::All));
+
+  command(&mut alice, share(CalendarShareLevel::Edit)).await;
+  finish(&mut [&mut alice, &mut bob, &mut carol]).await;
+  command(&mut bob, CalendarCommand::LeaveCalendar { calendar }).await;
+  assert!(maybe_stored(&bob.store, calendar).is_none());
+}
+
+/// Sharing with somebody who never signed in says so by name, and leaves the calendar as it was:
+/// founding a group for nobody would keep it from calendar apps for good.
+#[tokio::test]
+async fn somebody_who_never_signed_in_is_refused_by_name() {
+  let (server, mut alice, mut bob, mut carol) = team().await;
+  let calendar = default_calendar(&mut alice).await;
+  let dave = server.add_precreated_user("Dave").user_id();
+  finish(&mut [&mut alice, &mut bob, &mut carol]).await;
+  let refused = alice
+    .client
+    .share_calendar(calendar, dave, CalendarShareLevel::Read)
+    .await;
+  assert!(matches!(refused, Err(CoreError::NotSetUp { user, .. }) if user == dave));
+  assert!(!stored(&alice.store, calendar).is_shared_personal());
+  assert_eq!(server.calendar(calendar).unwrap().maybe_conversation_id, None);
+}
+
+/// A changed occurrence left over from a deleted series can't be opened by a device that comes
+/// later. It shows nowhere, so it doesn't keep the sharing from being finished.
+#[tokio::test]
+async fn a_leftover_of_a_deleted_series_doesnt_hold_the_sharing_up() {
+  let (server, mut alice, mut bob, _carol) = team().await;
+  let calendar = default_calendar(&mut alice).await;
+  let event = write(&mut alice, calendar, "Dentist").await;
+  let series = entry_ref(calendar, CalendarEventId::random());
+  alice
+    .client
+    .save_calendar_entry(&series, EditScope::Series, &standup("Standup"))
+    .unwrap();
+  alice.client.flush_calendar_outbox().await.unwrap();
+  alice.client.sync_calendars(true).await.unwrap();
+  change_occurrence(&mut alice, "2027-03-08", "Standup, moved");
+  alice.client.flush_calendar_outbox().await.unwrap();
+  alice.client.sync_calendars(true).await.unwrap();
+  let leftover = server
+    .calendar_objects(calendar)
+    .into_iter()
+    .find(|object| object.maybe_occurrence.is_some())
+    .unwrap();
+  alice
+    .client
+    .delete_calendar_entry(&series, EditScope::Series)
+    .unwrap();
+  alice.client.flush_calendar_outbox().await.unwrap();
+  server.plant_calendar_object(leftover);
+
+  let (mut phone, phone_store) = linked(&mut alice).await;
+  phone.sync_calendars(true).await.unwrap();
+  let bob_id = bob.client.user_id();
+  phone
+    .share_calendar(calendar, bob_id, CalendarShareLevel::Read)
+    .await
+    .unwrap();
+  for _ in 0..4 {
+    phone.settle_calendar_shares().await.unwrap();
+  }
+  assert!(sharing(&phone_store, calendar).is_history_sealed);
+  bob.client.full_sync().await.unwrap();
+  bob.client.sync_calendars(true).await.unwrap();
+  assert_eq!(title(&bob.store, calendar, event), Some("Dentist".into()));
+}
+
+/// While an entry can't be sealed for the others, the owner's screens say that it waits instead of
+/// that it is being worked on, for as long as the server holds it up.
+#[cfg(feature = "ui")]
+#[tokio::test]
+async fn an_entry_that_stays_unreadable_shows_as_waiting() {
+  let (server, mut alice, mut bob, _carol) = team().await;
+  let calendar = default_calendar(&mut alice).await;
+  let event = write(&mut alice, calendar, "Dentist").await;
+  let mut foreign = object_of(&server, calendar, event);
+  foreign.event_id = CalendarEventId::random();
+  foreign.writer_device_id = bob.client.device_id();
+  server.plant_calendar_object(foreign);
+  let clock = Arc::new(ManualClock::new(1_800_000_000_000));
+  let (mut phone, phone_store) =
+    common::link_device_with_store(&mut alice, common::settings(), Box::new(clock.clone())).await;
+  phone.sync_account_data().await.unwrap();
+  phone.sync_calendars(true).await.unwrap();
+  let bob_id = bob.client.user_id();
+  let change = phone
+    .share_calendar(calendar, bob_id, CalendarShareLevel::Read)
+    .await
+    .unwrap();
+  assert_eq!(change, ShareChange::Done);
+  let entries = || match view_in(&phone_store, alice.client.user_id(), calendar).maybe_sharing {
+    Some(CalendarSharingView::Mine { entries, .. }) => entries,
+    other => panic!("not shared: {other:?}"),
+  };
+  assert_eq!(entries(), SharedEntries::Sealing);
+  for _ in 0..3 {
+    phone.settle_calendar_shares().await.unwrap();
+    clock.advance(24 * 60 * 60 * 1000);
+  }
+  assert_eq!(entries(), SharedEntries::Waiting);
+  // Everything else is there for Bob already.
+  bob.client.full_sync().await.unwrap();
+  bob.client.sync_calendars(true).await.unwrap();
+  assert_eq!(title(&bob.store, calendar, event), Some("Dentist".into()));
+}
+
 async fn team() -> (FakeServer, Peer, Peer, Peer) {
   let server = FakeServer::new();
   let mut alice = Peer::enroll(&server, "Alice").await;
@@ -651,6 +818,47 @@ async fn default_calendar(peer: &mut Peer) -> CalendarId {
     .unwrap()
     .server
     .id
+}
+
+#[cfg(feature = "ui")]
+async fn command(peer: &mut Peer, command: CalendarCommand) {
+  let ui = common::backend_of(peer);
+  ui.calendar_command(command);
+  common::run_commands(peer, &ui).await;
+}
+
+#[cfg(feature = "ui")]
+fn view(peer: &Peer, calendar: CalendarId) -> CalendarView {
+  view_in(&peer.store, peer.client.user_id(), calendar)
+}
+
+#[cfg(feature = "ui")]
+fn view_in(store: &Arc<MemoryStore>, me: UserId, calendar: CalendarId) -> CalendarView {
+  calendar_store::calendar_views(store, me)
+    .unwrap()
+    .into_iter()
+    .find(|view| view.id == calendar)
+    .unwrap()
+}
+
+#[cfg(feature = "ui")]
+fn shown_people(
+  peer: &Peer,
+  calendar: CalendarId,
+) -> (
+  Vec<(UserId, CalendarShareLevel, SharedPersonState)>,
+  SharedEntries,
+) {
+  match view(peer, calendar).maybe_sharing {
+    Some(CalendarSharingView::Mine { people, entries }) => (
+      people
+        .into_iter()
+        .map(|person| (person.user_id, person.level, person.state))
+        .collect(),
+      entries,
+    ),
+    other => panic!("not the user's own shared calendar: {other:?}"),
+  }
 }
 
 async fn share(owner: &mut Peer, calendar: CalendarId, with: &Peer, level: CalendarShareLevel) {

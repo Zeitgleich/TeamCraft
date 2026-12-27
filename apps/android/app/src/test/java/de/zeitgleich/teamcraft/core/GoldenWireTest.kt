@@ -405,6 +405,7 @@ class GoldenWireTest {
     val UNREAD_CALENDAR = setOf(
       "[].edit_rule",
       "[].losing",
+      "[].sharing",
       "setup_uri",
     )
   }

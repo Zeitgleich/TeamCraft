@@ -10,17 +10,21 @@
 //!   device seals and signs what the group's members couldn't verify otherwise. What is left to do
 //!   shows in the stored objects, so any of the owner's devices goes on where one stopped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use teamcraft_client_api::calendar::view::{
+  CalendarSharingView, SharedEntries, SharedPersonState, SharedPersonView,
+};
 use teamcraft_crypto::calendar::{
   FormerEditor, HistorySeal, ShareAccess, ShareAccessList, ShareLevel, ShareProgress, ShareTarget,
 };
+use teamcraft_crypto::identity::IdentityPublicKey;
 use teamcraft_crypto::membership::{HistoryShare, IdentityDirectory as _, MembershipAction};
 use teamcraft_crypto::mls::{CalendarShareState, ConversationGroup};
 use teamcraft_proto::{
-  CalendarDetails, CalendarId, CalendarShare, CalendarShareLevel, ConversationId, ConversationKind,
-  SetCalendarShareRequest, UpdateCalendarRequest, UserId,
+  CalendarDetails, CalendarEventId, CalendarId, CalendarShare, CalendarShareLevel, ConversationId,
+  ConversationKind, SetCalendarShareRequest, UpdateCalendarRequest, UserId,
 };
 
 use super::Client;
@@ -42,6 +46,9 @@ use crate::store::{LocalStore, Table};
 const WORK_PREFIX: &str = "calendar-share-work/";
 /// Objects sealed again per round: the rounds between give everything else its turn.
 const RESEAL_BATCH: usize = 50;
+
+/// After this many tries in a row that got no further, the owner is told that entries wait.
+const SHOWN_WAITING_AFTER: u32 = 2;
 
 /// How far a change of a calendar's sharing got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +109,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       ));
     }
     Box::pin(self.sync_workspace()).await?;
+    // Before a group is founded for nobody: a calendar once shared never goes back.
+    self.share_identity(user).await?;
     if !self.workspace()?.vouches_for_member(user) {
       return Err(CoreError::InvalidRequest(
         "calendars are shared with members of the team only".into(),
@@ -225,6 +234,8 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         },
         Ok(Round::Waiting) | Err(_) => {
           work.attempts = work.attempts.saturating_add(1);
+          // The dialog stops saying it is being worked on ([`calendar_sharing_view`]).
+          is_changed |= work.attempts == SHOWN_WAITING_AFTER;
           work.next_attempt_ms = now.saturating_add(retry_delay_ms(work.attempts));
         },
       }
@@ -516,12 +527,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       // Somebody may lose the right to edit now ([`Self::end_access`]).
       self.sync_calendar(calendar).await?;
     }
-    let directory = self.trusted_directory([user]).await?;
     let target = ShareTarget {
       user_id: convert::user(user),
-      identity_key: directory
-        .pinned_identity(convert::user(user))
-        .ok_or_else(|| CoreError::InvalidRequest("the person hasn't set up the app yet".into()))?,
+      identity_key: self.share_identity(user).await?,
       level: crypto_level,
     };
     self
@@ -536,6 +544,18 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       return Ok(());
     }
     self.let_in(group, user).await
+  }
+
+  /// The verified identity key a grant for `user` names.
+  async fn share_identity(&mut self, user: UserId) -> Result<IdentityPublicKey, CoreError> {
+    let directory = self.trusted_directory([user]).await?;
+    match directory.pinned_identity(convert::user(user)) {
+      Some(key) => Ok(key),
+      None => Err(CoreError::NotSetUp {
+        user,
+        name: self.display_name(user)?,
+      }),
+    }
   }
 
   /// Adds somebody the owner's list names with the whole history; without a usable device of theirs
@@ -625,6 +645,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     if self.verified_share(&stored, group)?.is_none() {
       return Ok(None);
+    }
+    // The calendar list names the group only from the next sync on; the screens show it now.
+    let mut stored = self.known_calendar(calendar)?;
+    if stored.server.maybe_conversation_id.is_none() {
+      stored.server.maybe_conversation_id = Some(group);
+      calendar_store::put_calendar(&self.store, &stored)?;
     }
     self.refresh_sharing(calendar).await?;
     Ok(Some(group))
@@ -722,6 +748,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       // From here on the entries depend on the group's key: it goes up with the key bag first.
       self.upload_key_bag().await?;
     }
+    if !self.has_sealing_keys(&stored, sharing.group) {
+      return Ok(Round::Waiting);
+    }
     if !stored.is_complete_copy {
       self.keep_complete_copy(&mut stored)?;
     }
@@ -732,8 +761,19 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       self.reseal_details(calendar).await?;
     }
     let (mut sealed, mut has_parked, mut is_outdated) = (0, false, false);
-    for object in calendar_store::objects(&self.store, calendar)? {
-      has_parked |= object.maybe_parked.is_some();
+    let objects = calendar_store::objects(&self.store, calendar)?;
+    let deleted_series: BTreeSet<CalendarEventId> = objects
+      .iter()
+      .filter(|object| {
+        object.maybe_occurrence.is_none() && object.is_deleted && object.maybe_parked.is_none()
+      })
+      .map(|object| object.event_id)
+      .collect();
+    for object in objects {
+      // A changed occurrence of a deleted series can't be opened without the series' secret, now or
+      // later, and shows nowhere: nothing waits for it.
+      let is_orphaned = object.maybe_occurrence.is_some() && deleted_series.contains(&object.event_id);
+      has_parked |= object.maybe_parked.is_some() && !is_orphaned;
       if !needs_sealing(&state, &object) {
         continue;
       }
@@ -743,8 +783,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       match self.reseal_object(&object).await? {
         Reseal::Sealed => sealed += 1,
         Reseal::Outdated => is_outdated = true,
+        // The keys are here ([`Self::has_sealing_keys`]), so what is missing is the series of a
+        // changed occurrence, or any text at all (an object this device refused). The owner's own
+        // screens show neither (`calendar_store::range` goes by the series), so the people it is
+        // shared with miss nothing the owner has, and there is nothing to tell the owner.
         Reseal::Impossible => {
-          tracing::warn!(calendar_id = %calendar, "an entry of a shared calendar can't be sealed again: a part of its series is missing");
+          tracing::debug!(calendar_id = %calendar, "left out an object of a shared calendar that shows nowhere");
         },
       }
     }
@@ -776,6 +820,16 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     Ok(Round::More)
   }
 
+  /// Whether this device holds the group's key, which seals the entries, and the owner's, which the
+  /// entries and the name from before the first share are still under.
+  fn has_sealing_keys(&self, calendar: &StoredCalendar, group: ConversationId) -> bool {
+    let bag = &self.account.key_bag;
+    let is_name_waiting = matches!(&calendar.server.details, CalendarDetails::Sealed(sealed) if sealed.maybe_mls_epoch.is_none())
+      && calendar.maybe_opened_details.is_none();
+    bag.ring(convert::conversation(group)).is_some()
+      && (!is_name_waiting || bag.calendar_ring(convert::calendar(calendar.server.id)).is_some())
+  }
+
   /// Has the calendar listed again from its beginning, deletions included, and kept that way.
   fn keep_complete_copy(&self, calendar: &mut StoredCalendar) -> Result<(), CoreError> {
     calendar.is_complete_copy = true;
@@ -793,7 +847,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   /// Seals the calendar's name and colour under the group's key, if they still are under the
-  /// owner's.
+  /// owner's. A name this device can't open with the key at hand (somebody tampered with it) is one
+  /// the owner doesn't see either: the others see the owner's name until the calendar is renamed,
+  /// which seals the new name in the group.
   async fn reseal_details(&mut self, calendar: CalendarId) -> Result<(), CoreError> {
     let stored = self.known_calendar(calendar)?;
     let is_due =
@@ -842,7 +898,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   }
 
   fn share_work(&self, calendar: CalendarId) -> Result<ShareWork, CoreError> {
-    Ok(records::get_json(&self.store, Table::SyncState, &work_key(calendar))?.unwrap_or_default())
+    share_work(&self.store, calendar)
   }
 
   fn put_share_work(&self, calendar: CalendarId, work: &ShareWork) -> Result<(), CoreError> {
@@ -872,6 +928,76 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     self.put_share_work(calendar, &work)
   }
+}
+
+/// How a personal calendar is shared, for the screens: what the owner signed, with this device's
+/// open decisions laid over it. `None` for a calendar that isn't shared.
+pub(crate) fn calendar_sharing_view(
+  store: &impl LocalStore,
+  calendar: &StoredCalendar,
+) -> Result<Option<CalendarSharingView>, CoreError> {
+  if calendar.server.kind.is_group() {
+    return Ok(None);
+  }
+  if let Some(owner) = calendar
+    .server
+    .maybe_owner_user_id
+    .filter(|_| calendar.is_shared_with_me())
+  {
+    return Ok(Some(CalendarSharingView::WithMe { owner }));
+  }
+  let work = share_work(store, calendar.server.id)?;
+  if !calendar.is_shared_personal() && work.people.is_empty() {
+    return Ok(None);
+  }
+  let maybe_state = calendar.sharing_state();
+  let mut people: BTreeMap<UserId, SharedPersonView> = BTreeMap::new();
+  for share in maybe_state
+    .map(|state| state.shares.as_slice())
+    .unwrap_or_default()
+  {
+    let has_device = maybe_state.is_some_and(|state| !state.absent.contains(&share.user_id));
+    people.insert(
+      share.user_id,
+      SharedPersonView {
+        user_id: share.user_id,
+        level: share.level.clone(),
+        state: if has_device {
+          SharedPersonState::Active
+        } else {
+          SharedPersonState::NoDevice
+        },
+      },
+    );
+  }
+  for (user_id, intent) in work.people {
+    match intent {
+      ShareIntent::Grant { level } => {
+        people.insert(
+          user_id,
+          SharedPersonView {
+            user_id,
+            level,
+            state: SharedPersonState::Granting,
+          },
+        );
+      },
+      ShareIntent::Withdraw => {
+        if let Some(person) = people.get_mut(&user_id) {
+          person.state = SharedPersonState::Withdrawing;
+        }
+      },
+    }
+  }
+  let entries = match maybe_state {
+    Some(state) if state.is_history_sealed => SharedEntries::All,
+    _ if work.attempts >= SHOWN_WAITING_AFTER => SharedEntries::Waiting,
+    _ => SharedEntries::Sealing,
+  };
+  Ok(Some(CalendarSharingView::Mine {
+    people: people.into_values().collect(),
+    entries,
+  }))
 }
 
 /// Whether the owner has to seal the object again: it is from before the first share, or a former
@@ -906,6 +1032,10 @@ fn share_level(level: &CalendarShareLevel) -> Option<ShareLevel> {
     CalendarShareLevel::Edit => Some(ShareLevel::Edit),
     CalendarShareLevel::Unknown(_) => None,
   }
+}
+
+fn share_work(store: &impl LocalStore, calendar: CalendarId) -> Result<ShareWork, CoreError> {
+  Ok(records::get_json(store, Table::SyncState, &work_key(calendar))?.unwrap_or_default())
 }
 
 fn work_key(calendar: CalendarId) -> String {

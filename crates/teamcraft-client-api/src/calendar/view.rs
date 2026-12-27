@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
-use teamcraft_proto::{CalendarEventId, CalendarId, SpaceId, UserId};
+use teamcraft_proto::{CalendarEventId, CalendarId, CalendarShareLevel, SpaceId, UserId};
 
 use super::entry::{
   CalendarEntry, EntryDetails, EntryUid, EventDetails, EventStatus, EventTiming, ShowAs, TaskDetails,
@@ -69,6 +69,78 @@ pub struct CalendarView {
   /// While a team or whole-team calendar is readable: who made it so, and when.
   #[serde(rename = "readable_by", default, skip_serializing_if = "Option::is_none")]
   pub maybe_readable_by: Option<ReadableByView>,
+  /// A personal calendar its owner shares with people (docs/calendar.md §5.4): the user's own or
+  /// somebody else's.
+  #[serde(rename = "sharing", default, skip_serializing_if = "Option::is_none")]
+  pub maybe_sharing: Option<CalendarSharingView>,
+}
+
+impl CalendarView {
+  /// Somebody else's calendar, shared with the user.
+  pub fn is_shared_with_me(&self) -> bool {
+    self.maybe_sharer().is_some()
+  }
+
+  /// Who shares the calendar with the user.
+  pub fn maybe_sharer(&self) -> Option<UserId> {
+    match self.maybe_sharing {
+      Some(CalendarSharingView::WithMe { owner }) => Some(owner),
+      _ => None,
+    }
+  }
+}
+
+/// Who shares a personal calendar with whom, as the owner signed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CalendarSharingView {
+  /// The user's own. It stays a shared one after everybody's access was taken away: `people` is
+  /// empty then.
+  Mine {
+    people: Vec<SharedPersonView>,
+    entries: SharedEntries,
+  },
+  /// Somebody shares theirs with the user.
+  WithMe { owner: UserId },
+  #[serde(other)]
+  Unknown,
+}
+
+/// Somebody the user shares a calendar with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedPersonView {
+  pub user_id: UserId,
+  pub level: CalendarShareLevel,
+  pub state: SharedPersonState,
+}
+
+/// Where somebody's access to a shared calendar stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedPersonState {
+  Active,
+  /// Given, but none of their devices is in the calendar's group yet.
+  NoDevice,
+  /// Decided on this device, and not through yet.
+  Granting,
+  /// Taken away on this device, and not through yet: kept until the server can be reached.
+  Withdrawing,
+  #[serde(other)]
+  Unknown,
+}
+
+/// Whether the people a calendar is shared with can read the entries from before the first share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharedEntries {
+  All,
+  /// They are being sealed for them.
+  Sealing,
+  /// Some can't be sealed for now (an entry this device can't read yet, or the server refuses);
+  /// tried again with growing pauses.
+  Waiting,
+  #[serde(other)]
+  Unknown,
 }
 
 /// "Tell me about new and changed events" (docs/calendar.md §8): somebody else made, changed or
@@ -679,6 +751,22 @@ pub enum CalendarCommand {
   ConfirmReadable {
     calendar: CalendarId,
   },
+  /// Shares an own personal calendar with somebody, or changes their level (docs/calendar.md
+  /// §5.4). Fails while offline.
+  ShareCalendar {
+    calendar: CalendarId,
+    user: UserId,
+    level: CalendarShareLevel,
+  },
+  /// Takes somebody's access to an own calendar away; finished later when offline.
+  WithdrawShare {
+    calendar: CalendarId,
+    user: UserId,
+  },
+  /// Gives up a calendar somebody shares with the user.
+  LeaveCalendar {
+    calendar: CalendarId,
+  },
   SetSettings {
     settings: super::settings::CalendarSettings,
   },
@@ -751,6 +839,9 @@ impl std::fmt::Debug for CalendarCommand {
       Self::DeleteCalendar { .. } => "DeleteCalendar",
       Self::SetProtection { .. } => "SetProtection",
       Self::ConfirmReadable { .. } => "ConfirmReadable",
+      Self::ShareCalendar { .. } => "ShareCalendar",
+      Self::WithdrawShare { .. } => "WithdrawShare",
+      Self::LeaveCalendar { .. } => "LeaveCalendar",
       Self::SetSettings { .. } => "SetSettings",
       Self::SetEntryReminders { .. } => "SetEntryReminders",
       Self::HandleReminder { .. } => "HandleReminder",

@@ -105,6 +105,7 @@ pub(crate) enum FailureTag {
   CaptivePortal,
   UntrustedCertificate,
   MustUpdate,
+  NotSetUp,
   Other,
 }
 
@@ -116,6 +117,7 @@ impl From<FailureTag> for FailureKind {
       FailureTag::CaptivePortal => Self::CaptivePortal,
       FailureTag::UntrustedCertificate => Self::UntrustedCertificate,
       FailureTag::MustUpdate => Self::MustUpdate,
+      FailureTag::NotSetUp => Self::NotSetUp,
       FailureTag::Other => Self::Other,
     }
   }
@@ -130,6 +132,7 @@ impl FailureTag {
       FailureKind::CaptivePortal => Self::CaptivePortal,
       FailureKind::UntrustedCertificate => Self::UntrustedCertificate,
       FailureKind::MustUpdate => Self::MustUpdate,
+      FailureKind::NotSetUp => Self::NotSetUp,
       _ => Self::Other,
     }
   }
@@ -171,6 +174,7 @@ mod tests {
       FailureKind::CaptivePortal,
       FailureKind::UntrustedCertificate,
       FailureKind::MustUpdate,
+      FailureKind::NotSetUp,
       FailureKind::Other,
     ] {
       assert_eq!(FailureKind::from(FailureTag::of(&kind)), kind);
