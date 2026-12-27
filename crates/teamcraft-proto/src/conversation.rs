@@ -14,14 +14,21 @@ wire_enum! {
     /// The workspace's one encryption group of its members who aren't guests, shared by its
     /// whole-team calendars (docs/calendar.md §4.2a). Never shown as a chat; in no space.
     WorkspaceMembers => "workspace_members",
+    /// The encryption group of one personal calendar its owner shares with single people
+    /// (docs/calendar.md §5.4). Never shown as a chat; in no space.
+    CalendarShare => "calendar_share",
   }
 }
 
 impl ConversationKind {
-  /// A space's or the workspace's members group: an encryption group whose members follow the space
-  /// or the accounts, never shown as a chat.
+  /// An encryption group of calendars, never shown as a chat: a space's or the workspace's members
+  /// group, whose members follow the space or the accounts, or a shared personal calendar's, whose
+  /// members follow its owner's list.
   pub fn is_members_group(&self) -> bool {
-    matches!(self, Self::SpaceMembers | Self::WorkspaceMembers)
+    matches!(
+      self,
+      Self::SpaceMembers | Self::WorkspaceMembers | Self::CalendarShare
+    )
   }
 }
 
@@ -65,6 +72,10 @@ mod tests {
     assert_eq!(
       serde_json::to_string(&ConversationKind::WorkspaceMembers).unwrap(),
       "\"workspace_members\""
+    );
+    assert_eq!(
+      serde_json::to_string(&ConversationKind::CalendarShare).unwrap(),
+      "\"calendar_share\""
     );
   }
 

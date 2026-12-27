@@ -427,6 +427,8 @@ pub struct LimitsConfig {
   pub max_free_busy_users: u32,
   /// Days one `GET /free-busy` covers at most.
   pub max_free_busy_range_days: u32,
+  /// People one personal calendar is shared with (docs/calendar.md §5.4).
+  pub max_calendar_shares: u32,
   /// CalDAV app passwords and subscribe links one user may hold together (docs/calendar.md §7.2).
   pub max_calendar_access_per_user: u32,
   /// Calendars one CalDAV app password reaches.
@@ -1975,6 +1977,7 @@ impl Default for LimitsConfig {
       max_free_busy_range_days: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_RANGE_DAYS,
       max_calendar_access_per_user: teamcraft_proto::DEFAULT_MAX_CALENDAR_ACCESS_PER_USER,
       max_calendars_per_access: teamcraft_proto::DEFAULT_MAX_CALENDARS_PER_ACCESS,
+      max_calendar_shares: teamcraft_proto::DEFAULT_MAX_CALENDAR_SHARES,
       max_email_reminders_per_user: teamcraft_proto::DEFAULT_MAX_EMAIL_REMINDERS_PER_USER,
       org_recovery_request_ttl_secs: 86_400,
       max_recovery_blob_bytes: 8192,

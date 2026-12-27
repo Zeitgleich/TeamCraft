@@ -257,9 +257,14 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         }
         continue;
       }
+      // Nobody adds themselves to a shared calendar's group either (docs/calendar.md §5.4): its
+      // owner lets people in, and their further devices join like those of a DM.
       let is_direct = matches!(
         response.kind,
-        ConversationKind::Dm | ConversationKind::Group | ConversationKind::Meeting
+        ConversationKind::Dm
+          | ConversationKind::Group
+          | ConversationKind::Meeting
+          | ConversationKind::CalendarShare
       );
       if is_direct {
         // A further device joins the user's DMs, group DMs and meeting chats on its own too

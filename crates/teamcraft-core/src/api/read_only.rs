@@ -512,6 +512,30 @@ impl<A: ServerApi> ServerApi for ReadOnlyApi<A> {
     self.refused("set_calendar_protection")
   }
 
+  fn ensure_calendar_share_group(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarShareGroupResponse, ApiError>> {
+    self.refused("ensure_calendar_share_group")
+  }
+
+  fn set_calendar_share(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _user: UserId,
+    _request: &teamcraft_proto::SetCalendarShareRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>> {
+    self.refused("set_calendar_share")
+  }
+
+  fn remove_calendar_share(
+    &self,
+    _calendar: teamcraft_proto::CalendarId,
+    _user: UserId,
+  ) -> impl Future<Output = Result<(), ApiError>> {
+    self.refused("remove_calendar_share")
+  }
+
   fn put_calendar_object(
     &self,
     _calendar: teamcraft_proto::CalendarId,

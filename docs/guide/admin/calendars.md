@@ -39,6 +39,7 @@ the apps check the signature, so a server can't change them.
 | `max_free_busy_users`           | 50      | People in one "Find a time" lookup                   |
 | `max_free_busy_range_days`      | 62      | Days in one lookup                                   |
 | `max_calendar_access_per_user`  | 20      | App passwords and subscribe links of one person      |
+| `max_calendar_shares`           | 50      | People one personal calendar is shared with          |
 | `max_calendars_per_access`      | 50      | Calendars one app password chooses ("Only these")    |
 
 ## CalDAV

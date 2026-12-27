@@ -597,6 +597,13 @@ const LIMITS: &[FieldDef] = &[
     "settings-error-free-busy-days",
   ),
   ranged(
+    "max_calendar_shares",
+    1,
+    (1, 500),
+    ENTRIES,
+    "settings-error-calendar-shares",
+  ),
+  ranged(
     "max_calendar_access_per_user",
     1,
     (1, 200),

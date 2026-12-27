@@ -26,6 +26,7 @@
 mod anchor;
 mod keys;
 mod protection;
+mod share;
 
 use rand_core::CryptoRngCore;
 use tls_codec::{
@@ -45,6 +46,11 @@ pub use self::protection::{
   CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CaldavPolicy, HeldCaldavPolicy,
   ProtectionAdvance, ProtectionSwitch, SignedProtectionSwitch, SignedTeamProtectionChange,
   TeamCalendarProtection, TeamCalendarProtections, TeamProtectionChange, accept_protection_switch,
+};
+pub use self::share::{
+  CALENDAR_SHARE_AAD_MAGIC, CALENDAR_SHARE_EXTENSION_TYPE, EndedGrant, FormerEditor, HistorySeal,
+  MAX_SHARE_GRANTS, ShareAccess, ShareAccessList, ShareGrant, ShareLevel, ShareOwner, ShareProgress,
+  ShareTarget, ShareWriterStanding, SignedShareAccessList,
 };
 use crate::aead::{self, NONCE_LEN};
 use crate::content_key::{ContentKey, ContentKeyId, ContentKeyRing};
@@ -388,6 +394,8 @@ pub enum CalendarCryptoError {
   CounterConflict(u64),
   #[error("protection record of {size} bytes is larger than {max}")]
   RecordTooLarge { size: usize, max: usize },
+  #[error("{0} may not edit this shared calendar, or couldn't in the epoch the entry names")]
+  WriterMayNotEdit(UserId),
   #[error("encoding failed: {0}")]
   Encoding(#[from] tls_codec::Error),
 }
@@ -605,6 +613,29 @@ pub fn judge_team_writer(info: &SealInfo, facts: TeamWriterFacts) -> Result<Auth
     verdict = verdict.max(Authorship::StaleKey);
   }
   Ok(verdict.max(stale_key_verdict(info, is_removed, facts.key)?))
+}
+
+/// Judges the writer of an entry of a shared personal calendar (docs/calendar.md §5.4): what
+/// [`judge_team_writer`] says of the device and the key, and what the owner's signed access list
+/// says of the person in the epoch the entry names. An entry of a former editor counts as
+/// [`Authorship::StaleKey`] when this device sees it only now (`is_first_seen_after_loss`), until
+/// the owner's device has sealed their entries again; then it is refused.
+pub fn judge_share_writer(
+  info: &SealInfo,
+  owner: UserId,
+  writer: UserId,
+  access: &ShareAccess,
+  facts: TeamWriterFacts,
+  is_first_seen_after_loss: bool,
+) -> Result<Authorship, CalendarCryptoError> {
+  let epoch = info.maybe_epoch.ok_or(CalendarCryptoError::EpochMismatch)?;
+  let floor = match access.writer_standing(owner, writer, epoch) {
+    ShareWriterStanding::Editor => Authorship::Verified,
+    ShareWriterStanding::Former if is_first_seen_after_loss => Authorship::StaleKey,
+    ShareWriterStanding::Former => Authorship::Verified,
+    ShareWriterStanding::Refused => return Err(CalendarCryptoError::WriterMayNotEdit(writer)),
+  };
+  Ok(floor.max(judge_team_writer(info, facts)?))
 }
 
 /// Judges a personal calendar object's writer: a device of the owner on the owner's signed device

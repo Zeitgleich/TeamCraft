@@ -9,13 +9,17 @@
 //!   the signer is a member the signed roster vouches for. A whole-team calendar's signer must be a
 //!   workspace owner or admin, which the roster does carry.
 //! - **Details.** A personal calendar's name and colour are sealed under its own key ring, bound to
-//!   the calendar; only the owner's devices read them.
+//!   the calendar; only the owner's devices read them. Once it is shared they are sealed under its
+//!   group's key instead, still signed by a device of the owner.
 
 use rand_core::CryptoRngCore;
 use sha2::{Digest, Sha256};
 use tls_codec::{DeserializeBytes as _, Serialize as _, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
-use super::{CalendarCryptoError, CalendarEditRule, CalendarKeyRing, CalendarScope, SealedObject, Writer};
+use super::{
+  CalendarCryptoError, CalendarEditRule, CalendarScope, OpeningKeys, SealedObject, SealingKey, Writer,
+  opening_key, sealing_key,
+};
 use crate::aead::{self, NONCE_LEN};
 use crate::content_key::ContentKeyId;
 use crate::domain;
@@ -212,21 +216,24 @@ impl SignedTeamCalendarAnchor {
 }
 
 /// Seals a personal calendar's details (the app's encoding of its name and colour) under the
-/// ring's current key, bound to the calendar and `version` (one above the version this device
-/// saw), padded like objects and signed by `signer`.
+/// current key of its own ring or, once it is shared (docs/calendar.md §5.4), of its group, bound to
+/// the calendar and `version` (one above the version this device saw), padded like objects and
+/// signed by `signer`. The epoch only tells the two forms apart: nobody but the owner writes
+/// details, so no reader judges it.
 pub fn seal_calendar_details(
-  ring: &CalendarKeyRing,
+  key: SealingKey<'_>,
+  calendar_id: CalendarId,
   details: &[u8],
   version: u64,
   signer: &DeviceKeyPair,
   rng: &mut impl CryptoRngCore,
 ) -> Result<SealedObject, CalendarCryptoError> {
-  let key = ring.current().ok_or(CalendarCryptoError::NoCurrentKey)?;
+  let (key, maybe_epoch) = sealing_key(key, calendar_id)?;
   let writer = Writer {
     user_id: signer.user_id(),
     device_id: signer.device_id(),
   };
-  let aad = details_aad(ring.calendar_id(), key.id(), version, writer)?;
+  let aad = details_aad(calendar_id, key.id(), version, writer)?;
   let padded = padding::pad(details).map_err(|_| CalendarCryptoError::EncryptionFailed)?;
   let (nonce, ciphertext) =
     aead::seal(key.key(), &aad, &padded, rng).map_err(|_| CalendarCryptoError::EncryptionFailed)?;
@@ -246,7 +253,7 @@ pub fn seal_calendar_details(
   .tls_serialize_detached()?;
   Ok(SealedObject {
     content_key_id: key.id(),
-    maybe_epoch: None,
+    maybe_epoch,
     envelope,
   })
 }
@@ -265,13 +272,12 @@ pub fn calendar_details_writer(sealed: &SealedObject) -> Result<Writer, Calendar
 /// (`writer_key` from the writing device's verified listing). The caller refuses a version below
 /// the one it saw and a writer that isn't the owner's listed device.
 pub fn open_calendar_details(
-  ring: &CalendarKeyRing,
+  keys: OpeningKeys<'_>,
+  calendar_id: CalendarId,
   sealed: &SealedObject,
   writer_key: &DeviceSigningPublicKey,
 ) -> Result<OpenedCalendarDetails, CalendarCryptoError> {
-  if sealed.maybe_epoch.is_some() {
-    return Err(CalendarCryptoError::EpochMismatch);
-  }
+  let key = opening_key(keys, calendar_id, sealed)?;
   let details = SealedDetails::tls_deserialize_exact_bytes(&sealed.envelope)?;
   if details.format != DETAILS_FORMAT {
     return Err(CalendarCryptoError::UnsupportedVersion(details.format));
@@ -280,10 +286,7 @@ pub fn open_calendar_details(
     user_id: details.writer_user_id,
     device_id: details.writer_device_id,
   };
-  let key = ring
-    .get(sealed.content_key_id)
-    .ok_or(CalendarCryptoError::UnknownKey(sealed.content_key_id))?;
-  let aad = details_aad(ring.calendar_id(), sealed.content_key_id, details.version, writer)?;
+  let aad = details_aad(calendar_id, sealed.content_key_id, details.version, writer)?;
   writer_key
     .verify_labeled(
       domain::CALENDAR_DETAILS_SIGNATURE,

@@ -133,6 +133,8 @@ pub(crate) const TEAM_CALENDAR_NAME: &str = "TeamCraft-v1 team calendar name";
 pub(crate) const CALENDAR_DETAILS_AAD: &str = "TeamCraft-v1 calendar details";
 /// The owner's device signature on a personal calendar's sealed details.
 pub(crate) const CALENDAR_DETAILS_SIGNATURE: &str = "TeamCraft-v1 calendar details signature";
+/// The owner's device signature on who a personal calendar is shared with (docs/calendar.md §5.4).
+pub(crate) const CALENDAR_SHARE_ACCESS: &str = "TeamCraft-v1 calendar share access";
 /// Hash input label of the event ID a series split starts (docs/calendar.md §10.2).
 pub(crate) const CALENDAR_SPLIT_EVENT: &str = "TeamCraft-v1 calendar split event";
 
@@ -151,7 +153,7 @@ pub(crate) fn labeled(label: &str, body: &[u8]) -> Vec<u8> {
 mod tests {
   use super::*;
 
-  const ALL_LABELS: [&str; 74] = [
+  const ALL_LABELS: [&str; 75] = [
     DEVICE_CERTIFICATE,
     IDENTITY_FINGERPRINT,
     MESSAGE_AAD,
@@ -225,6 +227,7 @@ mod tests {
     TEAM_CALENDAR_NAME,
     CALENDAR_DETAILS_AAD,
     CALENDAR_DETAILS_SIGNATURE,
+    CALENDAR_SHARE_ACCESS,
     CALENDAR_SPLIT_EVENT,
   ];
 

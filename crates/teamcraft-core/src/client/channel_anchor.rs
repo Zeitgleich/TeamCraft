@@ -8,7 +8,7 @@
 //! meeting and organizer the server names.
 
 use teamcraft_crypto::channel_anchor::{
-  AnchorKind, ChannelAnchor, ChannelProperties, DEFAULT_MAX_ANCHOR_BYTES, FloorError, Founding,
+  AnchorKind, ChannelAnchor, ChannelProperties, DEFAULT_MAX_ANCHOR_BYTES, ExpectedKind, FloorError, Founding,
   NameAuthority, PropertiesChangeError, PropertiesTarget, VerifiedAnchor, name_hash,
 };
 use teamcraft_crypto::membership::IdentityDirectory;
@@ -219,6 +219,27 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     })
   }
 
+  /// Signs the anchor of the group of a personal calendar of this user (docs/calendar.md §5.4): kind
+  /// `calendar_share` naming the calendar, and no name (the server would read it).
+  #[cfg(feature = "ui")]
+  pub(crate) fn sign_share_founding(
+    &self,
+    conversation: ConversationId,
+    calendar: teamcraft_proto::CalendarId,
+    device_list_version: u64,
+  ) -> Result<ChannelAnchor, CoreError> {
+    self.sign_anchor_founding(&Founding {
+      conversation_id: convert::conversation(conversation),
+      kind: AnchorKind::CalendarShare {
+        calendar_id: convert::calendar(calendar),
+      },
+      device_list_version,
+      signed_at_ms: u64::try_from(self.now_ms()).unwrap_or(0),
+      maybe_space_id: None,
+      name: "",
+    })
+  }
+
   fn sign_anchor_founding(&self, founding: &Founding<'_>) -> Result<ChannelAnchor, CoreError> {
     ChannelAnchor::found(&self.account.device, &self.account.certificate, founding)
       .map_err(|error| CoreError::Mls(MlsError::from(error)))
@@ -256,7 +277,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_floor.is_some(),
       group.anchor_bytes().is_some(),
       maybe_meeting,
-      self.listed_members_scope(conversation)?,
+      self.calendar_group_entering(conversation, group.anchor_bytes())?,
     ) else {
       return Ok(Ok(()));
     };
@@ -406,7 +427,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_floor.is_some(),
       group.anchor_bytes().is_some(),
       group.anchor_bytes().and_then(anchoring::meeting_named_by),
-      group.anchor_bytes().and_then(anchoring::members_scope_named_by),
+      group.anchor_bytes().and_then(anchoring::calendar_group_named_by),
     ) else {
       return Ok(());
     };
@@ -439,7 +460,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       maybe_floor.is_some(),
       maybe_bytes.is_some(),
       maybe_bytes.as_deref().and_then(anchoring::meeting_named_by),
-      maybe_bytes.as_deref().and_then(anchoring::members_scope_named_by),
+      maybe_bytes
+        .as_deref()
+        .and_then(anchoring::calendar_group_named_by),
     ) else {
       return Ok(HeldAnchor::Unanchored);
     };
@@ -640,19 +663,26 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
   }
 
-  /// The members group the server lists this conversation as (a space's or the workspace's), if
-  /// it does: what the anchor of a group this device enters must name (e2ee.md §4.15).
-  fn listed_members_scope(
+  /// What the anchor of a calendar group this device enters must name (e2ee.md §4.15): the space or
+  /// the workspace whose members group the server lists it as. A shared personal calendar's group
+  /// names its calendar and owner itself: that its founder signed that is checked here, and that it
+  /// is the calendar the user sees and its owner where the calendar is matched to the group
+  /// (docs/calendar.md §5.4).
+  fn calendar_group_entering(
     &self,
     conversation: ConversationId,
-  ) -> Result<Option<teamcraft_crypto::calendar::CalendarScope>, CoreError> {
+    maybe_anchor: Option<&[u8]>,
+  ) -> Result<Option<ExpectedKind>, CoreError> {
     let maybe_known: Option<ConversationResponse> =
       records::get_json(&self.store, Table::Conversations, &conversation.to_string())?;
+    let maybe_listed = maybe_known.as_ref().and_then(super::MembersScope::of);
+    if let Some(scope) = maybe_listed {
+      return Ok(Some(anchoring::members_group_expectation(scope.crypto())));
+    }
     Ok(
-      maybe_known
-        .as_ref()
-        .and_then(super::MembersScope::of)
-        .map(super::MembersScope::crypto),
+      maybe_anchor
+        .and_then(anchoring::calendar_group_named_by)
+        .filter(|named| matches!(named, ExpectedKind::CalendarShare { .. })),
     )
   }
 

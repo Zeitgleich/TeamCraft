@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM memberships WHERE conversation_id = $1 AND user_id = $2 AND role <> 'admin'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6638465148c975b6f34215eb0ac1e0c84699593be1de03ab10b36d0834c9c2ef"
+}

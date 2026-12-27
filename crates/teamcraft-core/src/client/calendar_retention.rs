@@ -97,7 +97,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   /// its owner's; a team calendar's managers prune, not every member at once), and no legal hold
   /// keeps it.
   fn prunes(&self, calendar: &StoredCalendar) -> bool {
-    if calendar.server.is_archived || !calendar.server.can_manage {
+    if calendar.server.is_archived || !calendar.server.can_manage || calendar.is_shared_with_me() {
       return false;
     }
     !self.is_calendar_held(calendar)

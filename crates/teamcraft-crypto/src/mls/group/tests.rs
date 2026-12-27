@@ -11,6 +11,7 @@ use crate::mls::{DefaultMlsProvider, create_key_package};
 
 mod anchored;
 mod calendar;
+mod share;
 mod strict;
 
 const CONVERSATION: ConversationId = ConversationId::new(42);

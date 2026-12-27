@@ -514,6 +514,14 @@ impl Upkeep {
         Err(error) => tracing::debug!(%error, "calendar changes wait for the server"),
       }
     }
+    // docs/calendar.md §5.4: what sharing the user's own calendars still needs; a local read while
+    // that is nothing.
+    if maybe_connection.is_some() {
+      match client.settle_calendar_shares().await {
+        Ok(changed) => is_changed |= changed,
+        Err(error) => tracing::debug!(%error, "the sharing of calendars waits for the server"),
+      }
+    }
     self.publish_busy_records(client, maybe_connection).await;
     self.register_email_reminders(client, maybe_connection).await;
     self.calendar_backoff.succeeded();

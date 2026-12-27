@@ -72,9 +72,16 @@ pub async fn put_reminders(
   event: CalendarEventId,
   request: &PutEmailRemindersRequest,
 ) -> Result<PutEmailRemindersResponse, ApiError> {
-  usable_calendar(state, caller, calendar).await?;
+  let stored_calendar = usable_calendar(state, caller, calendar).await?;
   let now = OffsetDateTime::now_utc();
   if !request.reminders.is_empty() {
+    // A reminder tells the server what the entry says: for a calendar somebody else shared that is
+    // not the caller's choice (docs/calendar.md §5.4).
+    if !user_may_use(state, &caller.user, &stored_calendar).await? {
+      return Err(ApiError::Forbidden(
+        "e-mail reminders are for one's own and team calendars".into(),
+      ));
+    }
     match availability(state, caller.user.id).await? {
       EmailReminderAvailability::Available => {},
       EmailReminderAvailability::PolicyOff => return Err(ApiError::EmailRemindersOff),

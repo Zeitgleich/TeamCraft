@@ -7,7 +7,9 @@
 //! team calendar is read and written by the space's members who are not guests, and managed
 //! (renamed, archived, deleted) by those with `manage_space_properties` there (space admins and
 //! server admins by default); a whole-team calendar (§4.2a) is read and written by every member
-//! account and managed by the workspace's owners and admins. Guests never reach either.
+//! account and managed by the workspace's owners and admins. Guests never reach either. A personal
+//! calendar its owner shares (§5.4, `calendar_shares`) is also read, or read and written, by the
+//! people it is shared with.
 
 use serde_json::json;
 use teamcraft_db::{
@@ -19,13 +21,13 @@ use teamcraft_proto::{
   Base64Bytes, CalendarChangesQuery, CalendarChangesResponse, CalendarDetails, CalendarEditRule,
   CalendarEntryKind, CalendarEventId, CalendarId, CalendarKind, CalendarObjectResponse,
   CalendarObjectWriteResponse, CalendarOccurrenceKey, CalendarPayload, CalendarProtection, CalendarResponse,
-  CalendarSyncToken, ConversationId, CreatePersonalCalendarRequest, CreateTeamCalendarRequest,
-  DEFAULT_CALENDAR_PAGE_SIZE, DeleteCalendarObjectRequest, DeviceId, GatewayEvent, ListCalendarObjectsQuery,
-  ListCalendarObjectsResponse, ListCalendarsResponse, MAX_CALENDAR_ACCESS_NAME_CHARS,
-  MAX_CALENDAR_ANCHOR_BYTES, MAX_CALENDAR_PAGE_SIZE, MAX_CALENDAR_PROTECTION_RECORD_BYTES,
-  MAX_SEALED_CALENDAR_DETAILS_BYTES, Permission, PutCalendarObjectRequest, SealedCalendarPayload,
-  SetCalendarProtectionRequest, SpaceId, SpaceMembersGroupResponse, SpaceRole, UpdateCalendarRequest, UserId,
-  UserKind, is_brand_hex_color,
+  CalendarShare, CalendarShareLevel, CalendarSyncToken, ConversationId, CreatePersonalCalendarRequest,
+  CreateTeamCalendarRequest, DEFAULT_CALENDAR_PAGE_SIZE, DeleteCalendarObjectRequest, DeviceId, GatewayEvent,
+  ListCalendarObjectsQuery, ListCalendarObjectsResponse, ListCalendarsResponse,
+  MAX_CALENDAR_ACCESS_NAME_CHARS, MAX_CALENDAR_ANCHOR_BYTES, MAX_CALENDAR_PAGE_SIZE,
+  MAX_CALENDAR_PROTECTION_RECORD_BYTES, MAX_SEALED_CALENDAR_DETAILS_BYTES, Permission,
+  PutCalendarObjectRequest, SealedCalendarPayload, SetCalendarProtectionRequest, SpaceId,
+  SpaceMembersGroupResponse, SpaceRole, UpdateCalendarRequest, UserId, UserKind, is_brand_hex_color,
 };
 use time::OffsetDateTime;
 
@@ -43,12 +45,15 @@ use crate::state::AppState;
 /// The version of the sync token's format: `1.<change number>`. A token of another format is
 /// refused like an expired one, so the format can change without old devices going wrong.
 const SYNC_TOKEN_PREFIX: &str = "1.";
+const NOT_AN_EDITOR: &str = "the calendar is shared with you to read";
 
 /// What the caller may do with one calendar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CalendarRights {
-  /// Read and write its objects.
+pub(super) struct CalendarRights {
+  /// Read its objects.
   can_use: bool,
+  /// Write its objects.
+  can_edit: bool,
   /// Rename, recolour, archive and delete it.
   can_manage: bool,
 }
@@ -64,7 +69,7 @@ pub async fn list_calendars(
     let rights = rights(state, caller, calendar).await?;
     // The query already leaves out what isn't the caller's; this keeps the one rule in charge.
     if rights.can_use {
-      calendars.push(calendar_response(calendar, rights));
+      calendars.push(response_for(state, caller, calendar, rights).await?);
     }
   }
   Ok(ListCalendarsResponse { calendars })
@@ -343,7 +348,14 @@ pub async fn update_calendar(
         "a team calendar's name and colour are plain".into(),
       ));
     },
-    (CalendarScope::Personal(_), Some(details)) => Some(personal_details(state, details)?),
+    (CalendarScope::Personal(_), Some(details)) => {
+      let is_sealed_in_group =
+        matches!(details, CalendarDetails::Sealed(sealed) if sealed.maybe_mls_epoch.is_some());
+      if is_sealed_in_group != calendar.maybe_conversation_id.is_some() {
+        return Err(wrong_key(&calendar));
+      }
+      Some(personal_details(state, details)?)
+    },
   };
   if let Some(anchor) = &request.maybe_anchor {
     if matches!(calendar.scope, CalendarScope::Personal(_)) {
@@ -378,7 +390,7 @@ pub async fn update_calendar(
     UpdateCalendarOutcome::Updated(updated) => {
       announce(state, &updated).await?;
       let rights = rights(state, caller, &updated).await?;
-      Ok(calendar_response(&updated, rights))
+      response_for(state, caller, &updated, rights).await
     },
     UpdateCalendarOutcome::VersionConflict { current_version } => {
       Err(ApiError::VersionConflict { current_version })
@@ -437,7 +449,7 @@ pub async fn put_calendar_object(
   event_id: CalendarEventId,
   request: PutCalendarObjectRequest,
 ) -> Result<CalendarObjectWriteResponse, ApiError> {
-  let calendar = usable_calendar(state, caller, id).await?;
+  let calendar = editable_calendar(state, caller, id).await?;
   check_writer_device(state, caller, request.device_id).await?;
   check_entry_kind(&request.entry_kind)?;
   let payload = object_payload(state, &calendar, &request.payload)?;
@@ -466,7 +478,7 @@ pub async fn delete_calendar_object(
   event_id: CalendarEventId,
   request: DeleteCalendarObjectRequest,
 ) -> Result<CalendarObjectWriteResponse, ApiError> {
-  let calendar = usable_calendar(state, caller, id).await?;
+  let calendar = editable_calendar(state, caller, id).await?;
   check_writer_device(state, caller, request.device_id).await?;
   let maybe_tombstone = tombstone(state, &calendar, request.maybe_tombstone.as_ref())?;
   write_object(
@@ -495,7 +507,12 @@ pub async fn set_calendar_protection(
   // Any member of a team or whole-team calendar may mirror a switch (docs/calendar.md §5.1: any
   // vouched member makes it readable); the members' apps judge the signed change in the group, and
   // the audit log names who did it.
-  let calendar = usable_calendar(state, caller, id).await?;
+  let calendar = editable_calendar(state, caller, id).await?;
+  if matches!(calendar.scope, CalendarScope::Personal(owner) if owner != caller.user.id) {
+    return Err(ApiError::Forbidden(
+      "only the owner decides a personal calendar's protection".into(),
+    ));
+  }
   check_protection(&request.protection)?;
   check_caldav_policy(state, &request.protection, &calendar.scope)?;
   let maybe_record = request
@@ -565,6 +582,7 @@ pub async fn set_calendar_protection(
         current_version: current_counter,
       });
     },
+    ProtectionOutcome::Shared => return Err(ApiError::CalendarShared),
     ProtectionOutcome::NotFound => return Err(ApiError::calendar_not_found()),
   }
   let updated = state
@@ -576,7 +594,7 @@ pub async fn set_calendar_protection(
     announce(state, &updated).await?;
   }
   let rights = rights(state, caller, &updated).await?;
-  Ok(calendar_response(&updated, rights))
+  response_for(state, caller, &updated, rights).await
 }
 
 /// The objects changed after a sync token, deletions included.
@@ -614,7 +632,7 @@ pub async fn calendar_changes(
   })
 }
 
-/// One page of a full listing of the live objects.
+/// One page of a full listing of the live objects, on request with the deletions.
 pub async fn list_calendar_objects(
   state: &AppState,
   caller: &AuthenticatedUser,
@@ -625,7 +643,7 @@ pub async fn list_calendar_objects(
   let limit = page_size(query.maybe_limit);
   let mut page = state
     .database
-    .list_calendar_objects(id, query.maybe_after.unwrap_or(0), limit)
+    .list_calendar_objects(id, query.maybe_after.unwrap_or(0), limit, query.with_deleted)
     .await?
     .ok_or_else(ApiError::calendar_not_found)?;
   let has_more = page.objects.len() > to_usize(limit);
@@ -649,9 +667,6 @@ pub async fn prune_tombstones(state: &AppState, now: OffsetDateTime) -> Result<u
   Ok(state.database.prune_calendar_tombstones(before).await?)
 }
 
-/// Whether `user` reads and writes the calendar's objects: its owner (personal), or a member of
-/// the space who isn't a guest (team). The one rule of §4.1, §4.2 for objects, also for CalDAV
-/// tokens (which carry the account, not a role).
 /// The name calendar apps show for a personal calendar shared with them (docs/calendar.md §7.2),
 /// checked like a name; other calendars' names are plain already, so theirs is dropped.
 fn checked_dav_name(scope: &CalendarScope, maybe_name: Option<&str>) -> Result<Option<String>, ApiError> {
@@ -665,6 +680,9 @@ fn checked_dav_name(scope: &CalendarScope, maybe_name: Option<&str>) -> Result<O
   }
 }
 
+/// Whether `user` may give the calendar's contents to the server or an app (CalDAV tokens, e-mail
+/// reminders; they carry the account, not a role): its owner (personal), or a member of the space who
+/// isn't a guest (team). Not somebody a personal calendar is shared with (§5.4).
 pub(crate) async fn user_may_use(
   state: &AppState,
   user: &User,
@@ -683,7 +701,7 @@ pub(crate) async fn user_may_use(
 }
 
 /// What the caller may do with the calendar: the one rule of docs/calendar.md §4.1, §4.2.
-async fn rights(
+pub(super) async fn rights(
   state: &AppState,
   caller: &AuthenticatedUser,
   calendar: &StoredCalendar,
@@ -691,8 +709,18 @@ async fn rights(
   match calendar.scope {
     CalendarScope::Personal(owner) => {
       let is_owner = owner == caller.user.id;
+      // Shared with them (§5.4): the rows end with the account, a guest never has one.
+      let maybe_share = if is_owner || is_guest(caller) {
+        None
+      } else {
+        state
+          .database
+          .calendar_share_level(calendar.id, caller.user.id)
+          .await?
+      };
       Ok(CalendarRights {
-        can_use: is_owner,
+        can_use: is_owner || maybe_share.is_some(),
+        can_edit: is_owner || maybe_share == Some(CalendarShareLevel::Edit),
         can_manage: is_owner,
       })
     },
@@ -700,6 +728,7 @@ async fn rights(
       if is_guest(caller) {
         return Ok(CalendarRights {
           can_use: false,
+          can_edit: false,
           can_manage: false,
         });
       }
@@ -713,6 +742,7 @@ async fn rights(
       ) && (is_member || maybe_role.is_none());
       Ok(CalendarRights {
         can_use: is_member,
+        can_edit: is_member,
         can_manage,
       })
     },
@@ -720,6 +750,7 @@ async fn rights(
       let is_member = is_workspace_member(caller);
       Ok(CalendarRights {
         can_use: is_member,
+        can_edit: is_member,
         can_manage: is_member && is_instance_admin(caller),
       })
     },
@@ -753,8 +784,23 @@ pub(crate) async fn usable_calendar(
   }
 }
 
+/// A calendar the caller may write objects of. The database checks a personal calendar's share again
+/// under the calendar's lock.
+async fn editable_calendar(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  id: CalendarId,
+) -> Result<StoredCalendar, ApiError> {
+  let calendar = usable_calendar(state, caller, id).await?;
+  if rights(state, caller, &calendar).await?.can_edit {
+    Ok(calendar)
+  } else {
+    Err(ApiError::Forbidden(NOT_AN_EDITOR.into()))
+  }
+}
+
 /// A calendar the caller may rename, archive and delete.
-async fn managed_calendar(
+pub(super) async fn managed_calendar(
   state: &AppState,
   caller: &AuthenticatedUser,
   id: CalendarId,
@@ -793,7 +839,7 @@ async fn created(
     // An idempotency key of the caller can only name the caller's own creation.
     return Err(ApiError::calendar_not_found());
   }
-  Ok(calendar_response(&calendar, rights))
+  response_for(state, caller, &calendar, rights).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -840,6 +886,8 @@ async fn write_object(
     ObjectWriteOutcome::Conflict { current_revision } => Err(ApiError::VersionConflict {
       current_version: current_revision,
     }),
+    ObjectWriteOutcome::WrongKey => Err(wrong_key(calendar)),
+    ObjectWriteOutcome::NotAnEditor => Err(ApiError::Forbidden(NOT_AN_EDITOR.into())),
     ObjectWriteOutcome::Archived => Err(ApiError::CalendarArchived),
     ObjectWriteOutcome::LimitReached => Err(ApiError::CalendarLimit {
       what: "objects in this calendar",
@@ -850,7 +898,7 @@ async fn write_object(
 }
 
 /// Tells the calendar's readers' devices that it changed.
-async fn announce(state: &AppState, calendar: &StoredCalendar) -> Result<(), ApiError> {
+pub(super) async fn announce(state: &AppState, calendar: &StoredCalendar) -> Result<(), ApiError> {
   publish(state, calendar, sync_token(calendar.change_seq), calendar.version).await
 }
 
@@ -872,10 +920,17 @@ pub(crate) async fn publish(
   Ok(())
 }
 
-/// Who reads the calendar: its owner, or the space's members who are not guests.
+/// Who reads the calendar: its owner and the people it is shared with, or the space's members who are not guests.
 async fn audience(state: &AppState, calendar: &StoredCalendar) -> Result<Vec<UserId>, ApiError> {
   Ok(match calendar.scope {
-    CalendarScope::Personal(owner) => vec![owner],
+    CalendarScope::Personal(owner) => {
+      let mut audience = vec![owner];
+      if calendar.maybe_conversation_id.is_some() {
+        let shares = state.database.calendar_shares(calendar.id).await?;
+        audience.extend(shares.into_iter().map(|share| share.user_id));
+      }
+      audience
+    },
     CalendarScope::Team(space) => state
       .database
       .list_space_members(space)
@@ -887,6 +942,16 @@ async fn audience(state: &AppState, calendar: &StoredCalendar) -> Result<Vec<Use
       .collect(),
     CalendarScope::Workspace => state.database.active_member_ids().await?,
   })
+}
+
+/// What a write in the wrong form runs into: a shared personal calendar takes only what is sealed in
+/// its group, another one nothing that is.
+fn wrong_key(calendar: &StoredCalendar) -> ApiError {
+  if calendar.maybe_conversation_id.is_some() {
+    ApiError::CalendarShared
+  } else {
+    ApiError::InvalidRequest("a personal calendar that isn't shared has no group to seal in".into())
+  }
 }
 
 async fn check_writer_device(
@@ -1077,6 +1142,41 @@ fn object_payload<'a>(
   }
 }
 
+/// The calendar as `caller` sees it, with who a personal one is shared with (its owner) or what the
+/// caller may do with it (somebody it is shared with).
+pub(super) async fn response_for(
+  state: &AppState,
+  caller: &AuthenticatedUser,
+  calendar: &StoredCalendar,
+  rights: CalendarRights,
+) -> Result<CalendarResponse, ApiError> {
+  let mut response = calendar_response(calendar, rights);
+  match calendar.scope {
+    CalendarScope::Personal(owner) if owner != caller.user.id => {
+      response.maybe_owner_user_id = Some(owner);
+      response.maybe_share_level = Some(if rights.can_edit {
+        CalendarShareLevel::Edit
+      } else {
+        CalendarShareLevel::Read
+      });
+    },
+    CalendarScope::Personal(_) if calendar.maybe_conversation_id.is_some() => {
+      response.shares = state
+        .database
+        .calendar_shares(calendar.id)
+        .await?
+        .into_iter()
+        .map(|share| CalendarShare {
+          user_id: share.user_id,
+          level: share.level,
+        })
+        .collect();
+    },
+    _ => {},
+  }
+  Ok(response)
+}
+
 fn calendar_response(calendar: &StoredCalendar, rights: CalendarRights) -> CalendarResponse {
   let (kind, maybe_space_id) = match calendar.scope {
     CalendarScope::Personal(_) => (CalendarKind::Personal, None),
@@ -1101,6 +1201,9 @@ fn calendar_response(calendar: &StoredCalendar, rights: CalendarRights) -> Calen
     object_count: calendar.object_count,
     created_at: unix_millis(calendar.created_at),
     can_manage: rights.can_manage,
+    maybe_owner_user_id: None,
+    maybe_share_level: None,
+    shares: Vec::new(),
   }
 }
 

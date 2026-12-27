@@ -473,6 +473,25 @@ pub trait ServerApi {
     calendar: teamcraft_proto::CalendarId,
     request: &teamcraft_proto::SetCalendarProtectionRequest,
   ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `PUT /calendars/{id}/share-group`: the group of the caller's personal calendar for sharing it,
+  /// made if missing (docs/calendar.md §5.4).
+  fn ensure_calendar_share_group(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarShareGroupResponse, ApiError>>;
+  /// `PUT /calendars/{id}/shares/{user_id}`: lets somebody read or edit the caller's calendar.
+  fn set_calendar_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    user: UserId,
+    request: &teamcraft_proto::SetCalendarShareRequest,
+  ) -> impl Future<Output = Result<teamcraft_proto::CalendarResponse, ApiError>>;
+  /// `DELETE /calendars/{id}/shares/{user_id}`: ends it; everybody their own, too.
+  fn remove_calendar_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    user: UserId,
+  ) -> impl Future<Output = Result<(), ApiError>>;
   /// `PUT /calendars/{id}/objects/{event_id}`.
   fn put_calendar_object(
     &self,

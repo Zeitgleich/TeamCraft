@@ -458,6 +458,7 @@ fn default_runtime() -> RuntimeSettingsResponse {
       max_busy_record_dates: teamcraft_proto::DEFAULT_MAX_BUSY_RECORD_DATES,
       max_free_busy_users: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_USERS,
       max_free_busy_range_days: teamcraft_proto::DEFAULT_MAX_FREE_BUSY_RANGE_DAYS,
+      max_calendar_shares: teamcraft_proto::DEFAULT_MAX_CALENDAR_SHARES,
       max_calendar_access_per_user: teamcraft_proto::DEFAULT_MAX_CALENDAR_ACCESS_PER_USER,
       max_calendars_per_access: teamcraft_proto::DEFAULT_MAX_CALENDARS_PER_ACCESS,
     },

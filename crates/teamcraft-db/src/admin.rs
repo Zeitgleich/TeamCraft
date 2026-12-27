@@ -265,9 +265,13 @@ impl Database {
                   (SELECT sp.retention_max_messages FROM spaces sp WHERE sp.id = c.space_id) AS space_messages
            FROM conversations c
            -- One person's list ("remove from all chats", the leaver run) also names the space members
-           -- groups and the workspace's members group they are in (docs/calendar.md §9.3); the
+           -- groups, the workspace's members group and the personal calendars' groups they are in
+           -- (docs/calendar.md §9.3); the
            -- console's channel list doesn't.
-           WHERE (c.kind = 'channel' OR ($10::bigint IS NOT NULL AND c.kind IN ('space_members', 'workspace_members')))
+           WHERE (c.kind = 'channel' OR ($10::bigint IS NOT NULL AND (c.kind IN ('space_members', 'workspace_members')
+                    -- A calendar's owner stays in its share group (§5.4).
+                    OR (c.kind = 'calendar_share' AND NOT EXISTS (
+                      SELECT 1 FROM calendars cal WHERE cal.conversation_id = c.id AND cal.owner_user_id = $10)))))
              AND c.deleted_at IS NULL
              AND ($1::bigint IS NULL OR c.space_id = $1)
              AND ($2::text IS NULL OR c.visibility = $2)

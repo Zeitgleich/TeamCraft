@@ -21,6 +21,8 @@ mod calendar_meetings;
 #[cfg(feature = "ui")]
 mod calendar_retention;
 #[cfg(feature = "ui")]
+mod calendar_shares;
+#[cfg(feature = "ui")]
 mod calendar_writes;
 #[cfg(feature = "ui")]
 mod calendars;
@@ -139,6 +141,8 @@ pub use bug_reports::BugReportError;
 pub(crate) use calendar_meetings::meeting_join_urls;
 #[cfg(feature = "ui")]
 pub use calendar_meetings::{meeting_entry_id, meeting_occurrences, own_answer};
+#[cfg(feature = "ui")]
+pub use calendar_shares::ShareChange;
 #[cfg(feature = "ui")]
 pub use calendars::ProtectionSwitchOutcome;
 pub use devices::OwnDeviceCheck;

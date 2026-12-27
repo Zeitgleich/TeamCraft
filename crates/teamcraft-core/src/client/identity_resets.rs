@@ -561,6 +561,12 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     {
       return Ok(());
     }
+    let me = self.account.user_id;
+    if user != me && !self.adds_others(conversation)? && !self.workspace()?.is_admin(me) {
+      // A calendar somebody else shares: its owner removes them, and only a workspace owner or admin
+      // besides (docs/calendar.md §5.4).
+      return Ok(());
+    }
     let action = MembershipAction::RemoveUser {
       user_id: convert::user(user),
     };

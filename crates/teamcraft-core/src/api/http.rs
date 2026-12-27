@@ -1022,6 +1022,44 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
       .await
   }
 
+  async fn ensure_calendar_share_group(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+  ) -> Result<teamcraft_proto::CalendarShareGroupResponse, ApiError> {
+    self
+      .send_json(Method::PUT, &format!("/calendars/{calendar}/share-group"), &())
+      .await
+  }
+
+  async fn set_calendar_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    user: UserId,
+    request: &teamcraft_proto::SetCalendarShareRequest,
+  ) -> Result<teamcraft_proto::CalendarResponse, ApiError> {
+    self
+      .send_json(
+        Method::PUT,
+        &format!("/calendars/{calendar}/shares/{user}"),
+        request,
+      )
+      .await
+  }
+
+  async fn remove_calendar_share(
+    &self,
+    calendar: teamcraft_proto::CalendarId,
+    user: UserId,
+  ) -> Result<(), ApiError> {
+    self
+      .send_without_response::<()>(
+        Method::DELETE,
+        &format!("/calendars/{calendar}/shares/{user}"),
+        None,
+      )
+      .await
+  }
+
   async fn put_calendar_object(
     &self,
     calendar: teamcraft_proto::CalendarId,
@@ -1060,6 +1098,7 @@ impl<T: AccessTokenSource> ServerApi for HttpServerApi<T> {
     let parameters = query_string(&[
       ("after", query.maybe_after.map(|after| after.to_string())),
       ("limit", query.maybe_limit.map(|limit| limit.to_string())),
+      ("with_deleted", query.with_deleted.then(|| "true".to_owned())),
     ]);
     self
       .get(&format!("/calendars/{calendar}/objects{parameters}"))

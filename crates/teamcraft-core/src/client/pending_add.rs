@@ -368,6 +368,10 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     if !self.has_group(conversation)? || self.group_users(conversation)?.contains(&user) {
       return Ok(());
     }
+    if self.group_or_error(conversation)?.calendar_share()?.is_some() {
+      // Their access ended with the old key: only the calendar's owner shares it with them again.
+      return Ok(());
+    }
     let is_channel = self
       .cached_conversations()?
       .get(&conversation)
@@ -518,7 +522,7 @@ pub fn pending_user_additions(
 }
 
 /// A failed addition that may well go through on its own a little later.
-fn is_worth_retrying(error: &CoreError) -> bool {
+pub(super) fn is_worth_retrying(error: &CoreError) -> bool {
   error.is_transient() || error.is_retry_later() || matches!(error, CoreError::GaveUp { .. })
 }
 

@@ -168,7 +168,7 @@ async fn an_entry_linked_to_a_meeting_gets_no_own_reminder() {
   );
 }
 
-fn standup(title: &str) -> EntryDraft {
+pub(crate) fn standup(title: &str) -> EntryDraft {
   EntryDraft {
     kind: EntryKindView::Event,
     title: title.into(),
@@ -217,7 +217,7 @@ fn range(backend: &CoreChatBackend<Arc<MemoryStore>>) -> CalendarRange {
   })
 }
 
-fn occurrence_on(peer: &Peer, day: &str) -> OccurrenceView {
+pub(crate) fn occurrence_on(peer: &Peer, day: &str) -> OccurrenceView {
   range(&ui(peer))
     .occurrences
     .into_iter()
@@ -233,7 +233,7 @@ fn day_of(occurrence: &OccurrenceView) -> String {
     .to_string()
 }
 
-fn titles(peer: &Peer) -> Vec<(String, String)> {
+pub(crate) fn titles(peer: &Peer) -> Vec<(String, String)> {
   titles_of(&range(&ui(peer)))
 }
 
@@ -245,7 +245,7 @@ fn titles_of(range: &CalendarRange) -> Vec<(String, String)> {
     .collect()
 }
 
-fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+pub(crate) fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
   pairs
     .iter()
     .map(|(day, title)| ((*day).to_owned(), (*title).to_owned()))

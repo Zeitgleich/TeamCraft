@@ -156,6 +156,8 @@ pub enum ProtectionOutcome {
   Stale {
     current_counter: u64,
   },
+  /// A calendar shared with people stays encrypted (docs/calendar.md §5.4).
+  Shared,
   NotFound,
 }
 
@@ -203,6 +205,11 @@ pub enum ObjectWriteOutcome {
     current_revision: u64,
   },
   Archived,
+  /// A shared personal calendar takes only what is sealed in its group, and an unshared one only
+  /// what isn't (docs/calendar.md §5.4).
+  WrongKey,
+  /// The writer may not edit this personal calendar.
+  NotAnEditor,
   LimitReached,
   CalendarGone,
 }
@@ -459,9 +466,9 @@ impl Database {
     rows.into_iter().map(stored_calendar).collect()
   }
 
-  /// The user's personal calendars, the team calendars of the spaces they belong to as more than a
-  /// guest and, for a member account, the whole-team calendars, oldest first. Bounded by the limits
-  /// per user, per space and of the workspace.
+  /// The user's personal calendars and those shared with them, the team calendars of the spaces they
+  /// belong to as more than a guest and, for a member account, the whole-team calendars, oldest
+  /// first. Bounded by the limits per user, per space and of the workspace.
   pub async fn list_calendars_for_user(&self, user: UserId) -> Result<Vec<StoredCalendar>, DbError> {
     let rows = sqlx::query_as!(
       CalendarRow,
@@ -472,6 +479,7 @@ impl Database {
        WHERE owner_user_id = $1
           OR space_id IN (SELECT space_id FROM space_members WHERE user_id = $1 AND role <> 'guest')
           OR (kind = 'workspace' AND EXISTS (SELECT 1 FROM users WHERE id = $1 AND kind = 'member'))
+          OR id IN (SELECT calendar_id FROM calendar_shares WHERE user_id = $1)
        ORDER BY id",
       to_db(user),
     )
@@ -579,7 +587,9 @@ impl Database {
     let counter = to_i64(switch.counter, "counter")?;
     let mut tx = self.pool().begin().await?;
     let Some(current) = sqlx::query!(
-      "SELECT protection, protection_counter, protection_record FROM calendars WHERE id = $1 FOR NO KEY UPDATE",
+      r#"SELECT protection, protection_counter, protection_record,
+           kind = 'personal' AND conversation_id IS NOT NULL AS "is_shared!"
+         FROM calendars WHERE id = $1 FOR NO KEY UPDATE"#,
       to_db(id),
     )
     .fetch_optional(&mut *tx)
@@ -587,6 +597,9 @@ impl Database {
     else {
       return Ok(ProtectionOutcome::NotFound);
     };
+    if current.is_shared && *switch.protection != CalendarProtection::Encrypted {
+      return Ok(ProtectionOutcome::Shared);
+    }
     if counter <= current.protection_counter {
       let is_same = counter == current.protection_counter
         && current.protection == switch.protection.as_str()
@@ -649,7 +662,7 @@ impl Database {
   /// calendar's next change number as its revision.
   pub async fn write_calendar_object(&self, write: &ObjectWrite<'_>) -> Result<ObjectWriteOutcome, DbError> {
     let mut tx = self.pool().begin().await?;
-    let Some(mut calendar) = lock_for_writes(&mut tx, write.calendar_id).await? else {
+    let Some(mut calendar) = lock_for_writes(&mut tx, write.calendar_id, write.writer_user_id).await? else {
       return Ok(ObjectWriteOutcome::CalendarGone);
     };
     let outcome = write_one(&mut tx, &mut calendar, write).await?;
@@ -669,14 +682,17 @@ impl Database {
     maybe_name: Option<&CalendarObjectName>,
   ) -> Result<BatchWriteOutcome, DbError> {
     let mut tx = self.pool().begin().await?;
-    let Some(mut calendar) = lock_for_writes(&mut tx, calendar_id).await? else {
+    let Some(writer) = writes.first().map(|write| write.writer_user_id) else {
+      return Ok(BatchWriteOutcome::Written(Vec::new()));
+    };
+    let Some(mut calendar) = lock_for_writes(&mut tx, calendar_id, writer).await? else {
       return Ok(BatchWriteOutcome::Refused(ObjectWriteOutcome::CalendarGone));
     };
     let mut written = Vec::with_capacity(writes.len());
     for write in writes {
-      if write.calendar_id != calendar_id {
+      if write.calendar_id != calendar_id || write.writer_user_id != writer {
         return Err(DbError::InvalidStoredValue(
-          "a batch write of another calendar".into(),
+          "a batch write of another calendar or writer".into(),
         ));
       }
       match write_one(&mut tx, &mut calendar, write).await? {
@@ -765,6 +781,7 @@ impl Database {
     id: CalendarId,
     after: u64,
     limit: u32,
+    with_deleted: bool,
   ) -> Result<Option<ObjectPage>, DbError> {
     let Some(change_seq) = sqlx::query_scalar!("SELECT change_seq FROM calendars WHERE id = $1", to_db(id))
       .fetch_optional(self.pool())
@@ -776,11 +793,12 @@ impl Database {
       ObjectRow,
       "SELECT id, calendar_id, event_id, occurrence, entry_kind, revision, based_on, payload_form,
          content_key_id, mls_epoch, ciphertext, ical, writer_user_id, writer_device_id, updated_at, deleted_at
-       FROM calendar_objects WHERE calendar_id = $1 AND deleted_at IS NULL AND id > $2
+       FROM calendar_objects WHERE calendar_id = $1 AND (deleted_at IS NULL OR $4) AND id > $2
        ORDER BY id LIMIT $3",
       to_db(id),
       to_i64(after, "cursor")?,
       i64::from(limit) + 1,
+      with_deleted,
     )
     .fetch_all(self.pool())
     .await?;
@@ -858,23 +876,60 @@ impl Database {
 /// The calendar's write state, locked for this transaction.
 struct WriteState {
   is_archived: bool,
+  /// For a personal calendar: whether it has a share group, and whether the writer may edit it.
+  maybe_personal: Option<PersonalWriteState>,
   change_seq: i64,
   object_count: i32,
 }
 
-/// Locks the calendar's row for object writes; `None` if it is gone.
+#[derive(Clone, Copy)]
+struct PersonalWriteState {
+  is_shared: bool,
+  is_owner: bool,
+  can_edit: bool,
+}
+
+/// Locks the calendar's row for `writer`'s object writes; `None` if it is gone. Shares change under
+/// the same lock, so a right that was taken away counts for every later write.
 async fn lock_for_writes(
   tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
   calendar: CalendarId,
+  writer: UserId,
 ) -> Result<Option<WriteState>, DbError> {
   let row = sqlx::query!(
-    "SELECT archived_at, change_seq, object_count FROM calendars WHERE id = $1 FOR NO KEY UPDATE",
+    r#"SELECT archived_at, change_seq, object_count, kind = 'personal' AS "is_personal!",
+         conversation_id IS NOT NULL AS "has_group!", owner_user_id
+       FROM calendars WHERE id = $1 FOR NO KEY UPDATE"#,
     to_db(calendar),
   )
   .fetch_optional(&mut **tx)
   .await?;
-  Ok(row.map(|row| WriteState {
+  let Some(row) = row else {
+    return Ok(None);
+  };
+  let maybe_personal = if row.is_personal {
+    let is_owner = row.owner_user_id == Some(to_db(writer));
+    // After the lock, in a statement of its own: it sees what a share change before it committed.
+    let can_edit = is_owner
+      || sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM calendar_shares
+             WHERE calendar_id = $1 AND user_id = $2 AND level = 'edit') AS "can_edit!""#,
+        to_db(calendar),
+        to_db(writer),
+      )
+      .fetch_one(&mut **tx)
+      .await?;
+    Some(PersonalWriteState {
+      is_shared: row.has_group,
+      is_owner,
+      can_edit,
+    })
+  } else {
+    None
+  };
+  Ok(Some(WriteState {
     is_archived: row.archived_at.is_some(),
+    maybe_personal,
     change_seq: row.change_seq,
     object_count: row.object_count,
   }))
@@ -905,6 +960,14 @@ async fn write_one(
   {
     return Ok(ObjectWriteOutcome::Unchanged(existing.clone()));
   }
+  if let Some(personal) = calendar.maybe_personal {
+    if !personal.can_edit {
+      return Ok(ObjectWriteOutcome::NotAnEditor);
+    }
+    if personal.is_shared != write.is_sealed_in_group() {
+      return Ok(ObjectWriteOutcome::WrongKey);
+    }
+  }
   let current_revision = maybe_existing.as_ref().map_or(0, |existing| existing.revision);
   if write.base_revision != current_revision {
     return Ok(ObjectWriteOutcome::Conflict { current_revision });
@@ -919,11 +982,15 @@ async fn write_one(
         .is_some_and(|existing| !existing.is_deleted);
       (*entry_kind, Some(payload_columns(payload)?), i32::from(!was_live))
     },
-    (ObjectChange::Delete { maybe_tombstone }, Some(existing)) if !existing.is_deleted => (
-      &existing.entry_kind,
-      maybe_tombstone.as_ref().map(payload_columns).transpose()?,
-      -1,
-    ),
+    (ObjectChange::Delete { maybe_tombstone }, Some(existing))
+      if !existing.is_deleted || is_tombstone_renewal(calendar, write, existing) =>
+    {
+      (
+        &existing.entry_kind,
+        maybe_tombstone.as_ref().map(payload_columns).transpose()?,
+        -i32::from(!existing.is_deleted),
+      )
+    },
     // Deleted already: nothing changes.
     (ObjectChange::Delete { .. }, Some(existing)) => {
       return Ok(ObjectWriteOutcome::Unchanged(existing.clone()));
@@ -990,6 +1057,34 @@ async fn write_one(
   .fetch_one(&mut **tx)
   .await?;
   Ok(ObjectWriteOutcome::Written(stored_object(row)?))
+}
+
+impl ObjectWrite<'_> {
+  /// Whether the payload names a group's epoch: sealed with a group's key, not a personal one.
+  fn is_sealed_in_group(&self) -> bool {
+    let maybe_payload = match &self.change {
+      ObjectChange::Put { payload, .. } => Some(payload),
+      ObjectChange::Delete { maybe_tombstone } => maybe_tombstone.as_ref(),
+    };
+    matches!(maybe_payload, Some(ObjectPayload::Sealed(sealed)) if sealed.maybe_mls_epoch.is_some())
+  }
+}
+
+/// Whether the owner of a shared personal calendar signs a deletion again (docs/calendar.md §5.4):
+/// one under the personal key, from before the first share, or one of somebody who lost the right to
+/// edit. The people it is shared with couldn't verify the old one.
+fn is_tombstone_renewal(
+  calendar: &WriteState,
+  write: &ObjectWrite<'_>,
+  existing: &StoredCalendarObject,
+) -> bool {
+  let is_current = existing.writer_user_id == write.writer_user_id
+    && matches!(&existing.maybe_payload, Some(CalendarPayload::Sealed(sealed)) if sealed.maybe_mls_epoch.is_some());
+  write.is_sealed_in_group()
+    && !is_current
+    && calendar
+      .maybe_personal
+      .is_some_and(|personal| personal.is_shared && personal.is_owner)
 }
 
 /// Whether the stored object is exactly what this write would store on its base: a retry.

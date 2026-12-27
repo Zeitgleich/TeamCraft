@@ -1,5 +1,7 @@
 //! One MLS group per conversation, with TeamCraft's commit authorization rules.
 
+mod share;
+
 use std::collections::BTreeSet;
 
 use openmls::messages::group_info::VerifiableGroupInfo;
@@ -17,6 +19,7 @@ use tls_codec::{
 };
 use zeroize::Zeroizing;
 
+pub use self::share::CalendarShareState;
 use super::content_keys::{ApplicationPayload, ContentKeyBundle, SealedContentKeys};
 use super::rejoin::{SignedRejoinRequest, VerifiedRejoinRequest};
 use super::retired::GroupDirectory;
@@ -27,8 +30,9 @@ use crate::calendar::{
   SignedTeamProtectionChange, TeamCalendarProtections,
 };
 use crate::channel_anchor::{
-  AnchorExpectation, AnchorKind, CHANNEL_ANCHOR_EXTENSION_TYPE, ChannelAnchor, DEFAULT_MAX_ANCHOR_BYTES,
-  Judged, PROPERTIES_CHANGE_AAD_MAGIC, SignedPropertiesChange, Standing, StrictContext, VerifiedAnchor,
+  AnchorExpectation, AnchorKind, AnchorOrigin, CHANNEL_ANCHOR_EXTENSION_TYPE, ChannelAnchor,
+  DEFAULT_MAX_ANCHOR_BYTES, Judged, PROPERTIES_CHANGE_AAD_MAGIC, SignedPropertiesChange, Standing,
+  StrictContext, VerifiedAnchor,
 };
 use crate::content_key::{ContentKey, ContentKeyId};
 use crate::domain;
@@ -193,6 +197,10 @@ pub struct MembershipUpdate {
   /// made, checked: the context now carries it. `None` for this device's own commits: read
   /// [`ConversationGroup::calendar_protections`] after confirming.
   pub maybe_calendar_protection_change: Option<Box<SignedTeamProtectionChange>>,
+  /// In a shared calendar's group: the commit changed who has access (docs/calendar.md §5.4).
+  /// `false` for this device's own commits: read [`ConversationGroup::calendar_share`] after
+  /// confirming.
+  pub is_share_access_change: bool,
 }
 
 /// The membership effect of a commit, with every added device verified.
@@ -230,6 +238,22 @@ impl ConversationGroup {
     conversation_id: ConversationId,
     anchor: &ChannelAnchor,
   ) -> Result<Self, MlsError> {
+    if matches!(anchor.founding().kind, AnchorKind::CalendarShare { .. }) {
+      // Its context needs the owner's access list: `create_calendar_share`.
+      return Err(MlsError::NotACalendarShare);
+    }
+    Self::create_with_anchor(provider, device, certificate, conversation_id, anchor, None)
+  }
+
+  /// The group with its anchor and, for a shared calendar, `maybe_extension` in the context.
+  fn create_with_anchor(
+    provider: &impl OpenMlsProvider,
+    device: &DeviceKeyPair,
+    certificate: &SignedDeviceCertificate,
+    conversation_id: ConversationId,
+    anchor: &ChannelAnchor,
+    maybe_extension: Option<(u16, Vec<u8>)>,
+  ) -> Result<Self, MlsError> {
     if anchor.founding().conversation_id != conversation_id {
       return Err(MlsError::WrongConversation {
         expected: conversation_id,
@@ -245,14 +269,23 @@ impl ConversationGroup {
     ) {
       required.push(ExtensionType::Unknown(CALENDAR_PROTECTIONS_EXTENSION_TYPE));
     }
-    let extensions = Extensions::from_vec(vec![
+    required.extend(
+      maybe_extension
+        .iter()
+        .map(|(extension_type, _)| ExtensionType::Unknown(*extension_type)),
+    );
+    let mut extensions = vec![
       Extension::Unknown(
         CHANNEL_ANCHOR_EXTENSION_TYPE,
         UnknownExtension(anchor.to_bytes()?),
       ),
       Extension::RequiredCapabilities(RequiredCapabilitiesExtension::new(&required, &[], &[])),
-    ])
-    .map_err(|error| MlsError::openmls("anchor extension", error))?;
+    ];
+    if let Some((extension_type, content)) = maybe_extension {
+      extensions.push(Extension::Unknown(extension_type, UnknownExtension(content)));
+    }
+    let extensions =
+      Extensions::from_vec(extensions).map_err(|error| MlsError::openmls("anchor extension", error))?;
     Self::create_with(provider, device, certificate, conversation_id, extensions)
   }
 
@@ -715,10 +748,13 @@ impl ConversationGroup {
     authority: &impl MembershipAuthority,
   ) -> Result<CommitOutput, MlsError> {
     let directory = &self.directory_here(directory)?;
+    let maybe_share = self.calendar_share()?;
     // Honest clients never commit what they would refuse (e2ee.md §4.6.2); only a test plays a
     // modified client that does (`test_hooks::set_unchecked_commits`, never in an app).
     let change = &if super::test_hooks::is_unchecked_commits() {
       signed_change.unverified().clone()
+    } else if let Some(state) = &maybe_share {
+      self.authorize_share_change(state, signed_change, device.user_id(), directory, authority)?
     } else {
       self.authorize_signed_change(signed_change, directory, authority)?
     };
@@ -727,6 +763,7 @@ impl ConversationGroup {
     for bytes in key_packages {
       let (key_package, added_device) = validate_key_package(provider, bytes, directory)?;
       self.ensure_capable(&key_package, &added_device)?;
+      self.check_share_member(&added_device)?;
       validated_key_packages.push(key_package);
       proposed.added.push(added_device);
     }
@@ -737,8 +774,23 @@ impl ConversationGroup {
     self.check_change_matches(change, &proposed)?;
     self.check_not_removed(&proposed)?;
 
+    // A removal that takes somebody's last device out of a shared calendar ends their grant.
+    let maybe_extensions = match &maybe_share {
+      Some(state) => self
+        .share_access_after(state, change, signed_change.signer_user())?
+        .map(|access| share::with_share_access(self.group.extensions(), &access))
+        .transpose()?,
+      None => None,
+    };
     self.group.set_aad(signed_change.to_bytes()?);
-    let result = self.stage_commit(provider, device, validated_key_packages, removed_leaves, false);
+    let result = self.stage_commit_with(
+      provider,
+      device,
+      validated_key_packages,
+      removed_leaves,
+      false,
+      maybe_extensions,
+    );
     self.group.set_aad(Vec::new());
     let output = result?;
     self.maybe_pending = Some(PendingCommit {
@@ -765,6 +817,7 @@ impl ConversationGroup {
     authority: &impl MembershipAuthority,
   ) -> Result<CommitOutput, MlsError> {
     let directory = &self.directory_here(directory)?;
+    self.ensure_not_calendar_share()?;
     let current = self.current_anchor()?;
     let tree_users = self.members()?.into_iter().map(|member| member.user_id).collect();
     let maybe_strict = self.strict_parts()?;
@@ -850,6 +903,7 @@ impl ConversationGroup {
     let directory = &self.directory_here(directory)?;
     let (key_package, device) = validate_key_package(provider, bytes, directory)?;
     self.ensure_capable(&key_package, &device)?;
+    self.check_share_member(&device)?;
     let member = GroupMember::from(&device);
     self.check_not_removed(&ProposedMembership {
       added: vec![device],
@@ -878,6 +932,7 @@ impl ConversationGroup {
     }
     self.check_device_additions(&proposed)?;
     self.check_not_removed(&proposed)?;
+    self.check_share_additions(device.user_id(), &proposed)?;
     let output = self.stage_commit(provider, device, validated_key_packages, Vec::new(), false)?;
     self.maybe_pending = Some(PendingCommit {
       commit: output.commit.clone(),
@@ -921,6 +976,7 @@ impl ConversationGroup {
     if GroupMember::from(&added) != member {
       return Err(MlsError::ChangeDoesNotMatchCommit);
     }
+    self.check_share_member(&added)?;
     let mut aad = REJOIN_AAD_MAGIC.to_vec();
     aad.extend_from_slice(&signed.to_bytes()?);
     self.group.set_aad(aad);
@@ -974,6 +1030,7 @@ impl ConversationGroup {
       maybe_properties_change: pending.maybe_properties_change.map(Box::new),
       maybe_strict_roles_change: None,
       maybe_calendar_protection_change: None,
+      is_share_access_change: false,
     })
   }
 
@@ -1179,12 +1236,38 @@ impl ConversationGroup {
     removed_leaves: Vec<(LeafNodeIndex, GroupMember)>,
     is_self_update: bool,
   ) -> Result<CommitOutput, MlsError> {
-    let bundle = self
+    self.stage_commit_with(
+      provider,
+      device,
+      key_packages,
+      removed_leaves,
+      is_self_update,
+      None,
+    )
+  }
+
+  /// [`Self::stage_commit`] that also sets the context's extensions, if given.
+  fn stage_commit_with(
+    &mut self,
+    provider: &impl OpenMlsProvider,
+    device: &DeviceKeyPair,
+    key_packages: Vec<KeyPackage>,
+    removed_leaves: Vec<(LeafNodeIndex, GroupMember)>,
+    is_self_update: bool,
+    maybe_extensions: Option<Extensions<GroupContext>>,
+  ) -> Result<CommitOutput, MlsError> {
+    let mut builder = self
       .group
       .commit_builder()
       .force_self_update(is_self_update)
       .propose_adds(key_packages)
-      .propose_removals(removed_leaves.into_iter().map(|(index, _)| index))
+      .propose_removals(removed_leaves.into_iter().map(|(index, _)| index));
+    if let Some(extensions) = maybe_extensions {
+      builder = builder
+        .propose_group_context_extensions(extensions)
+        .map_err(|error| MlsError::openmls("commit creation", error))?;
+    }
+    let bundle = builder
       .load_psks(provider.storage())
       .map_err(|error| MlsError::openmls("commit creation", error))?
       .build(provider.rand(), provider.crypto(), device, |_| true)
@@ -1204,6 +1287,16 @@ impl ConversationGroup {
     directory: &impl IdentityDirectory,
     authority: &impl MembershipAuthority,
   ) -> Result<(MembershipUpdate, Option<ChangeId>), MlsError> {
+    if let Some(state) = self.calendar_share()? {
+      return self.authorize_share_commit(
+        &state,
+        staged,
+        sender_index,
+        authenticated_data,
+        directory,
+        authority,
+      );
+    }
     if let Some(signed) = authenticated_data.strip_prefix(STRICT_ROLES_AAD_MAGIC) {
       let update = self.authorize_strict_roles_change(staged, sender_index, signed, directory, authority)?;
       return Ok((update, None));
@@ -1242,6 +1335,7 @@ impl ConversationGroup {
         maybe_properties_change: None,
         maybe_strict_roles_change: None,
         maybe_calendar_protection_change: None,
+        is_share_access_change: false,
       };
       return Ok((update, Some(verified.request().request_id())));
     }
@@ -1283,6 +1377,7 @@ impl ConversationGroup {
       maybe_properties_change: None,
       maybe_strict_roles_change: None,
       maybe_calendar_protection_change: None,
+      is_share_access_change: false,
     };
     Ok((update, None))
   }
@@ -1403,7 +1498,9 @@ impl ConversationGroup {
     let scope = match self.current_anchor()?.founding().kind {
       AnchorKind::SpaceMembers { space_id } => CalendarScope::Space { space_id },
       AnchorKind::WorkspaceMembers => CalendarScope::Workspace,
-      AnchorKind::Channel | AnchorKind::MeetingChat { .. } => return Err(MlsError::NotSpaceMembers),
+      AnchorKind::Channel | AnchorKind::MeetingChat { .. } | AnchorKind::CalendarShare { .. } => {
+        return Err(MlsError::NotSpaceMembers);
+      },
     };
     let change = signed.unverified();
     let current = self.calendar_protections()?;
@@ -1786,6 +1883,7 @@ impl ConversationGroup {
     if !directory.is_listed_device(&device) {
       return Err(MlsError::InactiveDevice(device.device_id()));
     }
+    self.check_share_member(&device)?;
     let joiner = GroupMember::from(&device);
     let members = self.members()?;
     if members.contains(&joiner) {
@@ -1812,6 +1910,7 @@ impl ConversationGroup {
       maybe_properties_change: None,
       maybe_strict_roles_change: None,
       maybe_calendar_protection_change: None,
+      is_share_access_change: false,
     })
   }
 
@@ -1822,6 +1921,8 @@ impl ConversationGroup {
     certificate: &SignedDeviceCertificate,
     directory: &impl IdentityDirectory,
   ) -> Result<(), MlsError> {
+    // A shared calendar's context has to be the owner's word before this device takes keys by it.
+    self.calendar_share()?;
     let own = certificate.unverified();
     let own_leaf = self.group.own_leaf_index();
     let mut has_own_user = false;
@@ -1878,11 +1979,25 @@ impl ConversationGroup {
     sender_index: LeafNodeIndex,
     directory: &impl IdentityDirectory,
   ) -> Result<ProposedMembership, MlsError> {
+    self.verify_commit_contents_in(staged, sender_index, directory, false)
+  }
+
+  /// [`Self::verify_commit_contents`]; with `takes_context` a context proposal may come along,
+  /// whose result the caller compares (a shared calendar's removal).
+  fn verify_commit_contents_in(
+    &self,
+    staged: &StagedCommit,
+    sender_index: LeafNodeIndex,
+    directory: &impl IdentityDirectory,
+    takes_context: bool,
+  ) -> Result<ProposedMembership, MlsError> {
     for queued in staged.queued_proposals() {
-      if !matches!(
-        queued.proposal(),
-        Proposal::Add(_) | Proposal::Remove(_) | Proposal::Update(_)
-      ) {
+      let is_used = match queued.proposal() {
+        Proposal::Add(_) | Proposal::Remove(_) | Proposal::Update(_) => true,
+        Proposal::GroupContextExtensions(_) => takes_context,
+        _ => false,
+      };
+      if !is_used {
         return Err(MlsError::UnsupportedProposal);
       }
       if !matches!(queued.sender(), Sender::Member(_)) {
@@ -2250,6 +2365,13 @@ impl StagedJoin {
     for member in self.staged.members() {
       credential::verify(&member.credential, &member.signature_key, directory)?;
     }
+    // A shared calendar's context has to be the owner's word (docs/calendar.md §5.4).
+    let context = self.staged.group_context();
+    share::share_state_of(
+      context.extensions(),
+      self.conversation_id,
+      context.epoch().as_u64(),
+    )?;
     let group = self
       .staged
       .into_group(provider)

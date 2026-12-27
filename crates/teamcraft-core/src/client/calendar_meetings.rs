@@ -29,8 +29,8 @@ use teamcraft_client_api::calendar::view::{
   OccurrenceView, RangeQuery, ShowAsView, WriteState,
 };
 use teamcraft_proto::{
-  CalendarEventId, CalendarId, CalendarKind, ConversationId, Id as _, ListMeetingsQuery, MeetingId,
-  MeetingResponse, MeetingStatus, RsvpStatus, SpaceId, UnixMillis, UserId,
+  CalendarEventId, CalendarId, ConversationId, Id as _, ListMeetingsQuery, MeetingId, MeetingResponse,
+  MeetingStatus, RsvpStatus, SpaceId, UnixMillis, UserId,
 };
 
 use super::Client;
@@ -484,7 +484,7 @@ fn default_calendar(store: &impl LocalStore) -> Result<Option<DefaultCalendar>, 
   Ok(
     calendar_store::calendars(store)?
       .into_iter()
-      .find(|calendar| calendar.server.kind == CalendarKind::Personal && calendar.server.is_default)
+      .find(|calendar| calendar.is_own_default())
       .map(|calendar| DefaultCalendar {
         id: calendar.server.id,
         maybe_color: calendar.color(),

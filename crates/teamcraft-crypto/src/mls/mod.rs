@@ -29,16 +29,16 @@ use tls_codec::{Deserialize as _, Serialize as _};
 pub(crate) use content_keys::SEALED_VERSION as SEALED_CONTENT_KEYS_VERSION;
 pub use content_keys::{ContentKeyBundle, SealedContentKeys};
 pub use group::{
-  ChangeHistory, CommitOutput, ConversationGroup, GroupEvent, MAX_CHANGE_AGE_EPOCHS, MembershipUpdate,
-  PendingCommit, StagedJoin, StoredGroupState, VerifiedWelcome,
+  CalendarShareState, ChangeHistory, CommitOutput, ConversationGroup, GroupEvent, MAX_CHANGE_AGE_EPOCHS,
+  MembershipUpdate, PendingCommit, StagedJoin, StoredGroupState, VerifiedWelcome,
 };
 pub use rejoin::{RejoinRequest, SignedRejoinRequest, VerifiedRejoinRequest};
 pub use stored_key_packages::{StoredKeyPackage, delete_key_package, key_package_ref, stored_key_packages};
 pub use strict_ready::{SignedStrictReady, StrictAsk, StrictReady};
 
 use crate::calendar::{
-  CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CalendarCryptoError,
-  SignedTeamProtectionChange,
+  CALENDAR_PROTECTION_AAD_MAGIC, CALENDAR_PROTECTIONS_EXTENSION_TYPE, CALENDAR_SHARE_EXTENSION_TYPE,
+  CalendarCryptoError, SignedTeamProtectionChange,
 };
 use crate::channel_anchor::{
   AnchorError, CHANNEL_ANCHOR_EXTENSION_TYPE, PROPERTIES_CHANGE_AAD_MAGIC, PropertiesChangeError,
@@ -183,6 +183,21 @@ pub enum MlsError {
   /// A calendar protection change for a group that isn't a space's `space_members` group.
   #[error("the group isn't a space's members group")]
   NotSpaceMembers,
+  /// The group isn't a shared calendar's, or its context doesn't carry who has access.
+  #[error("the group isn't a shared calendar's")]
+  NotACalendarShare,
+  /// A shared calendar's group refuses the change (docs/calendar.md §5.4, "Who may commit what").
+  #[error("{signer} may not {action:?} in this shared calendar")]
+  ShareRefused {
+    signer: UserId,
+    action: MembershipAction,
+  },
+  /// An access list committed by another device than the owner's that signed it.
+  #[error("{0} committed an access list of a shared calendar that isn't theirs")]
+  ShareListNotOwners(UserId),
+  /// The calendar isn't shared with this person, or not under this identity key.
+  #[error("the calendar isn't shared with {0} under this identity key")]
+  NotShared(UserId),
   /// A strict channel's roles, or a change of them, don't hold (e2ee.md §4.6.2).
   #[error("strict roles: {0}")]
   StrictRoles(#[from] StrictRolesError),
@@ -356,6 +371,7 @@ pub(crate) fn leaf_capabilities(extra: &[ExtensionType]) -> Capabilities {
   let mut extensions = extra.to_vec();
   extensions.push(ExtensionType::Unknown(CHANNEL_ANCHOR_EXTENSION_TYPE));
   extensions.push(ExtensionType::Unknown(CALENDAR_PROTECTIONS_EXTENSION_TYPE));
+  extensions.push(ExtensionType::Unknown(CALENDAR_SHARE_EXTENSION_TYPE));
   // Whether or not the app implements strict channels: a channel that was strict once keeps the
   // "off" record in its context (e2ee.md §4.6.2, "Turning it off"), and every device must be able
   // to join it.

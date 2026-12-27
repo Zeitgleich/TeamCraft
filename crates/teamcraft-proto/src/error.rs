@@ -108,6 +108,11 @@ wire_enum! {
     CalendarLimit => "calendar_limit",
     /// The calendar is archived: its objects can't be written until it is restored.
     CalendarArchived => "calendar_archived",
+    /// The calendar is shared with people (docs/calendar.md §5.4): it takes entries sealed in its
+    /// group only, and can't be opened for calendar apps.
+    CalendarShared => "calendar_shared",
+    /// The calendar is open for calendar apps (CalDAV), so it can't be shared with people.
+    CalendarServerReadable => "calendar_server_readable",
     /// The user's default personal calendar can't be deleted.
     CalendarIsDefault => "calendar_is_default",
     /// No such app password or subscribe link of the caller (docs/calendar.md §7.2).
@@ -428,6 +433,8 @@ mod tests {
       ErrorCode::CalendarSyncTokenExpired,
       ErrorCode::CalendarLimit,
       ErrorCode::CalendarArchived,
+      ErrorCode::CalendarShared,
+      ErrorCode::CalendarServerReadable,
       ErrorCode::CalendarIsDefault,
       ErrorCode::CalendarAccessNotFound,
       ErrorCode::CaldavNotAllowed,
