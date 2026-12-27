@@ -266,6 +266,18 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     calendar_store::note_changed(&self.store)
   }
 
+  /// Whether a calendar this device lists is encrypted in the group of `conversation`.
+  pub(crate) fn is_group_of_listed_calendar(
+    &self,
+    conversation: teamcraft_proto::ConversationId,
+  ) -> Result<bool, CoreError> {
+    Ok(
+      calendar_store::calendars(&self.store)?
+        .iter()
+        .any(|calendar| calendar.server.maybe_conversation_id == Some(conversation)),
+    )
+  }
+
   /// Reads entries before what the store keeps (13 months back): the calendars are listed again,
   /// keeping what ended after `from_ms` (docs/calendar.md §11, "Large data").
   pub async fn load_older_calendar_entries(&mut self, from_ms: i64) -> Result<bool, CoreError> {

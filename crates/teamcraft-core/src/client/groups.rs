@@ -3321,9 +3321,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         })?;
         self.note_dm_welcome_joined(conversation)?;
         #[cfg(feature = "ui")]
-        if self.is_calendar_share_group(conversation)? {
-          // The server lists a shared calendar before this device is in its group: what was read
-          // until now waits for access.
+        if self.is_group_of_listed_calendar(conversation)? {
+          // The server lists a shared or a group calendar before this device is in its group: what
+          // was read until now waits for access.
           self.note_calendar_list_stale()?;
         }
         self.note_changed_while_away(conversation, welcome.id, &away_lines)?;
