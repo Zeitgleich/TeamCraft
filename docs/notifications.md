@@ -723,7 +723,9 @@ last gap in the diagnostics.
 "nothing" (Settings → Notifications); the workspace policy `push_content` limits it, and the stricter
 of the two applies (the core applies both when it opens the wake-up; the setting is kept in the store
 so a notification extension reads it too). The app lock caps it at "sender only" and removes reply,
-mark read and the conversation shortcut. Changing either re-posts the messages in the shade. "Sender only"
+mark read and the conversation shortcut. Changing either re-posts the messages in the shade, and takes
+the conversations' names out of Android's share sheet and launcher when they may no longer show (e2ee.md,
+"Plaintext outside the sealed store"). "Sender only"
 reads "New message from Alice" or "3 new messages from Alice, Bob". The lock screen's public version
 (shown when the device hides sensitive content on the lock screen, and by watch bridges that follow
 it) names who wrote but never the text: "New message from Alice" under the sender's or conversation's
