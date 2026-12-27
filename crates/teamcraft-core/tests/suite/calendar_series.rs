@@ -222,13 +222,7 @@ async fn one_occurrence_changes_on_the_device_that_made_the_series() {
   alice.client.flush_calendar_outbox().await.unwrap();
   rename_occurrence(&mut alice, "2027-03-08", "Standup, by phone").await;
 
-  let key = calendar_store::object_key(calendar, series.event_id, None);
-  let mut object = calendar_store::object(&alice.store, &key).unwrap().unwrap();
-  assert!(object.maybe_series_secret.take().is_some());
-  calendar_store::put_object(&alice.store, &object).unwrap();
-  let mut stored = calendar_store::calendar(&alice.store, calendar).unwrap().unwrap();
-  stored.has_series_secrets = false;
-  calendar_store::put_calendar(&alice.store, &stored).unwrap();
+  lose_series_secret(&alice, &series);
   alice.client.sync_calendars(true).await.unwrap();
   rename_occurrence(&mut alice, "2027-03-15", "Standup, in the park").await;
 
@@ -236,6 +230,108 @@ async fn one_occurrence_changes_on_the_device_that_made_the_series() {
   assert_eq!(titles.len(), 6);
   assert_eq!(titles[1].1, "Standup, by phone");
   assert_eq!(titles[2].1, "Standup, in the park");
+}
+
+/// The series is read again for its secret while the server can't be reached: a deletion and a change
+/// made before the next good listing still go up as such.
+#[tokio::test]
+async fn a_failed_reread_for_the_secret_loses_no_change() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  let user = alice.client.user_id();
+  let calendar = default_calendar(&mut alice).await;
+  let (deleted, edited) = (new_series(calendar), new_series(calendar));
+  for (series, title) in [(&deleted, "Old round"), (&edited, "Standup")] {
+    alice
+      .client
+      .save_calendar_entry(series, EditScope::Series, &standup(title))
+      .unwrap();
+  }
+  alice.client.flush_calendar_outbox().await.unwrap();
+  lose_series_secret(&alice, &deleted);
+  lose_series_secret(&alice, &edited);
+  let revision = stored_series(&alice, &edited).revision;
+
+  server.set_offline(user, true);
+  assert!(alice.client.sync_calendars(false).await.is_err());
+  assert_eq!(stored_series(&alice, &edited).revision, revision);
+  alice
+    .client
+    .delete_calendar_entry(&deleted, EditScope::Series)
+    .unwrap();
+  alice
+    .client
+    .save_calendar_entry(&edited, EditScope::Series, &standup("Standup, shorter"))
+    .unwrap();
+
+  server.set_offline(user, false);
+  alice.client.sync_calendars(true).await.unwrap();
+  alice.client.flush_calendar_outbox().await.unwrap();
+  alice.client.sync_calendars(true).await.unwrap();
+  let on_server = |series: &EntryRef| {
+    server
+      .calendar_objects(calendar)
+      .into_iter()
+      .find(|object| object.event_id == series.event_id)
+      .unwrap()
+  };
+  assert!(on_server(&deleted).is_deleted);
+  assert!(on_server(&edited).revision > revision);
+  let titles = titles(&alice);
+  assert_eq!(titles.len(), 6);
+  assert!(titles.iter().all(|(_, title)| title == "Standup, shorter"));
+}
+
+/// Reading a series again for its secret takes the revision this device has, never an older one.
+#[tokio::test]
+async fn a_reread_for_the_secret_takes_no_older_revision() {
+  let server = FakeServer::new();
+  let mut alice = Peer::enroll(&server, "Alice").await;
+  let calendar = default_calendar(&mut alice).await;
+  let series = new_series(calendar);
+  let mut old = None;
+  for title in ["Standup", "Standup, shorter", "Standup, at ten"] {
+    alice
+      .client
+      .save_calendar_entry(&series, EditScope::Series, &standup(title))
+      .unwrap();
+    alice.client.flush_calendar_outbox().await.unwrap();
+    old = old.or_else(|| server.calendar_objects(calendar).into_iter().next());
+  }
+  let old = old.unwrap();
+  assert_eq!((old.revision, stored_series(&alice, &series).revision), (1, 3));
+  lose_series_secret(&alice, &series);
+  server.plant_calendar_object(old);
+  alice.client.sync_calendars(true).await.unwrap();
+
+  assert_eq!(stored_series(&alice, &series).revision, 3);
+  assert!(titles(&alice).iter().all(|(_, title)| title == "Standup, at ten"));
+}
+
+/// Leaves the series as a version that didn't keep its secret did, due for a read.
+fn lose_series_secret(peer: &Peer, series: &EntryRef) {
+  let mut object = stored_series(peer, series);
+  assert!(object.maybe_series_secret.take().is_some());
+  calendar_store::put_object(&peer.store, &object).unwrap();
+  let mut calendar = calendar_store::calendar(&peer.store, series.calendar_id)
+    .unwrap()
+    .unwrap();
+  calendar.has_series_secrets = false;
+  calendar.is_stale = true;
+  calendar_store::put_calendar(&peer.store, &calendar).unwrap();
+}
+
+fn stored_series(peer: &Peer, series: &EntryRef) -> calendar_store::StoredObject {
+  let key = calendar_store::object_key(series.calendar_id, series.event_id, None);
+  calendar_store::object(&peer.store, &key).unwrap().unwrap()
+}
+
+fn new_series(calendar_id: CalendarId) -> EntryRef {
+  EntryRef {
+    calendar_id,
+    event_id: CalendarEventId::random(),
+    maybe_recurrence_key: None,
+  }
 }
 
 async fn rename_occurrence(peer: &mut Peer, day: &str, title: &str) {

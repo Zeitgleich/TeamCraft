@@ -855,7 +855,9 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     let Some(mut calendar) = calendar_store::calendar(&self.store, id)? else {
       return Ok(false);
     };
-    self.reread_series_without_secret(&mut calendar)?;
+    if self.is_series_secret_missing(&calendar)? {
+      calendar.maybe_token = None;
+    }
     calendar.is_reading_news = calendar.maybe_token.is_some();
     let mut is_changed = match calendar.maybe_token.clone() {
       None => self.list_calendar_fully(&mut calendar).await?,
@@ -878,29 +880,23 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
     }
     calendar.is_stale = false;
     calendar.has_failed = false;
+    // Only now: a listing that failed on the way starts over.
+    calendar.has_series_secrets = true;
     calendar_store::put_calendar(&self.store, &calendar)?;
     Ok(is_changed)
   }
 
   /// Once per calendar: up to v1.0.57 a device didn't keep the secret of a series it wrote itself, and
   /// could neither change single occurrences nor open those changed elsewhere. The secret is in the
-  /// entry on the server, so such entries are read again.
-  fn reread_series_without_secret(&self, calendar: &mut StoredCalendar) -> Result<(), CoreError> {
-    if calendar.has_series_secrets {
-      return Ok(());
-    }
-    calendar.has_series_secrets = true;
-    for mut object in calendar_store::objects(&self.store, calendar.server.id)? {
-      if object.maybe_occurrence.is_none()
-        && object.maybe_ical.is_some()
-        && object.maybe_series_secret.is_none()
-      {
-        object.revision = 0;
-        calendar_store::put_object(&self.store, &object)?;
-        calendar.maybe_token = None;
-      }
-    }
-    Ok(())
+  /// entry on the server, so the calendar is listed again and [`Self::take_object`] takes such an
+  /// entry at the revision this device has.
+  fn is_series_secret_missing(&self, calendar: &StoredCalendar) -> Result<bool, CoreError> {
+    Ok(
+      !calendar.has_series_secrets
+        && calendar_store::objects(&self.store, calendar.server.id)?
+          .iter()
+          .any(lacks_series_secret),
+    )
   }
 
   async fn read_calendar_changes(
@@ -992,9 +988,15 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
       object.maybe_occurrence.as_ref(),
     );
     let maybe_existing = calendar_store::object(&self.store, &key)?;
-    let is_known = maybe_existing
-      .as_ref()
-      .is_some_and(|existing| existing.revision >= object.revision && existing.maybe_parked.is_none());
+    // The very revision this device has, for the secret it lacks; never an older one.
+    let is_reread = !calendar.has_series_secrets
+      && maybe_existing
+        .as_ref()
+        .is_some_and(|existing| existing.revision == object.revision && lacks_series_secret(existing));
+    let is_known = !is_reread
+      && maybe_existing
+        .as_ref()
+        .is_some_and(|existing| existing.revision >= object.revision && existing.maybe_parked.is_none());
     if is_known || object.calendar_id != calendar.server.id {
       return Ok(false);
     }
@@ -1951,6 +1953,12 @@ fn plain_object(
     maybe_refused_revision: None,
     is_gone: false,
   }
+}
+
+/// An entry or series this device can read but has no series secret of: written by a version that
+/// didn't keep it, or an entry of a calendar the server can read, which has none.
+fn lacks_series_secret(object: &StoredObject) -> bool {
+  object.maybe_occurrence.is_none() && object.maybe_ical.is_some() && object.maybe_series_secret.is_none()
 }
 
 /// Holds a parked object's place until it can be judged: shows nothing.

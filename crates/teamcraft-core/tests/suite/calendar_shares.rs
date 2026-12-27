@@ -604,7 +604,6 @@ async fn a_shared_calendar_stays_encrypted() {
   );
 }
 
-/// Alice owns the workspace; Bob and Carol are on its signed roster.
 /// What the share dialog shows, driven the way it drives the core: given, changed, taken away while
 /// offline and later through, given up; and who shares it on the other side.
 #[cfg(feature = "ui")]
@@ -763,6 +762,7 @@ async fn an_entry_that_stays_unreadable_shows_as_waiting() {
   assert_eq!(title(&bob.store, calendar, event), Some("Dentist".into()));
 }
 
+/// Alice owns the workspace; Bob and Carol are on its signed roster.
 async fn team() -> (FakeServer, Peer, Peer, Peer) {
   let server = FakeServer::new();
   let mut alice = Peer::enroll(&server, "Alice").await;
