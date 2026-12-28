@@ -536,6 +536,46 @@ async fn sharing_the_screen_shows_a_small_live_preview_of_it() {
   rig.finish().await;
 }
 
+/// The card of an incoming call shows who calls; the answer shortcuts are for screen readers only.
+/// Printed with the caller they made the card a tall block, a large oval on a phone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_incoming_call_shows_who_calls_and_not_the_shortcuts() {
+  let Some(mut rig) = start_rig().await else {
+    return;
+  };
+  let certificate_hash = rig.stack.maybe_sfu.as_ref().unwrap().certificate_hash;
+  let dm = rig.alice.client.open_dm(rig.carol.user_id()).await.unwrap();
+  rig.carol.wait_joined(dm).await;
+  let page = rig.browser.page.clone();
+  sign_in_and_join_the_channel(&mut rig, &page).await;
+
+  let call = join_call(&mut rig.carol, dm, certificate_hash, 550.0).await;
+  rig
+    .browser
+    .screenshot_on_failure("web-incoming-call", |page| async move {
+      wait_for_element(&page, ".incoming #incoming-text").await;
+      // `textContent` has the hint, for the live region; on screen it takes no room.
+      let hint = page
+        .evaluate(
+          "(() => { const hint = document.querySelector('#incoming-text span'); \
+           const box = hint.getBoundingClientRect(); \
+           return [hint.textContent.trim().length, Math.ceil(box.width), Math.ceil(box.height)]; })()",
+        )
+        .await
+        .unwrap()
+        .into_value::<(u32, u32, u32)>()
+        .unwrap();
+      assert!(hint.0 > 0, "screen readers get no shortcuts");
+      assert!(
+        hint.1 <= 1 && hint.2 <= 1,
+        "the shortcut hint is visible: {hint:?}"
+      );
+    })
+    .await;
+  drop(call);
+  rig.finish().await;
+}
+
 /// #2687: in a call without video, the tiles stay as they are. Nothing of the call that ticks (its
 /// clock, the levels, the backend's other changes) builds a tile or its avatar again; a tile built
 /// anew loaded its picture again and flickered about once a second.

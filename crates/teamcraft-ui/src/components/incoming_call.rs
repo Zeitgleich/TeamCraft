@@ -79,7 +79,7 @@ pub fn IncomingCallDialog() -> impl IntoView {
         <div class="incoming-body">
           <h2 id="incoming-title">{move || i18n.t("incoming-title")}</h2>
           <p id="incoming-text" aria-live="assertive" translate="no">
-            {text}" "{hint}
+            {text}<span class="visually-hidden">" "{hint}</span>
           </p>
         </div>
         <div class="incoming-actions">

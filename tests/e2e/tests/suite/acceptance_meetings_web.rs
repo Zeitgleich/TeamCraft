@@ -480,7 +480,7 @@ async fn knock(page: &Page, origin: &str, link: String, name: &str) {
   // One screen (#1928): the name under the preview, the devices turned on, "Join now" knocks.
   wait_for_text(page, "Join the meeting").await;
   wait_for_element(page, "#guest-name").await;
-  click_text(page, "Turn on camera and microphone").await;
+  click_selector(page, ".prejoin-access-actions .btn-primary").await;
   wait_for_element(page, ".prejoin .meter").await;
   // The camera's picture is there too: the preview is live, not only the placeholder.
   wait_for_element(page, ".prejoin-preview .live-video").await;

@@ -11,6 +11,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use chromiumoxide::cdp::browser_protocol::emulation::{
+  ClearDeviceMetricsOverrideParams, SetDeviceMetricsOverrideParams,
+};
 use chromiumoxide::cdp::browser_protocol::page::CrashParams;
 use chromiumoxide::page::Page;
 use reqwest::StatusCode;
@@ -50,6 +53,7 @@ async fn a_guests_device_survives_a_crash_and_a_second_tab_follows() {
   let first_console_ref = &first_console;
   browser
     .screenshot_on_failure("guest-store-crash", |page| async move {
+      expect_the_device_question_whole_on_a_phone(&page, &origin, &lobby.link).await;
       knock(&page, &origin, &lobby.link, "Gus").await;
       let fingerprint = lobby.device_fingerprint(stack).await;
       expect_store_opened_in_the_page(first_console_ref);
@@ -263,6 +267,34 @@ async fn knock(page: &Page, origin: &str, link: &str, name: &str) {
   type_until_kept(page, "#guest-name", name).await;
   click_text(page, "Join now").await;
   wait_for_text(page, WAITING).await;
+}
+
+/// Before the browser asks for the camera, the page does; its tile has a video's shape, and on the
+/// narrowest phone that cut "Continue without" off.
+async fn expect_the_device_question_whole_on_a_phone(page: &Page, origin: &str, link: &str) {
+  pin_english(page, origin).await;
+  page
+    .execute(SetDeviceMetricsOverrideParams::new(320, 640, 2.0, true))
+    .await
+    .unwrap();
+  page.goto(link).await.unwrap();
+  wait_for_element(page, ".prejoin-access-actions .btn:last-child").await;
+  let hidden_px = page
+    .evaluate(
+      "(() => { const tile = document.querySelector('.prejoin-access').getBoundingClientRect(); \
+       const skip = document.querySelector('.prejoin-access-actions .btn:last-child').getBoundingClientRect(); \
+       const title = document.querySelector('#prejoin-access-title').getBoundingClientRect(); \
+       return Math.ceil(Math.max(skip.bottom - tile.bottom, tile.top - title.top, 0)); })()",
+    )
+    .await
+    .unwrap()
+    .into_value::<u32>()
+    .unwrap();
+  assert_eq!(hidden_px, 0, "the tile cuts its question or buttons off");
+  page
+    .execute(ClearDeviceMetricsOverrideParams::default())
+    .await
+    .unwrap();
 }
 
 /// The UI follows the browser language; pin English (same origin, before the app loads).
