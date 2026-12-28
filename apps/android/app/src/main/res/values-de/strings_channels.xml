@@ -57,7 +57,7 @@
   <string name="event_public">%1$s hat diesen Kanal öffentlich gemacht</string>
   <string name="event_pinned">%1$s hat eine Nachricht angeheftet</string>
   <string name="event_moved">%1$s hat diesen Kanal in %2$s verschoben</string>
-  <string name="event_moved_unnamed">%1$s hat diesen Kanal in einen anderen Bereich verschoben</string>
+  <string name="event_moved_unnamed">%1$s hat diesen Kanal in einen anderen Space verschoben</string>
   <string name="event_call_moved">%1$s hat den Anruf in „%2$s“ verschoben</string>
   <string name="event_call_moved_unnamed">%1$s hat den Anruf in einen Meetingraum verschoben</string>
   <string name="event_joined_while_away">%1$s ist hinzugekommen, während dieses Gerät nicht im Kanal war</string>
@@ -68,7 +68,7 @@
   <string name="event_private_unattributed">Dieser Kanal wurde privat gemacht</string>
   <string name="event_public_unattributed">Dieser Kanal wurde öffentlich gemacht</string>
   <string name="event_moved_unattributed">Dieser Kanal wurde in %1$s verschoben</string>
-  <string name="event_moved_unnamed_unattributed">Dieser Kanal wurde in einen anderen Bereich verschoben</string>
+  <string name="event_moved_unnamed_unattributed">Dieser Kanal wurde in einen anderen Space verschoben</string>
   <string name="channel_name_label">Name des Kanals</string>
   <string name="channel_name_missing">Gib einen Namen für den Kanal ein.</string>
   <string name="entry_select">Auswählen</string>

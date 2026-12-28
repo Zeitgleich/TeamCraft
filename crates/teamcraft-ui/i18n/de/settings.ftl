@@ -426,7 +426,7 @@ settings-show-formatting = Formatierungsleiste zeigen
 ## Aktivität, zuletzt online und Anrufliste
 privacy-last-seen-off = Deine Administration hat „Zuletzt online“ für alle abgeschaltet.
 
-# Bereiche: Kanäle verschieben, stummschalten, Suche im Bereich, gruppierte Seitenleiste, Aufbewahrung
+# Spaces: Kanäle verschieben, stummschalten, Suche im Space, gruppierte Seitenleiste, Aufbewahrung
 settings-sidebar-layout = Chats und Kanäle
 settings-sidebar-layout-hint = Spaces zeigt Direktnachrichten und jeden Space getrennt. Liste zeigt Direktnachrichten und die Kanäle aller Spaces in einer Liste.
 settings-sidebar-layout-spaces = Spaces
@@ -435,8 +435,8 @@ settings-list-grouping = Kanäle
 settings-list-grouping-hint = Nach Spaces gruppiert stellt die Kanäle jedes Space unter seinem Namen zusammen, nach den Direktnachrichten. Ungelesene und Favoriten bleiben oben.
 settings-list-grouping-mixed = Mit den Chats gemischt
 settings-list-grouping-by-space = Nach Spaces gruppiert
-settings-sidebar-grouped = Alle Bereiche in einer Seitenleiste zeigen
-settings-sidebar-grouped-hint = Listet die Kanäle aller Bereiche nach Bereich gruppiert, statt den Bereichswechsler zu verwenden. Gilt für die Ansicht Spaces.
+settings-sidebar-grouped = Alle Spaces in einer Seitenleiste zeigen
+settings-sidebar-grouped-hint = Listet die Kanäle aller Spaces nach Space gruppiert, statt den Space-Wechsler zu verwenden. Gilt für die Ansicht Spaces.
 settings-reopen-last = Zuletzt geöffnete Unterhaltung wieder öffnen
 settings-reopen-last-hint = Wenn du zu Start oder einem Space zurückkehrst, öffnet sich die Unterhaltung, die dort zuletzt offen war. Aus: Start zeigt die Übersicht, ein Space öffnet seinen ersten Kanal.
 
@@ -930,4 +930,4 @@ settings-calendar-zone-unknown = Diese Zeitzone ist unbekannt. Verwende einen Na
 calendar-connect-entry = Kalender-App verbinden …
 
 # Other words people search the settings by, as word:word on the page, separated by spaces.
-settings-search-synonyms = besprechung:meeting arbeitsbereich:workspace gespräch:unterhaltung channel:kanal benutzer:person
+settings-search-synonyms = bereich:space besprechung:meeting arbeitsbereich:workspace gespräch:unterhaltung channel:kanal benutzer:person

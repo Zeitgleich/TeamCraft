@@ -379,16 +379,16 @@ join-request-roles-disputed = Die Apps der Mitglieder zeigen für diesen Kanal u
 join-request-approve = Zustimmen
 join-request-decline = Ablehnen
 
-# Bereiche: Kanäle verschieben, stummschalten, Suche im Bereich, gruppierte Seitenleiste, Aufbewahrung
+# Spaces: Kanäle verschieben, stummschalten, Suche im Space, gruppierte Seitenleiste, Aufbewahrung
 ws-moved = { $by } hat diesen Kanal in { $space } verschoben
-ws-moved-unnamed = { $by } hat diesen Kanal in einen anderen Bereich verschoben
+ws-moved-unnamed = { $by } hat diesen Kanal in einen anderen Space verschoben
 ws-moved-unattributed = Dieser Kanal wurde in { $space } verschoben
-ws-moved-unnamed-unattributed = Dieser Kanal wurde in einen anderen Bereich verschoben
-channel-move-space = In einen anderen Bereich verschieben
-channel-move-space-hint = Mitglieder, Verlauf und Verschlüsselung bleiben unverändert. Nur der Bereich ändert sich, in dem der Kanal gelistet ist.
-channel-move-space-choose = Bereich auswählen…
+ws-moved-unnamed-unattributed = Dieser Kanal wurde in einen anderen Space verschoben
+channel-move-space = In einen anderen Space verschieben
+channel-move-space-hint = Mitglieder, Verlauf und Verschlüsselung bleiben unverändert. Nur der Space ändert sich, in dem der Kanal gelistet ist.
+channel-move-space-choose = Space auswählen…
 channel-move-space-action = Kanal verschieben
-channel-move-space-confirm = Diesen Kanal verschieben? Alle im Kanal müssen schon Mitglied des neuen Bereichs sein; danach verwalten ihn dessen Admins.
+channel-move-space-confirm = Diesen Kanal verschieben? Alle im Kanal müssen schon Mitglied des neuen Space sein; danach verwalten ihn dessen Admins.
 retention-channel-title = Aufbewahrung von Nachrichten
 retention-channel-hint = Ältere Nachrichten oder solche über dieser Anzahl werden für alle gelöscht. Lass beide Felder leer, um die Vorgaben des Space und des Workspace zu übernehmen.
 retention-channel-effective = Aktuell gilt: { $value }.
@@ -402,7 +402,7 @@ retention-error-number = Bitte nur ganze Zahlen eingeben.
 retention-error-positive = Werte müssen größer als null sein.
 retention-error-refused = Der Server hat diese Einstellung abgelehnt. Sie überschreitet vielleicht die Grenze der Admins, oder du darfst diesen Kanal nicht verwalten.
 space-notifications = Benachrichtigungen
-space-mute-label = Diesen Bereich stummschalten
+space-mute-label = Diesen Space stummschalten
 space-mute-hint = Seine Kanäle benachrichtigen nicht mehr, außer du legst für einen Kanal selbst eine Stufe fest.
 space-mute = { $name } stummschalten
 space-unmute = Stummschaltung von { $name } aufheben

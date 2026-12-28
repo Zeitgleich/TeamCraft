@@ -56,7 +56,7 @@ search-active-filters = Aktive Filter
 search-remove-filter = Filter { $filter } entfernen
 search-invalid = nicht lesbar
 search-invalid-hint = Einige Filter sind nicht lesbar und werden ignoriert. Datumsangaben sehen so aus: 2026-10-31.
-search-syntax = Alle Wörter müssen passen. Nutze "Anführungszeichen" für eine Wortgruppe, from:name, in:kanal, space:bereich, has:file, has:link, before:2026-10-31, after:2026-10-01 und in-thread.
+search-syntax = Alle Wörter müssen passen. Nutze "Anführungszeichen" für eine Wortgruppe, from:name, in:kanal, space:name, has:file, has:link, before:2026-10-31, after:2026-10-01 und in-thread.
 search-start = Gib Wörter ein oder füge einen Filter hinzu, um zu suchen.
 search-pending = Suche läuft…
 search-empty = Nichts gefunden. Probiere weniger Wörter oder entferne einen Filter.
@@ -75,7 +75,7 @@ search-open-conversation = Unterhaltung öffnen
 search-open-thread = Thread öffnen
 
 ## Aktivität, zuletzt online und Anrufliste
-# Bereiche: Kanäle verschieben, stummschalten, Suche im Bereich, gruppierte Seitenleiste, Aufbewahrung
+# Spaces: Kanäle verschieben, stummschalten, Suche im Space, gruppierte Seitenleiste, Aufbewahrung
 search-scope-label = Suchen in
-search-scope-all = Alle Bereiche
-search-filter-space = Im Bereich
+search-scope-all = Alle Spaces
+search-filter-space = Im Space

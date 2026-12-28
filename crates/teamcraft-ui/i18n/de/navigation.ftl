@@ -21,7 +21,7 @@ rail-activity-tip = Erwähnungen, Antworten in Threads, denen du folgst, und Rea
 rail-activity-unread = Aktivität, { $count } ungelesen
 rail-activity-mentions = Aktivität, { $count } ungelesen, auch Erwähnungen
 rail-files = Dateien
-rail-files-tip = Alle Dateien und Bilder, die mit dir geteilt wurden, nach Art und nach Bereich
+rail-files-tip = Alle Dateien und Bilder, die mit dir geteilt wurden, nach Art und nach Space
 chats-title = Chats
 chats-filter = Chats filtern
 home-filters = Anzeigen
@@ -175,8 +175,8 @@ activity-mentioned = { $name } hat dich in { $channel } erwähnt
 activity-reacted = { $name } hat mit { $emoji } auf deine Nachricht in { $channel } reagiert
 activity-replied = { $name } hat in einem Thread in { $channel } geantwortet
 
-# Bereiche: Kanäle verschieben, stummschalten, Suche im Bereich, gruppierte Seitenleiste, Aufbewahrung
-sidebar-all-spaces = Alle Bereiche
+# Spaces: Kanäle verschieben, stummschalten, Suche im Space, gruppierte Seitenleiste, Aufbewahrung
+sidebar-all-spaces = Alle Spaces
 
 ## Daily-use improvements (docs/ux-backlog.md)
 sidebar-mark-all-read = Alle als gelesen markieren

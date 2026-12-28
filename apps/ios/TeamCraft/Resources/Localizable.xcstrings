@@ -3012,7 +3012,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ hat diesen Kanal in einen anderen Bereich verschoben"
+            "value": "%@ hat diesen Kanal in einen anderen Space verschoben"
           }
         }
       }
@@ -3108,7 +3108,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dieser Kanal wurde in einen anderen Bereich verschoben"
+            "value": "Dieser Kanal wurde in einen anderen Space verschoben"
           }
         }
       }
