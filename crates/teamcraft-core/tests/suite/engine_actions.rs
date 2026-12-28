@@ -117,7 +117,7 @@ mod backup {
     run(
       &mut alice,
       ChatAction::ChangePassphrase {
-        passphrase: passphrase.clone(),
+        passphrase: SecretText(passphrase.clone()),
       },
     )
     .await
@@ -141,9 +141,14 @@ mod backup {
     recover(&alice.api, with_kit(&kit)).await.unwrap();
     recover(&alice.api, options(PASSPHRASE)).await.unwrap();
 
-    run(&mut alice, ChatAction::SetRecoveryKey { recovery_key: text })
-      .await
-      .unwrap();
+    run(
+      &mut alice,
+      ChatAction::SetRecoveryKey {
+        recovery_key: SecretText(text),
+      },
+    )
+    .await
+    .unwrap();
     recover(&alice.api, with_kit(&kit)).await.unwrap();
     assert!(recover(&alice.api, options(PASSPHRASE)).await.is_err());
 
@@ -166,7 +171,9 @@ mod backup {
       ChatAction::StageRecoveryKey {
         recovery_key: SecretText(typo()),
       },
-      ChatAction::SetRecoveryKey { recovery_key: typo() },
+      ChatAction::SetRecoveryKey {
+        recovery_key: SecretText(typo()),
+      },
       ChatAction::RotateBackupKey {
         recovery_key: SecretText(typo()),
       },
@@ -345,7 +352,7 @@ mod parts {
     let user = alice.client.user_id();
     let secret = "a passphrase in the wrong place";
     let settings_action = || ChatAction::ChangePassphrase {
-      passphrase: secret.to_owned(),
+      passphrase: SecretText(secret.to_owned()),
     };
     let refusals = [
       alice.client.run_shared_action(settings_action()).await,
@@ -381,7 +388,7 @@ mod parts {
   #[test]
   fn each_place_of_the_app_has_its_own() {
     let user = UserId::from_snowflake(Snowflake::new(1).unwrap());
-    let passphrase = String::new();
+    let passphrase = SecretText(String::new());
     assert_eq!(
       engine_action_part(&ChatAction::OpenDm { user }),
       Some(CommandPart::Shared)
@@ -405,12 +412,12 @@ mod parts {
   #[test]
   fn every_action_has_one_place_that_runs_it() {
     const HOSTS: [&str; 2] = ["SetActivity", "SetAttention"];
-    let remote = include_str!("../../../teamcraft-client-api/src/remote.rs");
-    let engine = include_str!("../../src/client/engine_actions.rs");
-    let all = variants(between(remote, "pub enum ChatAction {", "\n}\n"));
+    let remote = unix_lines(include_str!("../../../teamcraft-client-api/src/remote.rs"));
+    let engine = unix_lines(include_str!("../../src/client/engine_actions.rs"));
+    let all = variants(between(&remote, "pub enum ChatAction {", "\n}\n"));
     assert!(all.len() > 100, "only {} actions found", all.len());
-    let applied = named(between(remote, "pub fn apply_to", "\n  }\n"));
-    let client = named(between(engine, "pub fn engine_action_part", "\n}\n"));
+    let applied = named(between(&remote, "pub fn apply_to", "\n  }\n"));
+    let client = named(between(&engine, "pub fn engine_action_part", "\n}\n"));
     for action in all {
       let places = [
         applied.contains(&action),
@@ -420,6 +427,22 @@ mod parts {
       let count = places.iter().filter(|is_run| **is_run).count();
       assert_eq!(count, 1, "{action}: adapter, client, host = {places:?}");
     }
+  }
+
+  /// Git for Windows checks the sources out with CRLF line ends.
+  #[test]
+  fn a_source_with_windows_line_ends_reads_the_same() {
+    let source = "pub enum ChatAction {\r\n  First,\r\n  Second {\r\n    id: u64,\r\n  },\r\n}\r\n\
+      pub fn part(action: &ChatAction) {\r\n    ChatAction::First\r\n    | ChatAction::Second => {},\r\n}\r\n";
+    let source = unix_lines(source);
+    let all = variants(between(&source, "pub enum ChatAction {", "\n}\n"));
+    assert_eq!(all, ["First", "Second"]);
+    assert_eq!(named(between(&source, "pub fn part", "\n}\n")), all);
+  }
+
+  /// The source with `\n` line ends, whatever the checkout has; the helpers below expect them.
+  fn unix_lines(source: &str) -> String {
+    source.replace("\r\n", "\n")
   }
 
   fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {

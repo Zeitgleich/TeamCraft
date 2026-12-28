@@ -456,7 +456,7 @@ impl CoreReadAnswer {
 /// Wraps the key backup with a new recovery passphrase.
 pub async fn change_passphrase(passphrase: &str) -> Result<(), String> {
   core_action(ChatAction::ChangePassphrase {
-    passphrase: passphrase.to_owned(),
+    passphrase: SecretText(passphrase.to_owned()),
   })
   .await
 }
@@ -474,7 +474,7 @@ pub async fn stage_recovery_key(recovery_key: &str) -> Result<(), String> {
 /// kit and a legacy passphrase stop working.
 pub async fn set_recovery_key(recovery_key: &str) -> Result<(), String> {
   core_action(ChatAction::SetRecoveryKey {
-    recovery_key: recovery_key.to_owned(),
+    recovery_key: SecretText(recovery_key.to_owned()),
   })
   .await
 }
