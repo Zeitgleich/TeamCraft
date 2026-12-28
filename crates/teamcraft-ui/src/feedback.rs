@@ -315,6 +315,27 @@ pub struct ActionTicket {
   on_done: RefCell<Option<OnDone>>,
 }
 
+/// Runs `start`, which starts backend actions, and calls `on_refused` when the backend refused one of
+/// them, even after the component is gone: what it touches must tolerate that. Unlike a
+/// [`PendingAction`], several can run at once, e.g. one message sent right after another.
+pub fn run_or_undo(start: impl FnOnce(), on_refused: impl FnOnce() + 'static) {
+  with_ticket(start, move |maybe_failure| {
+    if maybe_failure.is_some() {
+      on_refused();
+    }
+  });
+}
+
+/// Runs `start` with a ticket the backend actions it starts pick up; `on_done` runs once all of them
+/// are answered.
+fn with_ticket(start: impl FnOnce(), on_done: impl FnOnce(Option<ActionFailure>) + 'static) {
+  let ticket = Rc::new(ActionTicket::new(on_done));
+  let maybe_outer = CURRENT_TICKET.with(|current| current.replace(Some(ticket)));
+  start();
+  // Dropping our clone finishes the run unless a backend kept the ticket.
+  CURRENT_TICKET.with(|current| current.replace(maybe_outer));
+}
+
 /// When each recent background failure was last shown, for the per-failure rate limit.
 #[derive(Default)]
 struct Cooldown {
@@ -361,16 +382,12 @@ impl PendingAction {
       return;
     }
     let this = *self;
-    let ticket = Rc::new(ActionTicket::new(move |maybe_failure| {
+    with_ticket(start, move |maybe_failure| {
       if let Some(failure) = &maybe_failure {
         on_failure(failure);
       }
       this.finish(maybe_failure);
-    }));
-    let maybe_outer = CURRENT_TICKET.with(|current| current.replace(Some(ticket)));
-    start();
-    // Dropping our clone finishes the run unless a backend kept the ticket.
-    CURRENT_TICKET.with(|current| current.replace(maybe_outer));
+    });
   }
 
   /// [`Self::run`], calling `on_success` once every action succeeded (closing the dialog, clearing
@@ -391,13 +408,10 @@ impl PendingAction {
       return;
     }
     let this = *self;
-    let ticket = Rc::new(ActionTicket::new(move |maybe_failure| {
+    with_ticket(start, move |maybe_failure| {
       on_done(maybe_failure.as_ref());
       this.finish(maybe_failure);
-    }));
-    let maybe_outer = CURRENT_TICKET.with(|current| current.replace(Some(ticket)));
-    start();
-    CURRENT_TICKET.with(|current| current.replace(maybe_outer));
+    });
   }
 
   /// Runs awaited work (a REST call, an upload); a failure is reported like a failed backend
@@ -503,6 +517,29 @@ impl CooldownKey {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// #2888: a message goes out and the next one right after it; only the refused one comes back.
+  #[test]
+  fn only_the_refused_action_is_undone() {
+    let undone = Rc::new(RefCell::new(Vec::new()));
+    let tickets: Vec<Rc<ActionTicket>> = ["first", "second"]
+      .into_iter()
+      .map(|name| {
+        let mut maybe_ticket = None;
+        let undone = Rc::clone(&undone);
+        run_or_undo(
+          || maybe_ticket = ActionTicket::current(),
+          move || undone.borrow_mut().push(name),
+        );
+        maybe_ticket.unwrap()
+      })
+      .collect();
+    assert!(ActionTicket::current().is_none());
+    tickets[1].fail(ActionFailure::other("refused"));
+    assert!(undone.borrow().is_empty(), "nothing is undone before the answer");
+    drop(tickets);
+    assert_eq!(*undone.borrow(), ["second"]);
+  }
 
   mod messages {
     use super::*;

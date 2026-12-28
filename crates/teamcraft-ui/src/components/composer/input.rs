@@ -312,10 +312,7 @@ impl InputHandlers {
       .get_data("text/uri-list")
       .ok()
       .filter(|list| !list.is_empty());
-    let maybe_html = data
-      .get_data("text/html")
-      .ok()
-      .filter(|html| !html.is_empty());
+    let maybe_html = data.get_data("text/html").ok().filter(|html| !html.is_empty());
     // What the event didn't carry (a screenshot, copied files) the desktop shell reads (#761).
     let kind = PasteKind::classify(
       !files.is_empty(),
@@ -378,10 +375,9 @@ impl InputHandlers {
       },
       DropContent::FromShell | DropContent::Unreadable => {},
       DropContent::NoFiles => {
-        if let (Ok(dropped), Some(element)) = (
-          transfer.get_data("text/plain"),
-          self.text.editor.get_untracked(),
-        ) && !dropped.is_empty()
+        if let (Ok(dropped), Some(element)) =
+          (transfer.get_data("text/plain"), self.text.editor.get_untracked())
+          && !dropped.is_empty()
         {
           drop(element.focus());
           self.text.insert_literal(&dropped);

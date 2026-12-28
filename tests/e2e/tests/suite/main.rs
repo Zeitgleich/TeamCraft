@@ -91,6 +91,8 @@ mod web_calls;
 #[cfg(feature = "browser")]
 mod web_calls_firefox;
 #[cfg(feature = "browser")]
+mod web_composer;
+#[cfg(feature = "browser")]
 mod web_composer_paste;
 #[cfg(feature = "browser")]
 mod web_directory;

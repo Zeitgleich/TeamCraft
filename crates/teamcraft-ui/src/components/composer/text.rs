@@ -94,6 +94,26 @@ impl ComposerText {
     self.draft.clear();
   }
 
+  /// Whether the editor still holds `body`, as Markdown; `None` once the composer is gone.
+  pub(super) fn maybe_holds(self, body: &str) -> Option<bool> {
+    let element = self.editor.try_get_untracked().flatten()?;
+    Some(composer_editor::markdown(&element) == body)
+  }
+
+  /// Puts back the text of a message that was refused.
+  pub(super) fn put_back(self, body: &str) {
+    let Some(element) = self.editor.try_get_untracked().flatten() else {
+      return;
+    };
+    composer_editor::set_markdown(&element, body);
+    if is_focused(&element) {
+      composer_editor::place_caret_at_end(&element);
+    }
+    self.is_empty.set(composer_editor::is_blank(&element));
+    self.draft.save();
+    self.refresh_formats();
+  }
+
   /// The toolbar's buttons show what applies at the caret, only while the toolbar shows.
   pub(super) fn refresh_formats(self) {
     if !self.show_formatting.get_untracked() {
@@ -158,11 +178,7 @@ impl ComposerText {
   /// selection.
   pub(super) fn focus(self) -> Option<web_sys::HtmlDivElement> {
     let element = self.editor.get_untracked()?;
-    let is_focused = web_sys::window()
-      .and_then(|window| window.document())
-      .and_then(|document| document.active_element())
-      .is_some_and(|active| active == **element);
-    if !is_focused {
+    if !is_focused(&element) {
       self.restore_selection(&element);
     }
     Some(element)
@@ -229,4 +245,11 @@ impl ComposerText {
       CommandButton::Unavailable => {},
     }
   }
+}
+
+fn is_focused(element: &web_sys::HtmlDivElement) -> bool {
+  web_sys::window()
+    .and_then(|window| window.document())
+    .and_then(|document| document.active_element())
+    .is_some_and(|active| active == ***element)
 }

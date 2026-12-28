@@ -10,7 +10,7 @@ use crate::clock::format_date_time;
 use crate::components::composer_commands::{self, NoticeEvent, Outcome};
 use crate::components::composer_editor;
 use crate::components::scheduled_view::refusal_text;
-use crate::feedback::PendingAction;
+use crate::feedback::{PendingAction, run_or_undo};
 use crate::i18n::{I18n, use_i18n};
 use crate::large_files::Handover;
 use crate::model::{ConversationId, ThreadId};
@@ -19,11 +19,11 @@ use crate::notifier::{
 };
 use crate::reactive::SetIfAlive;
 use crate::slash::{self, Parsed};
-use crate::state::AppState;
+use crate::state::{AppState, ReplyTarget};
 use crate::unread_divider::DividerEvent;
 use crate::voice_recorder::ComposerKey;
 
-use super::files::{Attachments, OutgoingFiles};
+use super::files::{Attachments, OutgoingFiles, SentFiles};
 use super::notice::ComposerNotice;
 use super::text::ComposerText;
 
@@ -64,13 +64,17 @@ impl SendOptions {
       .map(|conv| format!("#{}", conv.name))
   }
 
-  /// A message of `body` with the reply and the options as they are now.
-  pub(super) fn message(self, body: String) -> OutgoingMessage {
-    let maybe_reply = self
+  fn maybe_reply(self) -> Option<ReplyTarget> {
+    self
       .state
       .reply_target
       .get_untracked()
-      .filter(|target| target.conversation == self.conversation);
+      .filter(|target| target.conversation == self.conversation)
+  }
+
+  /// A message of `body` with the reply and the options as they are now.
+  pub(super) fn message(self, body: String) -> OutgoingMessage {
+    let maybe_reply = self.maybe_reply();
     let maybe_reply_attachment = maybe_reply
       .as_ref()
       .and_then(|target| target.maybe_image.as_ref())
@@ -93,15 +97,46 @@ impl SendOptions {
     }
   }
 
+  fn chosen(self) -> ChosenOptions {
+    ChosenOptions {
+      priority: self.priority.get_untracked(),
+      is_silent: self.is_silent.get_untracked(),
+      wants_acknowledgement: self.wants_acknowledgement.get_untracked(),
+      also_send_to_channel: self.also_send_to_channel.get_untracked(),
+    }
+  }
+
+  fn choose(self, options: ChosenOptions) {
+    self.priority.try_set(options.priority);
+    self.is_silent.try_set(options.is_silent);
+    self.wants_acknowledgement.try_set(options.wants_acknowledgement);
+    self.also_send_to_channel.try_set(options.also_send_to_channel);
+  }
+
   /// Back to a plain message once one went out. `try_*`: a voice message is handed over in the
   /// background, and the composer may be gone by then.
   pub(super) fn reset(self) {
     self.state.reply_target.try_set(None);
-    self.priority.try_set(MessagePriority::Normal);
-    self.is_silent.try_set(false);
-    self.wants_acknowledgement.try_set(false);
-    self.also_send_to_channel.try_set(false);
+    self.choose(ChosenOptions::default());
   }
+}
+
+/// What a refused message gives back to the composer.
+struct SentMessage {
+  /// As it was typed: a command before it ran, an emoticon before it became an emoji.
+  typed: String,
+  files: SentFiles,
+  maybe_reply: Option<ReplyTarget>,
+  options: ChosenOptions,
+}
+
+/// The [`SendOptions`] of one message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ChosenOptions {
+  priority: MessagePriority,
+  is_silent: bool,
+  wants_acknowledgement: bool,
+  also_send_to_channel: bool,
 }
 
 /// The ways out of the composer.
@@ -235,7 +270,8 @@ impl Sending {
     let Some(element) = self.text.editor.get_untracked() else {
       return;
     };
-    let mut body = composer_editor::markdown(&element);
+    let typed = composer_editor::markdown(&element);
+    let mut body = typed.clone();
     if body.trim().is_empty() && !self.attachments.has_files_untracked() {
       return;
     }
@@ -303,7 +339,17 @@ impl Sending {
       return;
     }
     self.pending_confirm.set(None);
-    let OutgoingFiles { ready: files, large } = self.attachments.take_for_send();
+    let OutgoingFiles {
+      ready: files,
+      large,
+      sent,
+    } = self.attachments.take_for_send();
+    let sent = SentMessage {
+      typed,
+      files: sent,
+      maybe_reply: self.options.maybe_reply(),
+      options: self.options.chosen(),
+    };
     // The core compares the text sent with the one its preview is for: a link changed in the last
     // pause goes out without a preview, never with one nobody saw (#2073).
     self
@@ -314,7 +360,10 @@ impl Sending {
       ..self.options.message(body)
     };
     if large.is_empty() {
-      self.state.write(|backend| backend.send_message(message));
+      run_or_undo(
+        || self.state.write(|backend| backend.send_message(message)),
+        move || self.give_back(sent),
+      );
     } else {
       // Large files are handed to the core first (staged or registered), joining the draft's
       // handover where one runs (#2364). The row shows now, with stand-ins for them; the message
@@ -323,11 +372,19 @@ impl Sending {
       message.files.extend(stand_ins);
       self.state.write(|backend| backend.show_before_send(&mut message));
       leptos::task::spawn_local(async move {
-        send_after_handover(self.state, message, handovers, |file_name| {
+        let maybe_message = after_handover(self.state, message, handovers, |file_name| {
           let error = self.i18n.t_with("composer-file-unstaged", &[("name", file_name)]);
           self.attachments.upload_error.set_if_alive(Some(error));
         })
         .await;
+        if let Some(message) = maybe_message {
+          run_or_undo(
+            || {
+              self.state.try_write(|backend| backend.send_message(message));
+            },
+            move || self.give_back(sent),
+          );
+        }
       });
     }
     self.text.clear();
@@ -342,12 +399,38 @@ impl Sending {
     self.state.divider_event(self.conversation, DividerEvent::Sent);
   }
 
+  /// The core refused the message, and its row is gone again: what the user made comes back for
+  /// another try. The failure is said by the backend.
+  fn give_back(self, sent: SentMessage) {
+    self.attachments.give_back(sent.files);
+    match self.text.maybe_holds("") {
+      Some(true) => {
+        self.text.put_back(&sent.typed);
+        self.options.choose(sent.options);
+      },
+      // The next message is being written: it stays as it is.
+      Some(false) => return,
+      // The user left meanwhile (#2888): it is the draft again, unless a newer one is there.
+      None if sent.typed.is_empty() => {},
+      None => {
+        self
+          .state
+          .try_write(|backend| backend.replace_draft(self.conversation, self.maybe_thread, "", &sent.typed));
+      },
+    }
+    self
+      .state
+      .reply_target
+      .try_update(|target| *target = target.take().or(sent.maybe_reply));
+  }
+
   fn schedule_checked(self, due_at: i64, is_confirmed: bool) {
     let Some(element) = self.text.editor.get_untracked() else {
       return;
     };
     self.is_menu_open.set(false);
-    let mut body = match slash::parse(&composer_editor::markdown(&element)) {
+    let typed = composer_editor::markdown(&element);
+    let mut body = match slash::parse(&typed) {
       Parsed::Invalid(error) => {
         self
           .notice
@@ -413,9 +496,22 @@ impl Sending {
           .write(|backend| backend.schedule_message(message, due_at))
       },
       move || {
-        self.schedule_attempt.set_value(None);
-        self.text.clear();
-        self.options.reset();
+        match self.text.maybe_holds(&typed) {
+          Some(true) => {
+            self.schedule_attempt.set_value(None);
+            self.text.clear();
+            self.options.reset();
+          },
+          // Written on meanwhile: that is another message.
+          Some(false) => {},
+          // Left meanwhile, which stored the text as the draft.
+          None => {
+            self
+              .state
+              .try_write(|backend| backend.replace_draft(self.conversation, self.maybe_thread, &typed, ""));
+            return;
+          },
+        }
         let time = format_date_time(due_at, self.i18n.locale().tag());
         self
           .notice
@@ -483,15 +579,15 @@ fn large_mention(state: AppState, conversation: ConversationId, text: &str) -> O
   needs_group_confirmation(&reach, threshold).then_some(LargeMention::Groups(reach.notified.len()))
 }
 
-/// Sends `message` once its large files are handed over: `handovers` belong to the last of its
+/// `message` once its large files are handed over: `handovers` belong to the last of its
 /// files, in order, which are stand-ins until then. A file that can't be handed over is left out
 /// and `report`ed by name; a message left with nothing to send is taken back from the feed.
-async fn send_after_handover(
+async fn after_handover(
   state: AppState,
   mut message: OutgoingMessage,
   handovers: Vec<Handover>,
   report: impl Fn(&str),
-) {
+) -> Option<OutgoingMessage> {
   let first = message.files.len().saturating_sub(handovers.len());
   let mut failed = Vec::new();
   for ((index, file), handover) in message.files.iter_mut().enumerate().skip(first).zip(handovers) {
@@ -512,9 +608,9 @@ async fn send_after_handover(
   });
   if message.files.is_empty() && message.body.trim().is_empty() {
     state.try_write(|backend| backend.withdraw_before_send(&message));
-  } else {
-    state.try_write(|backend| backend.send_message(message));
+    return None;
   }
+  Some(message)
 }
 
 #[cfg(test)]
@@ -579,6 +675,41 @@ mod tests {
       options.reset();
       let plain = SendOptions::new(state, channel, thread).message("Hello".into());
       assert_eq!(options.message("Hello".into()), plain);
+    });
+  }
+
+  #[test]
+  fn a_refused_message_gives_its_options_back() {
+    Owner::new().with(|| {
+      let (state, channel) = channel();
+      let options = chosen(state, channel, Some(id_from_raw(9)));
+      let (sent, message) = (options.chosen(), options.message("Hello".into()));
+      let maybe_reply = options.maybe_reply();
+      options.reset();
+      options.choose(sent);
+      state.reply_target.set(maybe_reply);
+      assert_eq!(options.message("Hello".into()), message);
+    });
+  }
+
+  /// #2888: what settles after the user left the composer goes through this.
+  #[test]
+  fn a_draft_is_replaced_only_while_it_is_the_expected_one() {
+    Owner::new().with(|| {
+      let (state, channel) = channel();
+      state.write(|backend| {
+        backend.set_draft(channel, None, "");
+        backend.replace_draft(channel, None, "", "refused");
+        assert_eq!(backend.draft(channel, None).as_deref(), Some("refused"));
+        backend.replace_draft(channel, None, "", "refused later");
+        assert_eq!(
+          backend.draft(channel, None).as_deref(),
+          Some("refused"),
+          "a newer draft stays"
+        );
+        backend.replace_draft(channel, None, "refused", "");
+        assert_eq!(backend.draft(channel, None), None, "scheduled: the draft goes");
+      });
     });
   }
 

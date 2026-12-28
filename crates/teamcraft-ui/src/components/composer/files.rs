@@ -72,6 +72,32 @@ pub(super) struct OutgoingFiles {
   pub(super) ready: Vec<OutgoingFile>,
   /// Stand-ins for large files, each with the handover that gives its place.
   pub(super) large: Vec<(OutgoingFile, Handover)>,
+  /// What comes back if the message is refused.
+  pub(super) sent: SentFiles,
+}
+
+/// The files that went with a message, until the core has it.
+pub(super) struct SentFiles {
+  picked: Vec<PendingFile>,
+  /// Those of `picked` and the draft's from elsewhere.
+  draft_ids: Vec<String>,
+}
+
+impl SentFiles {
+  /// The picked files to show again: the draft shows those it still has (`in_draft`) itself. Their
+  /// chips' pictures went to the message's row, and what was handed over for the message is spent.
+  fn returning(self, in_draft: &[String]) -> Vec<PendingFile> {
+    self
+      .picked
+      .into_iter()
+      .filter(|file| !in_draft.contains(&file.draft_id))
+      .map(|file| PendingFile {
+        maybe_preview_url: file.maybe_thumbnail.as_deref().and_then(chip_preview_url),
+        maybe_staged: None,
+        ..file
+      })
+      .collect()
+  }
 }
 
 /// A file chosen, dropped, pasted or shared that waits for the send.
@@ -370,10 +396,17 @@ impl Attachments {
       .into_iter()
       .filter(is_sendable)
       .collect();
-    self.gone_ids.update_value(|gone| {
-      gone.extend(local.iter().map(|file| file.draft_id.clone()));
-      gone.extend(others.iter().map(|item| item.id.clone()));
-    });
+    let sent = SentFiles {
+      picked: local.clone(),
+      draft_ids: local
+        .iter()
+        .map(|file| file.draft_id.clone())
+        .chain(others.iter().map(|item| item.id.clone()))
+        .collect(),
+    };
+    self
+      .gone_ids
+      .update_value(|gone| gone.extend(sent.draft_ids.iter().cloned()));
     // The row of the message shows the chips' pictures until its own are there (#2269).
     for file in &local {
       if let Some(url) = &file.maybe_preview_url {
@@ -410,12 +443,31 @@ impl Attachments {
       }
     }
     ready.extend(others.iter().map(from_draft));
-    OutgoingFiles { ready, large }
+    OutgoingFiles { ready, large, sent }
   }
 
   /// Takes the picked files' chips away once their message is on its way.
   pub(super) fn clear(self) {
     self.picked.set(Vec::new());
+  }
+
+  /// The message was refused: its files wait here again, before any picked since. Nothing to do once
+  /// the composer is gone: the draft still has what it had.
+  pub(super) fn give_back(self, sent: SentFiles) {
+    let is_alive = self
+      .gone_ids
+      .try_update_value(|gone| gone.retain(|id| !sent.draft_ids.contains(id)))
+      .is_some();
+    if !is_alive {
+      return;
+    }
+    let in_draft: Vec<String> = self
+      .draft_files
+      .with_untracked(|files| files.iter().map(|item| item.id.clone()).collect());
+    // Notifies also when nothing is added, so `other_files` looks at `gone_ids` again.
+    self.picked.try_update(|list| {
+      list.splice(0..0, sent.returning(&in_draft));
+    });
   }
 
   fn remove_from_draft(self, id: &str) {
@@ -808,6 +860,25 @@ mod tests {
       Some(file("sent.txt"))
     );
     assert_eq!(attachments.get_untracked(), vec![reading("kept.txt")]);
+  }
+
+  #[test]
+  fn a_refused_message_gives_back_the_files_the_draft_does_not_have() {
+    let sent = SentFiles {
+      picked: vec![
+        file("listed.txt"),
+        PendingFile {
+          maybe_preview_url: Some("blob:given-to-the-row".into()),
+          maybe_staged: Some(FileSource::Draft { id: "spent".into() }),
+          ..file("not listed yet.txt")
+        },
+      ],
+      draft_ids: vec!["listed.txt".into(), "not listed yet.txt".into()],
+    };
+    assert_eq!(
+      sent.returning(&["listed.txt".into()]),
+      vec![file("not listed yet.txt")]
+    );
   }
 
   fn file(name: &str) -> PendingFile {
