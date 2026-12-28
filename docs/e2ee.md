@@ -3838,7 +3838,7 @@ independent crypto review of these points is still asked for before any app swit
   with their claimers. An older server ignores the field.
 
 **Modified clients, convergence and the add-back** (#2251, `strict-channels` still off). In
-`teamcraft-core` (`client/strict_channels.rs`, `client/groups.rs`), `teamcraft-server` and the UI:
+`teamcraft-core` (`client/strict_channels.rs`, `client/groups/`), `teamcraft-server` and the UI:
 
 - **Tests with a modified client** (`tests/suite/strict_channels.rs`): the core's `test-hooks` feature,
   only ever a dev-dependency of its own suite, gives `Client::commit_unchecked_change`, which commits
@@ -4241,7 +4241,7 @@ from creation) and #1726 (the meeting invitee list).
 - **The name.** A signed deletion binds the channel's ID, not the name the admin saw: a server shows channel X as
   "old-test", and one click purges X on every member's device (§4.6, residual risks).
 - **Meetings.** The invitee list was unsigned: a host's Join took the server's attendees as the list and added them
-  (`meetings_view.rs`, `groups.rs`), so a hostile server got an uninvited user past "only invited" (closed by #1726,
+  (`meetings_view.rs`, `groups/meeting_chat.rs`), so a hostile server got an uninvited user past "only invited" (closed by #1726,
   "Meetings (D10)" below). And the check
   that a meeting chat's first leaf is the organizer's device (§4.6, "Whose group") is met by an invitee who places
   the organizer's published key package at leaf 0 and signs the group information himself. Everybody in such a
