@@ -13,46 +13,7 @@ use teamcraft_core::upkeep::Upkeep;
 
 use crate::web_core::{Store, WebClient, describe_failure};
 #[cfg(feature = "member")]
-use {
-  leptos::wasm_split::SplitLoaderError, teamcraft_core::api::ApiError, teamcraft_core::passkey_wire,
-  teamcraft_crypto::backup::Argon2Settings, teamcraft_crypto::secret::SecretBytes,
-};
-
-/// The engine module an operation of a chat action runs in (#1413), by the place of a member's app
-/// that asks for it. A guest's page never does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EnginePart {
-  /// A new channel (the workspace dialogs) and a member added to one.
-  Workspace,
-  /// The recovery passphrase and the recovery key (the security settings).
-  Settings,
-  /// The administration console: the workspace's policy and roster, its operations on users.
-  Admin,
-}
-
-impl EnginePart {
-  pub(crate) fn of(action: &ChatAction) -> Option<Self> {
-    match action {
-      ChatAction::CreateChannel { .. } | ChatAction::AddMember { .. } => Some(Self::Workspace),
-      ChatAction::ChangePassphrase { .. }
-      | ChatAction::StageRecoveryKey { .. }
-      | ChatAction::SetRecoveryKey { .. }
-      | ChatAction::RotateBackupKey { .. }
-      | ChatAction::AddPasskey { .. }
-      | ChatAction::RemovePasskey { .. } => Some(Self::Settings),
-      ChatAction::PublishPolicy { .. }
-      | ChatAction::PublishRoster { .. }
-      | ChatAction::ForgetProviderAccount { .. }
-      | ChatAction::AdminJoinChannel { .. }
-      | ChatAction::AdminRemoveFromAllChats { .. }
-      | ChatAction::AdminDeleteUser { .. }
-      | ChatAction::AdminRemoveGroupLeftover { .. }
-      | ChatAction::OrgRecovery { .. }
-      | ChatAction::IdentityReset { .. } => Some(Self::Admin),
-      _ => None,
-    }
-  }
-}
+use {leptos::wasm_split::SplitLoaderError, teamcraft_core::api::ApiError};
 
 /// Runs a command the UI adapter queued: the shared ones here, the others in the engine module of the
 /// place of the app they come from (`CommandPart`, `areas.rs`, #1413), which loads with the first
@@ -88,17 +49,22 @@ pub(crate) async fn run_command(client: &mut WebClient, command: CoreCommand) ->
   }
 }
 
-/// Runs an engine operation of a member's place of the app in that place's engine module (#1413).
+/// Runs a chat action that needs the client itself (`engine_action_part`): the shared ones here, the
+/// others in the engine module of the place of the app they come from, like [`run_command`].
 #[cfg(feature = "member")]
-pub(crate) async fn run_engine_part(
+pub(crate) async fn run_engine_action(
   client: &mut WebClient,
-  part: EnginePart,
+  part: CommandPart,
   action: ChatAction,
 ) -> Result<(), CoreError> {
   let running = match part {
-    EnginePart::Workspace => crate::areas::workspace_action(client, action).await,
-    EnginePart::Settings => crate::areas::settings_action(client, action).await,
-    EnginePart::Admin => crate::areas::admin_action(client, action).await,
+    CommandPart::Workspace => crate::areas::workspace_action(client, action).await,
+    CommandPart::Settings => crate::areas::settings_action(client, action).await,
+    CommandPart::Admin => crate::areas::admin_action(client, action).await,
+    // The last three have no such action; the core refuses one.
+    CommandPart::Shared | CommandPart::Dialogs | CommandPart::Member | CommandPart::Calendar => {
+      return client.run_shared_action(action).await;
+    },
   };
   match running {
     Ok(running) => running.await,
@@ -108,13 +74,18 @@ pub(crate) async fn run_engine_part(
 
 /// The guest build (#2571) has none of a member's places of the app, nor their engine operations.
 #[cfg(not(feature = "member"))]
-pub(crate) async fn run_engine_part(
-  _client: &mut WebClient,
-  part: EnginePart,
-  _action: ChatAction,
+pub(crate) async fn run_engine_action(
+  client: &mut WebClient,
+  part: CommandPart,
+  action: ChatAction,
 ) -> Result<(), CoreError> {
-  tracing::warn!(?part, "a member's operation on a meeting guest's page");
-  Err(CoreError::MemberOnly)
+  match part {
+    CommandPart::Shared => client.run_shared_action(action).await,
+    part => {
+      tracing::warn!(?part, "a member's operation on a meeting guest's page");
+      Err(CoreError::MemberOnly)
+    },
+  }
 }
 
 /// A member's page's rounds of the upkeep after the shared ones: the member rounds, then the
@@ -189,90 +160,6 @@ pub(crate) async fn answer_calendar(
   Err(describe_failure(CoreError::MemberOnly))
 }
 
-/// The engine operations of [`EnginePart::Workspace`] (in the `workspace_engine` module).
-#[cfg(feature = "member")]
-pub(crate) async fn workspace_action(client: &mut WebClient, action: ChatAction) -> Result<(), CoreError> {
-  match action {
-    ChatAction::CreateChannel { space, name } => client.create_channel(space, &name).await.map(|_| ()),
-    ChatAction::AddMember { conversation, user } => client.add_member(conversation, user).await,
-    _ => Err(not_this_part()),
-  }
-}
-
-/// The engine operations of [`EnginePart::Settings`] (in the `settings_engine` module).
-#[cfg(feature = "member")]
-pub(crate) async fn settings_action(client: &mut WebClient, action: ChatAction) -> Result<(), CoreError> {
-  match action {
-    ChatAction::ChangePassphrase { passphrase } => {
-      let passphrase = SecretBytes::new(passphrase.into_bytes());
-      client
-        .upload_key_bag_with(&passphrase, Argon2Settings::default())
-        .await
-    },
-    ChatAction::StageRecoveryKey { recovery_key } => {
-      let recovery_key = teamcraft_core::parse_recovery_key(&recovery_key.0)?;
-      client.stage_recovery_key(&recovery_key).await
-    },
-    ChatAction::SetRecoveryKey { recovery_key } => {
-      let recovery_key = teamcraft_core::parse_recovery_key(&recovery_key)?;
-      client.set_recovery_key(&recovery_key).await
-    },
-    ChatAction::RotateBackupKey { recovery_key } => {
-      let recovery_key = teamcraft_core::parse_recovery_key(&recovery_key.0)?;
-      client.rotate_backup_key_with_kit(&recovery_key).await
-    },
-    ChatAction::AddPasskey { passkey, prf_output } => {
-      let credential = passkey_wire::from_wire(&passkey)?;
-      client
-        .add_passkey(credential, &passkey_wire::prf_output(&prf_output.0)?)
-        .await
-    },
-    ChatAction::RemovePasskey { credential_id } => {
-      client
-        .remove_passkey(&passkey_wire::credential_id(&credential_id)?)
-        .await
-    },
-    _ => Err(not_this_part()),
-  }
-}
-
-/// The engine operations of [`EnginePart::Admin`] (in the `admin_engine` module).
-#[cfg(feature = "member")]
-pub(crate) async fn admin_action(client: &mut WebClient, action: ChatAction) -> Result<(), CoreError> {
-  match action {
-    ChatAction::PublishPolicy {
-      base,
-      policy,
-      owners,
-      admins,
-    } => {
-      client
-        .publish_policy_with_genesis(&base, policy, &owners, &admins)
-        .await
-    },
-    ChatAction::PublishRoster {
-      base_version,
-      members,
-    } => {
-      let roles = teamcraft_core::workspace::roster_roles(&members);
-      client.publish_roster_based_on(base_version, &roles).await
-    },
-    ChatAction::ForgetProviderAccount { user } => client.forget_provider_account(user).await,
-    ChatAction::AdminJoinChannel { conversation } => {
-      let me = client.user_id();
-      client.admin_add_member(conversation, me).await
-    },
-    ChatAction::AdminRemoveFromAllChats { user } => client.admin_remove_from_all_chats(user).await,
-    ChatAction::AdminDeleteUser { user, decisions } => client.admin_delete_user(user, &decisions).await,
-    ChatAction::AdminRemoveGroupLeftover { conversation, user } => {
-      client.admin_remove_group_leftover(conversation, user).await
-    },
-    ChatAction::OrgRecovery { step } => client.org_recovery_step(step).await,
-    ChatAction::IdentityReset { step } => client.identity_reset_step(step).await,
-    _ => Err(not_this_part()),
-  }
-}
-
 /// The chunk with the code of a request did not load: offline before it was ever cached, or a
 /// deploy in between. Said as a network failure, which the request was: trying again later helps.
 #[cfg(feature = "member")]
@@ -281,10 +168,4 @@ pub(crate) fn part_not_loaded(error: &SplitLoaderError) -> CoreError {
   CoreError::Api(ApiError::Network(format!(
     "a part of the app did not load: {error}"
   )))
-}
-
-/// A chat action given to the engine part it isn't of: a mistake here, refused before anything ran.
-#[cfg(feature = "member")]
-fn not_this_part() -> CoreError {
-  CoreError::InvalidRequest("a chat action given to the wrong part of the app".to_owned())
 }

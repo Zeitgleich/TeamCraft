@@ -590,26 +590,26 @@ split! { app workspace_engine,
 }
 
 split! { app workspace_engine,
-  /// A new channel or member through the engine (`engine_parts::EnginePart::Workspace`), with the
-  /// commands of the workspace dialogs.
+  /// A new channel or member through the engine (`CommandPart::Workspace`), with the commands of the
+  /// workspace dialogs.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn workspace_action(
     client: &mut crate::web_core::WebClient,
     action: teamcraft_client_api::remote::ChatAction,
   ) -> Result<EngineRun<'_>, SplitLoaderError> {
-    Ok(Box::pin(crate::engine_parts::workspace_action(client, action)))
+    Ok(Box::pin(client.run_workspace_action(action)))
   }
 }
 
 split! { app settings_engine,
-  /// A new recovery passphrase or key (`engine_parts::EnginePart::Settings`), which the security settings
-  /// ask for.
+  /// A new recovery passphrase or key (`CommandPart::Settings`), which the security settings ask for.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn settings_action(
     client: &mut crate::web_core::WebClient,
     action: teamcraft_client_api::remote::ChatAction,
   ) -> Result<EngineRun<'_>, SplitLoaderError> {
-    Ok(Box::pin(crate::engine_parts::settings_action(client, action)))
+    let argon2 = teamcraft_crypto::backup::Argon2Settings::default();
+    Ok(Box::pin(client.run_settings_action(action, argon2)))
   }
 }
 
@@ -820,14 +820,14 @@ split! { app settings,
 }
 
 split! { app admin_engine,
-  /// The console's engine operations (`engine_parts::EnginePart::Admin`): the workspace's policy and
+  /// The console's engine operations (`CommandPart::Admin`): the workspace's policy and
   /// roster, and its operations on users and their chats.
   #[cfg(target_arch = "wasm32")]
   pub(crate) fn admin_action(
     client: &mut crate::web_core::WebClient,
     action: teamcraft_client_api::remote::ChatAction,
   ) -> Result<EngineRun<'_>, SplitLoaderError> {
-    Ok(Box::pin(crate::engine_parts::admin_action(client, action)))
+    Ok(Box::pin(client.run_admin_action(action)))
   }
 }
 

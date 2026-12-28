@@ -5207,7 +5207,7 @@ The engine's commands only a member's places of the app send (`CommandPart` in t
 `ui_backend.rs`) run in those places' modules: spaces, channels, their categories, members, roles
 and invitations in `workspace`, the organization's call backgrounds in `admin`
 (`Client::run_workspace_command`, `run_admin_command`; `run_shared_command` in the app). The same
-for the engine operations of a few chat actions (`web_core::EnginePart`): a new channel or member
+for the engine operations of a few chat actions (`engine_action_part` in the core): a new channel or member
 (`workspace`), a new recovery passphrase or key (`settings`), the console's policy, roster and user
 operations (`admin`). Their code was inlined into the command dispatch (`Client::run_command`, one
 195 kB function). Natively nothing changed: `run_ui_command` runs every part. A chunk that can't
