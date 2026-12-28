@@ -3836,56 +3836,9 @@ impl Core {
       _ => {},
     }
     let backend = self.backend.as_ref().ok_or_else(not_set_up)?;
-    match action {
-      ChatAction::PostMessage {
-        conversation,
-        maybe_thread,
-        body,
-      } => backend.post_message(conversation, maybe_thread, &body),
-      ChatAction::ToggleReaction {
-        conversation,
-        message,
-        emoji,
-      } => backend.toggle_reaction(conversation, message, &emoji),
-      ChatAction::MarkRead { conversation } => backend.mark_read(conversation),
-      ChatAction::SetFavorite {
-        conversation,
-        is_favorite,
-      } => backend.set_favorite(conversation, is_favorite),
-      ChatAction::SetPresence {
-        presence,
-        maybe_until,
-      } => backend.set_presence_until(presence, maybe_until),
-      ChatAction::SetCustomStatus { maybe_status } => backend.set_custom_status(maybe_status),
-      ChatAction::CreateChannel { .. }
-      | ChatAction::OpenDm { .. }
-      | ChatAction::OpenGroupDm { .. }
-      | ChatAction::AddMember { .. }
-      | ChatAction::ChangePassphrase { .. }
-      | ChatAction::StageRecoveryKey { .. }
-      | ChatAction::SetRecoveryKey { .. }
-      | ChatAction::RotateBackupKey { .. }
-      | ChatAction::AddPasskey { .. }
-      | ChatAction::RemovePasskey { .. }
-      | ChatAction::SetActivity { .. }
-      | ChatAction::SetAttention { .. }
-      | ChatAction::AcceptKeyChange { .. }
-      | ChatAction::PublishPolicy { .. }
-      | ChatAction::PublishRoster { .. }
-      | ChatAction::ForgetProviderAccount { .. }
-      | ChatAction::AdminJoinChannel { .. }
-      | ChatAction::AdminRemoveFromAllChats { .. }
-      | ChatAction::AdminDeleteUser { .. }
-      | ChatAction::AdminRemoveGroupLeftover { .. }
-      | ChatAction::OrgRecovery { .. }
-      | ChatAction::IdentityReset { .. } => {},
-      // Message actions, files and workspace management go to the backend, which queues what
-      // needs the engine as commands.
-      other => {
-        if let Some(unhandled) = other.apply_to(backend) {
-          tracing::warn!(?unhandled, "chat action not handled");
-        }
-      },
+    // The adapter queues what needs the engine as commands.
+    if let Some(unhandled) = action.apply_to(backend) {
+      tracing::warn!(?unhandled, "chat action not handled");
     }
     let ran = self.run_queued_commands().await;
     // New messages go out right away; failures stay in the outbox for the periodic retry.
