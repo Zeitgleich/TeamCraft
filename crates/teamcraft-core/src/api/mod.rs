@@ -1446,6 +1446,24 @@ impl ApiError {
     (is_refused && !self.is_proof_refusal()) || self.is_account_deactivated() || self.has_no_role_left()
   }
 
+  /// The server refused the access token (401) and a new one can help: it expired during a suspend
+  /// (issue #883). Not when the server said that a new token changes nothing: the session ended or
+  /// timed out, the account is deleted or deactivated, or the proof was refused, not the token.
+  pub fn is_refused_token(&self) -> bool {
+    matches!(self, Self::Status { status: 401, .. })
+      && !matches!(
+        self.error_code(),
+        Some(
+          ErrorCode::SessionEnded
+            | ErrorCode::SessionTimedOut
+            | ErrorCode::AccountDeleted
+            | ErrorCode::AccountDeactivated
+            | ErrorCode::UseDpopNonce
+            | ErrorCode::InvalidDpopProof
+        )
+      )
+  }
+
   /// The server took the token and refused the DPoP proof with it, after the one retry
   /// (`use_dpop_nonce`, `invalid_dpop_proof`). Another sign-in wouldn't help: something on the way
   /// changes requests, or the server's public origin is wrong (operations.md). The session stays,
@@ -1501,6 +1519,29 @@ mod tests {
   use std::time::Duration;
 
   use super::*;
+
+  /// One try with a new token follows only where it can help (issue #883).
+  #[test]
+  fn a_refused_token_is_told_from_an_ended_session() {
+    let refused = |maybe_code: Option<ErrorCode>| ApiError::Status {
+      status: 401,
+      maybe_body: maybe_code.map(|code| ErrorBody::new(code, "refused")),
+      maybe_retry_after: None,
+    };
+    assert!(refused(None).is_refused_token());
+    for code in [
+      ErrorCode::SessionEnded,
+      ErrorCode::SessionTimedOut,
+      ErrorCode::AccountDeleted,
+      ErrorCode::AccountDeactivated,
+      ErrorCode::UseDpopNonce,
+      ErrorCode::InvalidDpopProof,
+    ] {
+      assert!(!refused(Some(code.clone())).is_refused_token(), "{code:?}");
+    }
+    assert!(!ApiError::Token("not signed in".into()).is_refused_token());
+    assert!(!ApiError::Network("down".into()).is_refused_token());
+  }
 
   mod unreachable {
     use super::*;

@@ -440,6 +440,11 @@ impl CoreError {
     matches!(self, Self::Api(error) if error.is_sign_in_required())
   }
 
+  /// See [`ApiError::is_refused_token`].
+  pub fn is_refused_token(&self) -> bool {
+    matches!(self, Self::Api(error) if error.is_refused_token())
+  }
+
   /// The server won't take the key bag at its size (`limits.max_key_bag_bytes`).
   pub fn is_key_bag_refused(&self) -> bool {
     matches!(self, Self::Api(error) if error.error_code() == Some(&teamcraft_proto::ErrorCode::PayloadTooLarge))

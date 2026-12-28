@@ -86,6 +86,7 @@ use teamcraft_proto::{
 };
 use wasm_bindgen::JsCast;
 
+use crate::auth::token_renewal::token_other_than;
 use crate::auth::{AuthError, Authenticator};
 use crate::core_worker::{self, StartFailure, WorkerEvent, WorkerLink, WorkerStart};
 use crate::core_worker_messages;
@@ -136,6 +137,9 @@ const TRANSFER_PROGRESS: Duration = Duration::from_millis(500);
 const UPKEEP_INTERVAL: Duration = Duration::from_secs(60);
 /// How often the core's copy of the access token is renewed from the page's session.
 const TOKEN_REFRESH: Duration = Duration::from_secs(20);
+/// How long a command waits for the page to renew a token the server refused. A renewal that takes
+/// longer still arrives; the command then shows the refusal.
+const TOKEN_RENEWAL_WAIT: Duration = Duration::from_secs(10);
 /// How long to wait before asking for the first access token again, while the app started from the
 /// cached account and the session has none (offline, most of the time). Doubles up to the maximum;
 /// the network coming back ends the wait ([`WebTokens::wake`]).
@@ -280,8 +284,13 @@ pub(crate) struct WebTokens {
   maybe_id_token: Rc<RefCell<Option<String>>>,
   /// The core wrote what the next ID token should name.
   wants_new_id_token: Rc<std::cell::Cell<bool>>,
-  /// Cuts the wait of [`keep_token_fresh`] for a first token short: the network may be back.
+  /// Cuts the wait of [`keep_token_fresh`] short: the network may be back, or the core needs a new
+  /// token now.
   maybe_wake: Rc<RefCell<Option<oneshot::Sender<()>>>>,
+  /// The server refused the token: the page renews it even if it still looks fresh.
+  wants_new_token: Rc<std::cell::Cell<bool>>,
+  /// Who waits for another token ([`Self::renewed`]).
+  maybe_renewal: Rc<RefCell<Option<oneshot::Sender<()>>>>,
 }
 
 /// What the core gets when it asks for the token.
@@ -301,6 +310,8 @@ impl WebTokens {
       maybe_id_token: Rc::default(),
       wants_new_id_token: Rc::default(),
       maybe_wake: Rc::default(),
+      wants_new_token: Rc::default(),
+      maybe_renewal: Rc::default(),
     }
   }
 
@@ -323,8 +334,37 @@ impl WebTokens {
   /// Takes a new token; answers whether it is the first.
   fn set(&self, token: String) -> bool {
     let was_waiting = self.is_waiting();
+    let is_new = self.current().as_ref() != Some(&token);
     *self.slot.borrow_mut() = TokenSlot::Ready(token);
+    if is_new && let Some(renewal) = self.maybe_renewal.borrow_mut().take() {
+      // Whoever waited may have given up.
+      let _ = renewal.send(());
+    }
     was_waiting
+  }
+
+  /// After the server refused `refused`: asks the page for a new token and waits a while for it.
+  /// Whether there is another one now, so the request is worth one more try.
+  async fn renewed(&self, refused: &str) -> bool {
+    let is_new = || self.current().is_some_and(|token| token != refused);
+    if is_new() {
+      return true;
+    }
+    let (renewal, arrived) = oneshot::channel();
+    *self.maybe_renewal.borrow_mut() = Some(renewal);
+    if core_worker::is_worker() {
+      core_worker::ask_for_token();
+    } else {
+      self.renew_now();
+    }
+    select(arrived, Box::pin(platform::sleep(TOKEN_RENEWAL_WAIT))).await;
+    is_new()
+  }
+
+  /// On the page: has [`keep_token_fresh`] fetch another token now.
+  fn renew_now(&self) {
+    self.wants_new_token.set(true);
+    self.wake();
   }
 
   /// Sleeps for `duration`, or until [`Self::wake`].
@@ -1622,6 +1662,7 @@ fn on_worker_event(user: UserId, tokens: &WebTokens, event: WorkerEvent) {
       tokens.wants_new_id_token.set(true);
       tokens.wake();
     },
+    WorkerEvent::WantsToken => tokens.renew_now(),
   }
 }
 
@@ -2126,13 +2167,15 @@ fn keep_token_fresh(
   wasm_bindgen_futures::spawn_local(async move {
     let mut first_token_wait = FIRST_TOKEN_RETRY;
     loop {
-      if !tokens.is_waiting() {
-        platform::sleep(TOKEN_REFRESH).await;
+      // A refusal during the last round is served at once: its wake found nobody asleep.
+      if !tokens.is_waiting() && !tokens.wants_new_token.get() {
+        tokens.sleep_until_woken(TOKEN_REFRESH).await;
         if alive.upgrade().is_none() {
           return;
         }
       }
-      match auth.access_token().await {
+      let maybe_refused = tokens.wants_new_token.take().then(|| tokens.current()).flatten();
+      match token_other_than(&*auth, maybe_refused).await {
         Ok(token) => {
           // The key goes first: the token needs it.
           tokens.set_prover(auth.dpop_prover().await);
@@ -3876,12 +3919,32 @@ impl Core {
     };
     let count = commands.len();
     let mut maybe_failure = None;
+    // Without an answer to the first renewal the other commands don't wait for one each.
+    let mut can_renew = true;
     for command in commands {
+      let maybe_sent = self.tokens.current();
       // A command can take long (a big history page); heartbeats go on meanwhile.
-      let result = self
+      let mut result = self
         .connection
-        .keep_alive(now_ms(), run_command(client, command))
+        .keep_alive(now_ms(), run_command(client, command.clone()))
         .await;
+      // One more try after a refused token, never more, as on desktop (issue #883): the token ran
+      // out while the computer slept, and the page renews it only every so often.
+      if let (Err(error), Some(sent)) = (&result, &maybe_sent)
+        && error.is_refused_token()
+        && can_renew
+      {
+        can_renew = self
+          .connection
+          .keep_alive(now_ms(), self.tokens.renewed(sent))
+          .await;
+        if can_renew {
+          result = self
+            .connection
+            .keep_alive(now_ms(), run_command(client, command))
+            .await;
+        }
+      }
       if let Err(error) = result {
         tracing::warn!(%error, "UI command failed");
         maybe_failure.get_or_insert(error);

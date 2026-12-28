@@ -55,7 +55,7 @@ use teamcraft_crypto::identity::IdentityPublicKey;
 use teamcraft_crypto::secret::{SecretBytes, SymmetricKey};
 use teamcraft_proto::DeviceLinkPlatform;
 use teamcraft_proto::{
-  BackgroundId, CallJoinTokenResponse, ClientUpdatePolicy, ConversationId, DeviceActivity, ErrorCode,
+  BackgroundId, CallJoinTokenResponse, ClientUpdatePolicy, ConversationId, DeviceActivity,
   GatewayClientMessage, GatewayEvent, MessageId, OrgBackgroundId, RecoveryRequestId, UserId,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -3337,7 +3337,7 @@ async fn run_commands(
     // One more try after a refused token, never more (issue #883). The refresh can wait for the
     // session lock and the provider: heartbeats go on meanwhile.
     let result = match result {
-      Err(error) if is_refused_token(&error) => {
+      Err(error) if error.is_refused_token() => {
         let decision = connection
           .keep_alive(SystemClock.now_ms(), retry_decision(tokens, maybe_sent, error))
           .await;
@@ -3358,27 +3358,6 @@ async fn run_commands(
     }
   }
   maybe_failure.map_or(Ok(count), Err)
-}
-
-/// The server refused the access token (401): an expired token after a suspend, which one
-/// refresh fixes (issue #883). Not when the server said why and a new token can't help: the
-/// session ended or timed out, the account is deleted or deactivated.
-fn is_refused_token(error: &CoreError) -> bool {
-  let CoreError::Api(api @ ApiError::Status { status: 401, .. }) = error else {
-    return false;
-  };
-  !matches!(
-    api.error_code(),
-    Some(
-      ErrorCode::SessionEnded
-        | ErrorCode::SessionTimedOut
-        | ErrorCode::AccountDeleted
-        | ErrorCode::AccountDeactivated
-        // The proof was refused, not the token: a new token would change nothing.
-        | ErrorCode::UseDpopNonce
-        | ErrorCode::InvalidDpopProof
-    )
-  )
 }
 
 /// Refreshes the token once after `error` (a refused token): `Ok(())` when the command is worth
@@ -3725,23 +3704,7 @@ mod tests {
           maybe_retry_after: None,
         })
       };
-      assert!(is_refused_token(&refused()));
-      assert!(!is_refused_token(&CoreError::Api(ApiError::Token(
-        "not signed in".into()
-      ))));
-      let ended = CoreError::Api(ApiError::Status {
-        status: 401,
-        maybe_body: Some(teamcraft_proto::ErrorBody::new(ErrorCode::SessionEnded, "ended")),
-        maybe_retry_after: None,
-      });
-      assert!(
-        !is_refused_token(&ended),
-        "a new token can't undo a sign-out elsewhere"
-      );
-      assert!(!is_refused_token(&CoreError::Api(ApiError::Network(
-        "down".into()
-      ))));
-
+      assert!(refused().is_refused_token());
       let refreshed = refresher(|| Ok(true));
       assert!(retry_decision(&refreshed, Some(0), refused()).await.is_ok());
 

@@ -66,6 +66,7 @@ pub(crate) enum ToPage {
   },
   StoreReady,
   WantsIdToken,
+  WantsToken,
   /// A line of the worker's redacted debug log, for the page's reports and console (#2397).
   Log {
     line: String,

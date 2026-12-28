@@ -15,7 +15,7 @@ const LOOPS: [(&str, &str); 3] = [
 #[test]
 fn every_loop_reports_stored_messages_as_delivered() {
   for (app, source) in LOOPS {
-    assert_eq!(calls(source, "self.report_delivered().await"), 1, "{app}");
+    assert_eq!(calls(source, "self.report_delivered()"), 1, "{app}");
     assert_eq!(
       calls(source, ".report_delivered(&mut self.connection,"),
       1,
@@ -32,6 +32,19 @@ fn every_loop_goes_on_at_once_when_the_network_is_back() {
     assert_eq!(
       calls(source, "client.network_back(&mut self.downloads)"),
       2,
+      "{app}"
+    );
+  }
+}
+
+/// One more try with a new token, for the loops that keep a copy of it. The phones ask the app for
+/// the token with every request.
+#[test]
+fn the_loops_with_a_token_copy_renew_a_refused_token() {
+  for (app, source) in LOOPS.iter().filter(|(app, _)| *app != "phones") {
+    assert_eq!(
+      calls(source, "if error.is_refused_token()") + calls(source, "&& error.is_refused_token()"),
+      1,
       "{app}"
     );
   }

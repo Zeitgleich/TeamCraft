@@ -11,6 +11,8 @@ mod config;
 pub(crate) mod fetch;
 pub mod guest;
 pub mod tauri;
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) mod token_renewal;
 mod token_vault;
 
 use std::future::Future;
