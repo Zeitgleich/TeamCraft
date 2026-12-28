@@ -48,7 +48,7 @@ use teamcraft_core::upkeep::{self, Upkeep, UploadMode};
 use teamcraft_core::workspace::RecordingAllowance;
 use teamcraft_core::{
   CallPreparation, Client, ClientSettings, CoreError, EnrollmentOptions, EnrollmentSecret, LinkOffer,
-  PendingEnrollment, UnreadableStore, parse_recovery_key, passkey_wire,
+  PendingEnrollment, UnreadableStore, passkey_wire,
 };
 use teamcraft_crypto::backup::Argon2Settings;
 use teamcraft_crypto::identity::IdentityPublicKey;
@@ -2360,74 +2360,14 @@ impl Core {
 
   async fn action(&mut self, action: ChatAction) -> Result<(), String> {
     let client = self.client.as_mut().ok_or("this device is not set up yet")?;
-    // Structure changes are engine operations (they found or change encryption groups).
+    let maybe_other = client
+      .run_engine_action(action, self.config.argon2)
+      .await
+      .map_err(describe_failure)?;
+    let Some(action) = maybe_other else {
+      return Ok(());
+    };
     match &action {
-      ChatAction::CreateChannel { space, name } => {
-        return client
-          .create_channel(*space, name)
-          .await
-          .map(|_| ())
-          .map_err(describe_failure);
-      },
-      ChatAction::OpenDm { user } => {
-        return client.open_dm(*user).await.map(|_| ()).map_err(describe_failure);
-      },
-      ChatAction::OpenGroupDm { users } => {
-        return client
-          .open_group_dm(users)
-          .await
-          .map(|_| ())
-          .map_err(describe_failure);
-      },
-      ChatAction::AddMember { conversation, user } => {
-        return client
-          .add_member(*conversation, *user)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::ChangePassphrase { passphrase } => {
-        let passphrase = SecretBytes::new(passphrase.clone().into_bytes());
-        return client
-          .upload_key_bag_with(&passphrase, self.config.argon2)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::StageRecoveryKey { recovery_key } => {
-        let recovery_key = parse_recovery_key(&recovery_key.0).map_err(describe_failure)?;
-        return client
-          .stage_recovery_key(&recovery_key)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::SetRecoveryKey { recovery_key } => {
-        let recovery_key = parse_recovery_key(recovery_key).map_err(describe_failure)?;
-        return client
-          .set_recovery_key(&recovery_key)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::RotateBackupKey { recovery_key } => {
-        let recovery_key = parse_recovery_key(&recovery_key.0).map_err(describe_failure)?;
-        return client
-          .rotate_backup_key_with_kit(&recovery_key)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::AddPasskey { passkey, prf_output } => {
-        let credential = passkey_wire::from_wire(passkey).map_err(describe_failure)?;
-        let prf_output = passkey_wire::prf_output(&prf_output.0).map_err(describe_failure)?;
-        return client
-          .add_passkey(credential, &prf_output)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::RemovePasskey { credential_id } => {
-        let credential_id = passkey_wire::credential_id(credential_id).map_err(describe_failure)?;
-        return client
-          .remove_passkey(&credential_id)
-          .await
-          .map_err(describe_failure);
-      },
       ChatAction::SetActivity { is_idle } => {
         self.send_activity(*is_idle).await;
         return Ok(());
@@ -2440,107 +2380,12 @@ impl Core {
         }
         return Ok(());
       },
-      ChatAction::AcceptKeyChange { user, fingerprint } => {
-        return client
-          .accept_identity_change(*user, fingerprint)
-          .map_err(describe_failure);
-      },
-      ChatAction::PublishPolicy {
-        base,
-        policy,
-        owners,
-        admins,
-      } => {
-        return client
-          .publish_policy_with_genesis(base, policy.clone(), owners, admins)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::PublishRoster {
-        base_version,
-        members,
-      } => {
-        let roles = teamcraft_core::workspace::roster_roles(members);
-        return client
-          .publish_roster_based_on(*base_version, &roles)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::ForgetProviderAccount { user } => {
-        return client
-          .forget_provider_account(*user)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::AdminJoinChannel { conversation } => {
-        let me = client.user_id();
-        return client
-          .admin_add_member(*conversation, me)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::AdminRemoveFromAllChats { user } => {
-        return client
-          .admin_remove_from_all_chats(*user)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::AdminDeleteUser { user, decisions } => {
-        return client
-          .admin_delete_user(*user, decisions)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::AdminRemoveGroupLeftover { conversation, user } => {
-        return client
-          .admin_remove_group_leftover(*conversation, *user)
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::OrgRecovery { step } => {
-        return client
-          .org_recovery_step(step.clone())
-          .await
-          .map_err(describe_failure);
-      },
-      ChatAction::IdentityReset { step } => {
-        return client
-          .identity_reset_step(step.clone())
-          .await
-          .map_err(describe_failure);
-      },
       _ => {},
     }
     let backend = self.backend.as_ref().ok_or("this device is not set up yet")?;
-    match action {
-      ChatAction::CreateChannel { .. }
-      | ChatAction::OpenDm { .. }
-      | ChatAction::OpenGroupDm { .. }
-      | ChatAction::AddMember { .. }
-      | ChatAction::ChangePassphrase { .. }
-      | ChatAction::StageRecoveryKey { .. }
-      | ChatAction::SetRecoveryKey { .. }
-      | ChatAction::RotateBackupKey { .. }
-      | ChatAction::AddPasskey { .. }
-      | ChatAction::RemovePasskey { .. }
-      | ChatAction::SetActivity { .. }
-      | ChatAction::SetAttention { .. }
-      | ChatAction::AcceptKeyChange { .. }
-      | ChatAction::PublishPolicy { .. }
-      | ChatAction::PublishRoster { .. }
-      | ChatAction::ForgetProviderAccount { .. }
-      | ChatAction::AdminJoinChannel { .. }
-      | ChatAction::AdminRemoveFromAllChats { .. }
-      | ChatAction::AdminDeleteUser { .. }
-      | ChatAction::AdminRemoveGroupLeftover { .. }
-      | ChatAction::OrgRecovery { .. }
-      | ChatAction::IdentityReset { .. } => {},
-      // Everything else goes to the backend, which queues what needs the engine as commands.
-      other => {
-        if let Some(unhandled) = other.apply_to(backend) {
-          tracing::warn!(?unhandled, "chat action not handled");
-        }
-      },
+    // Everything else goes to the backend, which queues what needs the engine as commands.
+    if let Some(unhandled) = action.apply_to(backend) {
+      tracing::warn!(?unhandled, "chat action not handled");
     }
     let ran = self.run_queued_commands().await;
     // New messages go out right away; failures stay in the outbox for the periodic retry.
