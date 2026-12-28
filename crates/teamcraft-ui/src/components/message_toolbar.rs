@@ -380,15 +380,7 @@ fn ToolbarBar(host: ToolbarHost, active: ActiveMessage) -> impl IntoView {
       "action-save"
     }
   };
-  // The keyboard goes into the menu when it opens.
-  Effect::new(move |_| {
-    if let Some(element) = menu.get()
-      && let Ok(Some(first)) = element.query_selector(".menu-item")
-      && let Some(first) = first.dyn_ref::<web_sys::HtmlElement>()
-    {
-      drop(first.focus());
-    }
-  });
+  use_first_item_focus(menu);
   let close_and_refocus = move || {
     let button = match host.open.get_untracked() {
       OpenMenu::More => more_button.get_untracked(),
@@ -533,9 +525,21 @@ fn ToolbarBar(host: ToolbarHost, active: ActiveMessage) -> impl IntoView {
   }
 }
 
+/// The keyboard goes into `menu` when it opens.
+pub(crate) fn use_first_item_focus(menu: NodeRef<html::Div>) {
+  Effect::new(move |_| {
+    if let Some(element) = menu.get()
+      && let Ok(Some(first)) = element.query_selector(".menu-item")
+      && let Some(first) = first.dyn_ref::<web_sys::HtmlElement>()
+    {
+      drop(first.focus());
+    }
+  });
+}
+
 /// Arrow keys, Home and End move between the entries of a menu (and not between the messages
 /// of the list around it).
-fn move_in_menu(ev: &web_sys::KeyboardEvent, menu: NodeRef<html::Div>) {
+pub(crate) fn move_in_menu(ev: &web_sys::KeyboardEvent, menu: NodeRef<html::Div>) {
   let key = ev.key();
   if !matches!(key.as_str(), "ArrowUp" | "ArrowDown" | "Home" | "End") {
     return;

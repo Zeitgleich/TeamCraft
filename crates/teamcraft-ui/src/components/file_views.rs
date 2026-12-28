@@ -46,7 +46,7 @@ use crate::components::lightbox_controls::small_still_frame;
 use crate::components::live_photo::{LiveBadge, LiveMotion, LiveVideo};
 use crate::components::menu_placement::use_menu_placement;
 use crate::components::message_actions::{copy_to_clipboard, reply_to_file};
-use crate::components::message_toolbar::ToolbarHost;
+use crate::components::message_toolbar::{ToolbarHost, move_in_menu, use_first_item_focus};
 use crate::components::progress_ring::{LoadPhase, LoadRing, ProgressRing};
 use crate::components::sheet::{PopoverBackdrop, Sheet};
 use crate::components::sliding_indicator::SlidingIndicator;
@@ -1498,6 +1498,8 @@ pub(crate) fn FileMenu(actions: FileActions) -> impl IntoView {
     if ev.key() == "Escape" {
       ev.stop_propagation();
       close();
+    } else {
+      move_in_menu(&ev, menu);
     }
   };
   let item = move |run: fn(FileActions)| {
@@ -1561,6 +1563,8 @@ pub(crate) fn FileMenu(actions: FileActions) -> impl IntoView {
           }
           .into_any()
         } else {
+          // On a phone the sheet takes the focus itself.
+          use_first_item_focus(menu);
           view! {
             <PopoverBackdrop on_close=on_close popover=menu />
             <div
