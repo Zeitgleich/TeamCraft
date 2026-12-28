@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use crate::bundle::{Bundle, BundleState, Release, ReleaseUpdate, apply_update};
 use crate::components::icons::{Icon, IconName};
 use crate::components::pending_button::PendingButton;
+use crate::components::settings_rows::{SettingsCard, row_id};
 use crate::feedback::PendingAction;
 use crate::i18n::use_i18n;
 
@@ -91,15 +92,18 @@ pub fn AboutSection() -> impl IntoView {
     BundleState::Unknown => i18n.t("about-bundle-desktop"),
   };
   view! {
-    <h3 class="settings-heading">{move || i18n.t("about-title")}</h3>
-    <p class="small" translate="no">{format!("TeamCraft {}", env!("CARGO_PKG_VERSION"))}</p>
-    <p class="small" role="status">{status}</p>
-    <p class="muted-text small">{move || i18n.t("about-trust-note")}</p>
-    <h4 class="settings-heading">{move || i18n.t("about-notices")}</h4>
-    <ul class="small muted-text" translate="no">
-      <li>"jpeg-encoder: This software is based in part on the work of the Independent JPEG Group."</li>
-      <li>"OpenH264 Video Codec provided by Cisco Systems, Inc. Downloaded from Cisco at runtime, not shipped."</li>
-      <li>"libbz2-rs-sys: Copyright (C) 1996-2010 Julian R Seward; Rust port by the Trifecta Tech Foundation."</li>
-    </ul>
+    <div id=row_id("about-title")>
+      <SettingsCard heading="about-title">
+        <p class="small" role="status">{status}</p>
+        <p class="muted-text small">{move || i18n.t("about-trust-note")}</p>
+      </SettingsCard>
+    </div>
+    <SettingsCard heading="about-notices">
+      <ul class="small muted-text set-notices" translate="no">
+        <li>"jpeg-encoder: This software is based in part on the work of the Independent JPEG Group."</li>
+        <li>"OpenH264 Video Codec provided by Cisco Systems, Inc. Downloaded from Cisco at runtime, not shipped."</li>
+        <li>"libbz2-rs-sys: Copyright (C) 1996-2010 Julian R Seward; Rust port by the Trifecta Tech Foundation."</li>
+      </ul>
+    </SettingsCard>
   }
 }
