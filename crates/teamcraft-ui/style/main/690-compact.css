@@ -975,3 +975,8 @@
   grid-row: 1;
   grid-column: 3;
 }
+
+/* The formatting bar has two rows on a phone; a divider at a row's end divides nothing. */
+:root[data-layout="compact"] .format-toolbar .format-sep {
+  display: none;
+}

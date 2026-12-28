@@ -177,9 +177,12 @@ pub fn ScheduledView() -> impl IntoView {
         <CompactBack />
         <div class="panel-title">
           <h1>{move || i18n.t("scheduled-title")}</h1>
-          <span class="panel-subtitle">
-            {move || i18n.t_count("scheduled-count", overview.with(|overview| overview.messages.len()))}
-          </span>
+          // The empty state below says it already.
+          <Show when=move || overview.with(|overview| !overview.messages.is_empty()) fallback=|| ()>
+            <span class="panel-subtitle">
+              {move || i18n.t_count("scheduled-count", overview.with(|overview| overview.messages.len()))}
+            </span>
+          </Show>
         </div>
       </header>
       <div class="saved-list panel-scroll">

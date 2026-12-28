@@ -87,7 +87,9 @@ pub fn ThreadPanel(
           </span>
         </div>
         <button
-          class="header-btn"
+          class="icon-btn thread-follow"
+          aria-label=move || i18n.t("thread-follow")
+          title=move || if is_following.get() { i18n.t("thread-following") } else { i18n.t("thread-follow") }
           aria-pressed=move || is_following.get().to_string()
           on:click=move |_| {
             is_following.update(|value| *value = !*value);
@@ -96,7 +98,6 @@ pub fn ThreadPanel(
           }
         >
           <Icon name=IconName::Bell />
-          <span>{move || if is_following.get() { i18n.t("thread-following") } else { i18n.t("thread-follow") }}</span>
         </button>
         <button
           class="icon-btn"

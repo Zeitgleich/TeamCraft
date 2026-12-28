@@ -10,7 +10,7 @@
   width: min(420px, calc(100vw - 32px));
   padding: 14px 16px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--shadow);
 }
@@ -59,13 +59,6 @@
 .incoming-body {
   flex: 1;
   min-width: 0;
-}
-
-.incoming-body h2 {
-  font-size: var(--text-xs);
-  letter-spacing: var(--tracking-xs);
-  color: var(--text-muted);
-  font-weight: var(--weight-semibold);
 }
 
 .incoming-body p {

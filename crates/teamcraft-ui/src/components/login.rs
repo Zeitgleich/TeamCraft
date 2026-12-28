@@ -539,7 +539,8 @@ fn LoginScreen(problem: Option<LoginProblem>, control: SessionControl) -> impl I
   view! {
     <AuthFrame>
       <h1>{move || i18n.t("login-title")}</h1>
-      <p class="auth-subtitle muted-text">{subtitle}</p>
+      // With this account there is no choice left to offer.
+      {(!is_role_problem).then(|| view! { <p class="auth-subtitle muted-text">{subtitle}</p> })}
       {title_key
         .zip(body_key)
         .map(|(title, body)| {

@@ -1343,7 +1343,7 @@
 
 /* Quiet words where a section is empty or an action can't be used. */
 .cal-list-hint {
-  margin: 2px 16px 4px;
+  margin: 2px 12px 4px 10px;
   color: var(--sb-muted);
   font-size: var(--text-xs);
   line-height: 1.4;

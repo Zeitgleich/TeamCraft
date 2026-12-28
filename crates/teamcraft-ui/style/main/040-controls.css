@@ -43,6 +43,10 @@
   fill: currentColor;
 }
 
+.thread-follow[aria-pressed="true"] .icon {
+  color: var(--accent);
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
@@ -190,8 +194,8 @@ select.input {
 
 .badge-org {
   margin-inline-start: .35rem;
-  background: var(--accent-soft);
-  color: var(--text);
+  background: var(--surface-3);
+  color: var(--text-muted);
   white-space: nowrap;
   max-width: 12em;
   overflow: hidden;
@@ -270,6 +274,7 @@ select.input {
 }
 
 .empty-body {
+  text-wrap: pretty;
   font-size: var(--text-sm);
   line-height: 1.5;
 }
