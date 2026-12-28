@@ -780,6 +780,11 @@
   flex-wrap: wrap;
 }
 
+/* Below the list there is nothing to say until something is chosen in it. */
+:root[data-layout="compact"] .detail-pane:has(> .empty-state:only-child) {
+  display: none;
+}
+
 :root[data-layout="compact"] .admin-content {
   flex: 1;
   min-height: 0;

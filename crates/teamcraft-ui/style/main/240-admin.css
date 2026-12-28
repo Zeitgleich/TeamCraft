@@ -51,6 +51,12 @@
   font-weight: var(--weight-semibold);
 }
 
+/* A name over two lines keeps its distance to the highlight's edge. */
+.admin-nav-item {
+  padding-block: 6px;
+  line-height: 1.25;
+}
+
 .admin-back {
   color: var(--text-muted);
 }
@@ -158,6 +164,17 @@
   max-width: 72rem;
 }
 
+/* Notices and hints between the title and the first card: as wide as the forms, and apart from
+   what they stand above. */
+.admin-content > .auth-alert {
+  max-width: 760px;
+  margin-bottom: var(--space-4);
+}
+
+.admin-content > .muted-text {
+  margin-bottom: var(--space-3);
+}
+
 .admin-section-head {
   flex: none;
   display: flex;
@@ -243,6 +260,25 @@
 
 .admin-toolbar input[type="search"] {
   width: 260px;
+}
+
+/* A label and its field stay together when the row wraps. */
+.toolbar-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* The filters keep their words on one line; what doesn't fit scrolls. */
+.admin-toolbar .segmented {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.admin-toolbar .segmented button {
+  flex: none;
+  white-space: nowrap;
 }
 
 /* On a phone the search takes a line of its own instead of shrinking to a few letters. */

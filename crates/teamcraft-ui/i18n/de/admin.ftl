@@ -5,7 +5,6 @@
 admin-title = Administration
 admin-nav-label = Bereiche der Administration
 admin-nav-search = Einstellung, Person oder Kanal finden
-admin-nav-search-placeholder = Einstellung, Person oder Kanal finden
 admin-nav-no-match = Nichts gefunden. Versuch ein anderes Wort, etwa „Mail“ oder „Gäste“, oder einen Teil eines Namens.
 admin-nav-finding = Personen und Kanäle werden gesucht …
 admin-nav-found-people = Passende Personen
