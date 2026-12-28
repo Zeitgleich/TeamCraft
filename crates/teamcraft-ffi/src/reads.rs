@@ -2491,8 +2491,11 @@ mod tests {
       }
 
       fn open_with(listener: Arc<dyn EventListener>) -> Self {
-        let directory = std::env::temp_dir().join(format!("teamcraft-read-lanes-{}", rand_suffix()));
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = tempfile::Builder::new()
+          .prefix("teamcraft-read-lanes-")
+          .tempdir()
+          .unwrap()
+          .keep();
         let path = directory.join("store.db");
         let key_source = StaticKeySource::new(SymmetricKey::from_bytes([7; 32]));
         let writer = Arc::new(AppStore::open(&path, &key_source).unwrap());
@@ -2550,13 +2553,6 @@ mod tests {
         !matches!(result, Err(TeamCraftError::EngineStopped)),
         "{what} wrote on a read thread"
       );
-    }
-
-    fn rand_suffix() -> u64 {
-      std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| u64::try_from(elapsed.as_nanos()).unwrap_or_default())
-        .unwrap_or_default()
     }
   }
 

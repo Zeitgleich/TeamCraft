@@ -20,7 +20,11 @@ struct Files {
 
 impl Files {
   fn create() -> Self {
-    let dir = std::env::temp_dir().join(format!("teamcraft-brand-it-{}-{}", std::process::id(), nanos()));
+    let dir = tempfile::Builder::new()
+      .prefix("teamcraft-brand-it-")
+      .tempdir()
+      .unwrap()
+      .keep();
     std::fs::create_dir_all(dir.join("site")).unwrap();
     std::fs::create_dir_all(dir.join("brands/b")).unwrap();
     std::fs::write(dir.join("site/index.html"), "<!doctype html><title>x</title>").unwrap();
@@ -33,13 +37,6 @@ impl Drop for Files {
   fn drop(&mut self) {
     let _ = std::fs::remove_dir_all(&self.dir);
   }
-}
-
-fn nanos() -> u128 {
-  std::time::SystemTime::now()
-    .duration_since(std::time::UNIX_EPOCH)
-    .unwrap()
-    .as_nanos()
 }
 
 fn brand(id: &str, host: &str, is_default: bool) -> BrandConfig {

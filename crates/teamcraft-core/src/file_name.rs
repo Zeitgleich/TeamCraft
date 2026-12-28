@@ -8,6 +8,9 @@ pub const MAX_SAVED_NAME_BYTES: usize = 200;
 /// Used when nothing of a name is left.
 const FALLBACK_NAME: &str = "file";
 
+/// The longest extension (without its dot) that a cut to the limit keeps.
+const MAX_KEPT_EXTENSION_BYTES: usize = 16;
+
 /// `name` as one path segment that every file system takes, at most `max_bytes` long (the limit has
 /// to fit the fallback `file`).
 ///
@@ -15,21 +18,42 @@ const FALLBACK_NAME: &str = "file";
 /// that change the direction text is shown in ("invoice\u{202e}fdp.exe" reads as a PDF) become `_`.
 /// Dots and spaces go at both ends, so a file can't hide or climb out of its folder, and a name
 /// Windows keeps for a device gets a `_` in front. The rules are the same on every system: a file
-/// saved on one is often copied to another.
+/// saved on one is often copied to another. A name over the limit is cut before its extension, if
+/// that is short, so the file still opens with the right program.
 pub fn safe_file_name(name: &str, max_bytes: usize) -> String {
   let replaced: String = name
     .chars()
     .map(|character| if is_forbidden(character) { '_' } else { character })
     .collect();
-  let cut = trim_ends(truncate_utf8(trim_ends(&replaced), max_bytes));
-  if cut.is_empty() {
+  let trimmed = trim_ends(&replaced);
+  if trimmed.is_empty() {
     return FALLBACK_NAME.to_owned();
   }
-  if is_reserved_windows_name(cut) {
-    let marked = format!("_{cut}");
-    return trim_ends(truncate_utf8(&marked, max_bytes)).to_owned();
+  // The cut comes first: it can leave a device name ("CONTRACT" cut to "CON").
+  let shortened = shorten(trimmed, max_bytes);
+  if is_reserved_windows_name(&shortened) {
+    return shorten(&format!("_{shortened}"), max_bytes);
   }
-  cut.to_owned()
+  shortened
+}
+
+/// `name` cut to `max_bytes`, before its extension where that one is short and leaves room for a
+/// stem.
+fn shorten(name: &str, max_bytes: usize) -> String {
+  if name.len() <= max_bytes {
+    return name.to_owned();
+  }
+  if let Some((stem, extension)) = name.rsplit_once('.')
+    && extension.len() <= MAX_KEPT_EXTENSION_BYTES
+    && !extension.contains(char::is_whitespace)
+    && let Some(room) = max_bytes.checked_sub(extension.len() + 1)
+  {
+    let stem = trim_ends(truncate_utf8(stem, room));
+    if !stem.is_empty() {
+      return format!("{stem}.{extension}");
+    }
+  }
+  trim_ends(truncate_utf8(name, max_bytes)).to_owned()
 }
 
 fn is_forbidden(character: char) -> bool {
@@ -152,7 +176,49 @@ mod tests {
     // The cut must not leave a dot or a space at the end.
     assert_eq!(safe_file_name("abc . def", 5), "abc");
     // The mark of a reserved name counts too.
-    assert_eq!(safe_file_name("nul.abcdef", 8), "_nul.abc");
+    assert_eq!(safe_file_name("nul.abcdefghijklmnopq", 8), "_nu.abcd");
+  }
+
+  #[test]
+  fn a_cut_keeps_a_short_extension() {
+    let long = format!("{}.pdf", "a".repeat(500));
+    assert_eq!(safe_file_name(&long, 200), format!("{}.pdf", "a".repeat(196)));
+    // Multi-byte characters at the cut: 196 bytes hold 65 of 3 bytes.
+    let euros = format!("{}.pdf", "€".repeat(100));
+    assert_eq!(safe_file_name(&euros, 200), format!("{}.pdf", "€".repeat(65)));
+    assert_eq!(safe_file_name("report .. draft.pdf", 12), "report.pdf");
+    // Only the last part is the extension.
+    assert_eq!(safe_file_name("backup.tar.gz", 8), "backu.gz");
+  }
+
+  #[test]
+  fn what_is_no_short_extension_is_cut_like_the_rest() {
+    // Longer than the limit of an extension, and than the whole name's.
+    let extension = format!("a.{}", "x".repeat(300));
+    assert_eq!(safe_file_name(&extension, 200), extension[..200]);
+    assert_eq!(safe_file_name("name.abcdefgh", 6), "name.a");
+    // No room for a stem beside it.
+    assert_eq!(safe_file_name("name.pdf", 4), "name");
+    assert_eq!(safe_file_name("aaaaaa.b c", 6), "aaaaaa");
+    // A name that is only a long extension has lost its dot, so it is a stem.
+    let only = format!(".{}", "x".repeat(300));
+    assert_eq!(safe_file_name(&only, 200), "x".repeat(200));
+  }
+
+  #[test]
+  fn a_cut_and_a_device_name_stay_within_the_limit() {
+    // Cut to a harmless stem, it needs no mark.
+    assert_eq!(safe_file_name("nul.abcdef", 8), "n.abcdef");
+    assert_eq!(safe_file_name("con.txt", 7), "_co.txt");
+    // The cut itself can leave a device name.
+    assert_eq!(safe_file_name("contract.pdf", 7), "_co.pdf");
+    for name in ["CON", "nul.txt", "contract.pdf", "aux. .x", "a.b"] {
+      for limit in 4..=12 {
+        let safe = safe_file_name(name, limit);
+        assert!(safe.len() <= limit, "{name:?} {limit}: {safe:?}");
+        assert!(!is_reserved_windows_name(&safe), "{name:?} {limit}: {safe:?}");
+      }
+    }
   }
 
   fn assert_safe(name: &str, expected: &str) {

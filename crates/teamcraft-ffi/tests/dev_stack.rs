@@ -35,7 +35,11 @@ async fn mobile_client_receives_and_answers_a_message() {
   let (alice_token, bob_token) = (dev_token("alice"), dev_token("bob"));
 
   // Bob is the phone.
-  let directory = std::env::temp_dir().join(format!("teamcraft-ffi-it-{}", SystemClock.now_ms()));
+  let directory = tempfile::Builder::new()
+    .prefix("teamcraft-ffi-it-")
+    .tempdir()
+    .unwrap()
+    .keep();
   let changes = Arc::new(Changes(AtomicU32::new(0)));
   let phone = TeamCraft::open_blocking(
     AppConfig {
@@ -197,7 +201,11 @@ async fn push_upkeep_leaves_the_gateway_connection_open() {
   };
   let (proxy_url, connections) = counting_proxy(&server_url).await;
   let token = dev_token("bob");
-  let directory = std::env::temp_dir().join(format!("teamcraft-ffi-push-{}", SystemClock.now_ms()));
+  let directory = tempfile::Builder::new()
+    .prefix("teamcraft-ffi-push-")
+    .tempdir()
+    .unwrap()
+    .keep();
   let open = || {
     TeamCraft::open_blocking(
       AppConfig {
@@ -284,7 +292,11 @@ async fn send_stays_instant_while_a_busy_channel_syncs() {
   let rate: u64 = env_number("LOAD_RATE", 20);
   let (alice_token, bob_token) = (dev_token("alice"), dev_token("bob"));
   let base = std::env::var_os("LOAD_DATA_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-  let directory = base.join(format!("teamcraft-ffi-load-{}", SystemClock.now_ms()));
+  let directory = tempfile::Builder::new()
+    .prefix("teamcraft-ffi-load-")
+    .tempdir_in(&base)
+    .unwrap()
+    .keep();
   let changes = Arc::new(Changes(AtomicU32::new(0)));
   let phone = TeamCraft::open_blocking(
     AppConfig {

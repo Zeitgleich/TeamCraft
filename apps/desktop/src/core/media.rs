@@ -313,11 +313,11 @@ mod tests {
 
   #[test]
   fn clearing_deletes_the_caches_of_every_server_and_keeps_the_stores() {
-    let unique = std::time::SystemTime::now()
-      .duration_since(std::time::UNIX_EPOCH)
-      .map(|elapsed| elapsed.as_nanos())
-      .unwrap_or_default();
-    let root = std::env::temp_dir().join(format!("teamcraft-desktop-media-{}-{unique}", std::process::id()));
+    let root = tempfile::Builder::new()
+      .prefix("teamcraft-desktop-media-")
+      .tempdir()
+      .expect("temp dir")
+      .keep();
     let store = root.join("server-a").join("1.db");
     std::fs::create_dir_all(root.join("server-a").join(MEDIA_CACHE_DIR).join("1")).expect("dirs");
     std::fs::create_dir_all(root.join("server-b").join(MEDIA_CACHE_DIR).join("2")).expect("dirs");
@@ -336,14 +336,11 @@ mod tests {
   fn a_cache_that_fails_to_delete_does_not_stop_the_others_and_is_retried_at_the_next_start() {
     use std::os::unix::fs::PermissionsExt;
 
-    let unique = std::time::SystemTime::now()
-      .duration_since(std::time::UNIX_EPOCH)
-      .map(|elapsed| elapsed.as_nanos())
-      .unwrap_or_default();
-    let root = std::env::temp_dir().join(format!(
-      "teamcraft-desktop-media-fail-{}-{unique}",
-      std::process::id()
-    ));
+    let root = tempfile::Builder::new()
+      .prefix("teamcraft-desktop-media-fail-")
+      .tempdir()
+      .expect("temp dir")
+      .keep();
     let stuck = root.join("server-a").join(MEDIA_CACHE_DIR).join("1");
     let other = root.join("server-b").join(MEDIA_CACHE_DIR).join("2");
     std::fs::create_dir_all(&stuck).expect("dirs");

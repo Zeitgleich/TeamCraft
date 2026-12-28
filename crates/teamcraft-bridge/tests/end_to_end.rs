@@ -262,8 +262,12 @@ fn bridge_config(
     {source}
     "#,
     url = app.base_url,
-    spool = std::env::temp_dir()
-      .join(format!("teamcraft-bridge-e2e-{}", std::process::id()))
+    // A spool of its own: the tests of this file may run side by side in one process.
+    spool = tempfile::Builder::new()
+      .prefix("teamcraft-bridge-e2e-")
+      .tempdir()
+      .unwrap()
+      .keep()
       .display()
   ))
   .unwrap();

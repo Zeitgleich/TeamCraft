@@ -18,11 +18,11 @@ struct Site {
 
 impl Site {
   fn create() -> Self {
-    let dir = std::env::temp_dir().join(format!(
-      "teamcraft-web-test-{}-{}",
-      std::process::id(),
-      rand_suffix()
-    ));
+    let dir = tempfile::Builder::new()
+      .prefix("teamcraft-web-test-")
+      .tempdir()
+      .unwrap()
+      .keep();
     std::fs::create_dir_all(dir.join("assets")).unwrap();
     std::fs::write(dir.join("index.html"), INDEX).unwrap();
     std::fs::write(dir.join("app-3f2a9c1b7d4e5f60.js"), SCRIPT).unwrap();
@@ -42,13 +42,6 @@ impl Drop for Site {
   fn drop(&mut self) {
     let _ = std::fs::remove_dir_all(&self.dir);
   }
-}
-
-fn rand_suffix() -> u128 {
-  std::time::SystemTime::now()
-    .duration_since(std::time::UNIX_EPOCH)
-    .unwrap()
-    .as_nanos()
 }
 
 async fn start(site: &Site) -> Option<TestApp> {
