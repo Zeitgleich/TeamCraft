@@ -560,6 +560,11 @@
   flex: 1 1 auto;
 }
 
+/* Two answers of a notice share the row below its text. */
+:root[data-layout="compact"] .key-banner > .btn:not(:only-of-type) {
+  flex: 1 1 8rem;
+}
+
 :root[data-layout="compact"] :is(.policy-footer, .step-actions) {
   flex-wrap: wrap;
 }
