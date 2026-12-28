@@ -123,6 +123,8 @@ mod web_single_image;
 #[cfg(feature = "browser")]
 mod web_split;
 #[cfg(feature = "browser")]
+mod web_stack;
+#[cfg(feature = "browser")]
 mod web_video_stream;
 #[cfg(feature = "browser")]
 mod web_voice;

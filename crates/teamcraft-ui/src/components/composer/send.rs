@@ -21,6 +21,7 @@ use crate::reactive::SetIfAlive;
 use crate::slash::{self, Parsed};
 use crate::state::{AppState, ReplyTarget};
 use crate::unread_divider::DividerEvent;
+use crate::view_part::view_part;
 use crate::voice_recorder::ComposerKey;
 
 use super::files::{Attachments, OutgoingFiles, SentFiles};
@@ -536,29 +537,31 @@ impl Sending {
 #[component]
 pub(super) fn LargeMentionQuestion(sending: Sending) -> impl IntoView {
   let i18n = use_i18n();
-  view! {
-    {move || {
-      sending.pending_confirm.get().map(|large| {
-        view! {
-          <div class="composer-confirm" role="alertdialog" aria-live="assertive">
-            <span>{large.text(i18n)}</span>
-            <button class="btn btn-small btn-primary" on:click=move |_| match sending.pending_schedule.get_untracked() {
-              Some(due_at) => sending.schedule_checked(due_at, true),
-              None => sending.send_checked(true),
-            }>
-              {move || i18n.t("composer-confirm-send")}
-            </button>
-            <button class="btn btn-small" on:click=move |_| {
-              sending.pending_schedule.set(None);
-              sending.pending_confirm.set(None);
-            }>
-              {move || i18n.t("cancel")}
-            </button>
-          </div>
-        }
-      })
-    }}
-  }
+  view_part(move || {
+    view! {
+      {move || {
+        sending.pending_confirm.get().map(|large| {
+          view! {
+            <div class="composer-confirm" role="alertdialog" aria-live="assertive">
+              <span>{large.text(i18n)}</span>
+              <button class="btn btn-small btn-primary" on:click=move |_| match sending.pending_schedule.get_untracked() {
+                Some(due_at) => sending.schedule_checked(due_at, true),
+                None => sending.send_checked(true),
+              }>
+                {move || i18n.t("composer-confirm-send")}
+              </button>
+              <button class="btn btn-small" on:click=move |_| {
+                sending.pending_schedule.set(None);
+                sending.pending_confirm.set(None);
+              }>
+                {move || i18n.t("cancel")}
+              </button>
+            </div>
+          }
+        })
+      }}
+    }
+  })
 }
 
 /// Who a text's group mentions reach in the conversation.

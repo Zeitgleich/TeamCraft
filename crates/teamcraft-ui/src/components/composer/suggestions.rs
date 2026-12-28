@@ -19,6 +19,7 @@ use crate::mention::{self, TriggerKind};
 use crate::model::{Conversation, ConversationId, ConversationKind, User};
 use crate::slash;
 use crate::state::AppState;
+use crate::view_part::view_part;
 
 const MAX_SUGGESTIONS: usize = 8;
 
@@ -263,44 +264,46 @@ impl Suggestions {
 #[component]
 pub(super) fn SuggestionList(suggestions: Suggestions, on_accept: Callback<usize>) -> impl IntoView {
   let i18n = use_i18n();
-  view! {
-    // Said once when the list opens or its length changes, not on every arrow key.
-    <div class="visually-hidden" role="status">
-      {move || match suggestions.list.with(Vec::len) {
-        0 => String::new(),
-        count => i18n.t_count("composer-suggestion-count", count),
-      }}
-    </div>
-    <Show when=move || !suggestions.list.with(Vec::is_empty) fallback=|| ()>
-      <ul class="suggestions" role="listbox" id=suggestions.list_id.get_value() aria-label=move || i18n.t("composer-suggestions")>
-        <For each=move || suggestions.indexed.get() key=|(index, item)| (*index, item.label.clone()) let:entry>
-          {
-            let (index, item) = entry;
-            view! {
-              // #217: the editor keeps the focus and points at the current option
-              // (`aria-activedescendant`); an option holds no button of its own.
-              <li
-                role="option"
-                id=suggestions.option_id(index)
-                aria-selected=move || (suggestions.selected.get() == index).to_string()
-                on:mousedown=move |ev| { ev.prevent_default(); on_accept.run(index); }
-              >
-                <div
-                  class="suggestion"
-                  class:current=move || suggestions.selected.get() == index
+  view_part(move || {
+    view! {
+      // Said once when the list opens or its length changes, not on every arrow key.
+      <div class="visually-hidden" role="status">
+        {move || match suggestions.list.with(Vec::len) {
+          0 => String::new(),
+          count => i18n.t_count("composer-suggestion-count", count),
+        }}
+      </div>
+      <Show when=move || !suggestions.list.with(Vec::is_empty) fallback=|| ()>
+        <ul class="suggestions" role="listbox" id=suggestions.list_id.get_value() aria-label=move || i18n.t("composer-suggestions")>
+          <For each=move || suggestions.indexed.get() key=|(index, item)| (*index, item.label.clone()) let:entry>
+            {
+              let (index, item) = entry;
+              view! {
+                // #217: the editor keeps the focus and points at the current option
+                // (`aria-activedescendant`); an option holds no button of its own.
+                <li
+                  role="option"
+                  id=suggestions.option_id(index)
+                  aria-selected=move || (suggestions.selected.get() == index).to_string()
+                  on:mousedown=move |ev| { ev.prevent_default(); on_accept.run(index); }
                 >
-                  {item.person.clone().map(|user| view! { <Avatar user=user size=AvatarSize::Small /> })}
-                  {item.maybe_custom.clone().map(|reference| view! { <span class="suggestion-emoji" aria-hidden="true"><CustomEmojiGlyph reference=reference /></span> })}
-                  <span translate="no">{item.label.clone()}</span>
-                  <span class="suggestion-detail" translate="no">{item.detail.clone()}</span>
-                </div>
-              </li>
+                  <div
+                    class="suggestion"
+                    class:current=move || suggestions.selected.get() == index
+                  >
+                    {item.person.clone().map(|user| view! { <Avatar user=user size=AvatarSize::Small /> })}
+                    {item.maybe_custom.clone().map(|reference| view! { <span class="suggestion-emoji" aria-hidden="true"><CustomEmojiGlyph reference=reference /></span> })}
+                    <span translate="no">{item.label.clone()}</span>
+                    <span class="suggestion-detail" translate="no">{item.detail.clone()}</span>
+                  </div>
+                </li>
+              }
             }
-          }
-        </For>
-      </ul>
-    </Show>
-  }
+          </For>
+        </ul>
+      </Show>
+    }
+  })
 }
 
 /// Whether `list` shows the same entries as `shown`, so the selected one stays selected.

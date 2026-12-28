@@ -10,6 +10,7 @@ use crate::i18n::use_i18n;
 use crate::model::ConversationId;
 use crate::slash;
 use crate::state::use_app_state;
+use crate::view_part::view_part;
 
 /// What the composer says to the user, until the next send, edit or press elsewhere.
 #[derive(Clone, Copy)]
@@ -77,33 +78,35 @@ impl ComposerNotice {
 pub(super) fn NoticeText(notice: ComposerNotice, conversation: ConversationId) -> impl IntoView {
   let i18n = use_i18n();
   let state = use_app_state();
-  view! {
-    {move || {
-      notice.shown.get().map(|shown| match shown {
-        Notice::Text(message) => view! { <p class="composer-notice" role="status">{message}</p> }.into_any(),
-        Notice::Help => view! {
-          <div class="composer-notice composer-help" role="status">
-            <div class="composer-help-head">
-              <p>{move || i18n.t("slash-help-title")}</p>
-              <button
-                type="button"
-                class="icon-btn icon-btn-small"
-                aria-label=move || i18n.t("close") title=move || i18n.t("close")
-                on:mousedown=|ev| ev.prevent_default()
-                on:click=move |_| notice.close(NoticeEvent::CloseButton)
-              >
-                <Icon name=IconName::Close />
-              </button>
+  view_part(move || {
+    view! {
+      {move || {
+        notice.shown.get().map(|shown| match shown {
+          Notice::Text(message) => view! { <p class="composer-notice" role="status">{message}</p> }.into_any(),
+          Notice::Help => view! {
+            <div class="composer-notice composer-help" role="status">
+              <div class="composer-help-head">
+                <p>{move || i18n.t("slash-help-title")}</p>
+                <button
+                  type="button"
+                  class="icon-btn icon-btn-small"
+                  aria-label=move || i18n.t("close") title=move || i18n.t("close")
+                  on:mousedown=|ev| ev.prevent_default()
+                  on:click=move |_| notice.close(NoticeEvent::CloseButton)
+                >
+                  <Icon name=IconName::Close />
+                </button>
+              </div>
+              <ul>
+                {slash::commands(composer_commands::context(state, conversation))
+                  .map(|(name, usage)| view! { <li><code>{format!("/{name} {usage}").trim_end().to_owned()}</code></li> })
+                  .collect_view()}
+              </ul>
             </div>
-            <ul>
-              {slash::commands(composer_commands::context(state, conversation))
-                .map(|(name, usage)| view! { <li><code>{format!("/{name} {usage}").trim_end().to_owned()}</code></li> })
-                .collect_view()}
-            </ul>
-          </div>
-        }
-        .into_any(),
-      })
-    }}
-  }
+          }
+          .into_any(),
+        })
+      }}
+    }
+  })
 }

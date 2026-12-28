@@ -189,6 +189,7 @@ pub mod unread_divider;
 pub mod video_controls;
 pub mod video_quality;
 pub mod video_stats;
+pub mod view_part;
 pub mod viewport;
 pub mod voice_recorder;
 #[cfg(target_arch = "wasm32")]
