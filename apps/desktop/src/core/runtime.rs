@@ -55,7 +55,7 @@ use teamcraft_crypto::identity::IdentityPublicKey;
 use teamcraft_crypto::secret::{SecretBytes, SymmetricKey};
 use teamcraft_proto::DeviceLinkPlatform;
 use teamcraft_proto::{
-  BackgroundId, CallJoinTokenResponse, ClientUpdatePolicy, ConversationId, DeviceActivity, ErrorCode,
+  BackgroundId, CallJoinTokenResponse, ClientUpdatePolicy, ConversationId, DeviceActivity,
   GatewayClientMessage, GatewayEvent, MessageId, OrgBackgroundId, RecoveryRequestId, UserId,
 };
 use tokio::sync::{mpsc, oneshot};
@@ -1331,6 +1331,7 @@ impl Core {
       on_heap(|| self.start_upload()).await;
       on_heap(|| self.start_downloads()).await;
       self.report_progress();
+      on_heap(|| self.report_delivered()).await;
       self.report_background_failures();
     }
   }
@@ -1754,8 +1755,9 @@ impl Core {
         }
         // Pooled connections from before a suspend or on the old network are dead; a command on
         // one would hang until the HTTP/2 keep-alive gives up (issue #883).
-        if let Some(client) = &self.client {
+        if let Some(client) = self.client.as_mut() {
           client.api().drop_connections();
+          client.network_back(&mut self.downloads);
         }
         self.connection.network_changed(SystemClock.now_ms()).await
       },
@@ -3021,6 +3023,9 @@ impl Core {
     if served.output.is_some() {
       self.repeat_reports().await;
       // Back online: what waited goes out now, not on the next tick.
+      if let Some(client) = self.client.as_mut() {
+        client.network_back(&mut self.downloads);
+      }
       self.has_queued_sends = true;
       self.is_upload_due = true;
       self.changed();
@@ -3100,6 +3105,15 @@ impl Core {
     let message = GatewayClientMessage::SetActivity { activity };
     if self.connection.is_connected() && !self.connection.send(SystemClock.now_ms(), &message).await {
       tracing::warn!("could not report the device activity");
+    }
+  }
+
+  /// How far this device has the messages of DMs and group DMs (the sender's second tick, #598).
+  async fn report_delivered(&mut self) {
+    if let Some(client) = self.client.as_mut() {
+      client
+        .report_delivered(&mut self.connection, SystemClock.now_ms())
+        .await;
     }
   }
 
@@ -3323,7 +3337,7 @@ async fn run_commands(
     // One more try after a refused token, never more (issue #883). The refresh can wait for the
     // session lock and the provider: heartbeats go on meanwhile.
     let result = match result {
-      Err(error) if is_refused_token(&error) => {
+      Err(error) if error.is_refused_token() => {
         let decision = connection
           .keep_alive(SystemClock.now_ms(), retry_decision(tokens, maybe_sent, error))
           .await;
@@ -3344,27 +3358,6 @@ async fn run_commands(
     }
   }
   maybe_failure.map_or(Ok(count), Err)
-}
-
-/// The server refused the access token (401): an expired token after a suspend, which one
-/// refresh fixes (issue #883). Not when the server said why and a new token can't help: the
-/// session ended or timed out, the account is deleted or deactivated.
-fn is_refused_token(error: &CoreError) -> bool {
-  let CoreError::Api(api @ ApiError::Status { status: 401, .. }) = error else {
-    return false;
-  };
-  !matches!(
-    api.error_code(),
-    Some(
-      ErrorCode::SessionEnded
-        | ErrorCode::SessionTimedOut
-        | ErrorCode::AccountDeleted
-        | ErrorCode::AccountDeactivated
-        // The proof was refused, not the token: a new token would change nothing.
-        | ErrorCode::UseDpopNonce
-        | ErrorCode::InvalidDpopProof
-    )
-  )
 }
 
 /// Refreshes the token once after `error` (a refused token): `Ok(())` when the command is worth
@@ -3711,23 +3704,7 @@ mod tests {
           maybe_retry_after: None,
         })
       };
-      assert!(is_refused_token(&refused()));
-      assert!(!is_refused_token(&CoreError::Api(ApiError::Token(
-        "not signed in".into()
-      ))));
-      let ended = CoreError::Api(ApiError::Status {
-        status: 401,
-        maybe_body: Some(teamcraft_proto::ErrorBody::new(ErrorCode::SessionEnded, "ended")),
-        maybe_retry_after: None,
-      });
-      assert!(
-        !is_refused_token(&ended),
-        "a new token can't undo a sign-out elsewhere"
-      );
-      assert!(!is_refused_token(&CoreError::Api(ApiError::Network(
-        "down".into()
-      ))));
-
+      assert!(refused().is_refused_token());
       let refreshed = refresher(|| Ok(true));
       assert!(retry_decision(&refreshed, Some(0), refused()).await.is_ok());
 

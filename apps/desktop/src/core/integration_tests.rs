@@ -12,7 +12,7 @@ use std::time::Duration;
 use teamcraft_client_api::model::ConversationKind;
 use teamcraft_client_api::oidc_login::LoginRequest;
 use teamcraft_client_api::remote::{
-  ChatAction, ChatSnapshot, CoreStatus, EnrollRequest, EnrollSecret, LinkStatus,
+  ChatAction, ChatAnswer, ChatQuery, ChatSnapshot, CoreStatus, EnrollRequest, EnrollSecret, LinkStatus,
 };
 use teamcraft_client_api::sign_in_look::SignInLook;
 use teamcraft_crypto::backup::Argon2Settings;
@@ -120,6 +120,8 @@ async fn alice_and_carol_chat_in_a_channel_and_a_dm_through_the_core() {
     .await
     .expect("dm post");
   wait_for_text(&carol, dm, &secret).await;
+  // Carol only uses the desktop app: her core says that it has the message (#2835).
+  wait_for_delivery(&alice, dm, &secret).await;
   carol
     .runtime
     .action(ChatAction::PostMessage {
@@ -413,6 +415,7 @@ pub(super) async fn enroll(person: &Person) {
   assert!(matches!(person.runtime.status().await, CoreStatus::Ready { .. }));
 }
 
+/// Notes to self are a DM too, with one participant; everybody has them from the start.
 async fn has_dm_already(token: &str, config: &DesktopConfig) -> bool {
   let base = config.server_url.trim_end_matches('/');
   let listed: serde_json::Value = reqwest::Client::new()
@@ -424,9 +427,14 @@ async fn has_dm_already(token: &str, config: &DesktopConfig) -> bool {
     .json()
     .await
     .expect("conversations body");
-  listed["conversations"]
-    .as_array()
-    .is_some_and(|all| all.iter().any(|c| c["kind"] == "dm"))
+  listed["conversations"].as_array().is_some_and(|all| {
+    all.iter().any(|c| {
+      c["kind"] == "dm"
+        && c["participants"]
+          .as_array()
+          .is_some_and(|people| people.len() > 1)
+    })
+  })
 }
 
 pub(super) async fn create_space(owner_token: &str, member_token: &str, config: &DesktopConfig) -> SpaceId {
@@ -501,6 +509,27 @@ pub(super) async fn wait_for_text(person: &Person, conversation: ConversationId,
       .iter()
       .any(|body| body == text)
       .then_some(())
+  })
+  .await;
+}
+
+/// Waits for the second tick of `person`'s own message `text`.
+async fn wait_for_delivery(person: &Person, conversation: ConversationId, text: &str) {
+  poll(person.name, || async {
+    let window = person.runtime.messages(conversation, 0, 200).await.ok()?;
+    let sent = window.messages.into_iter().find(|message| message.body == text)?;
+    let answer = person
+      .runtime
+      .query(ChatQuery::MessageExtras {
+        conversation,
+        messages: vec![sent.id],
+      })
+      .await
+      .ok()?;
+    match answer {
+      ChatAnswer::MessageExtras { extras } => extras.first()?.is_delivered.then_some(()),
+      _ => None,
+    }
   })
   .await;
 }

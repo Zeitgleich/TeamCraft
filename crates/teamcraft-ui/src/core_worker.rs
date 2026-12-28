@@ -156,6 +156,8 @@ pub(crate) enum WorkerEvent {
   StoreReady,
   /// The core wants a fresh ID token.
   WantsIdToken,
+  /// The server refused the core's access token.
+  WantsToken,
 }
 
 /// Why the worker didn't start.
@@ -536,6 +538,7 @@ impl WorkerLink {
         (self.on_event)(WorkerEvent::StoreReady);
       },
       ToPage::WantsIdToken => (self.on_event)(WorkerEvent::WantsIdToken),
+      ToPage::WantsToken => (self.on_event)(WorkerEvent::WantsToken),
       // The page runs the calls; its core's worker hears the gateway (#2397).
       ToPage::CallEvent { event } => crate::web_calls::on_gateway_event(&event),
       // Kept for "Report a problem" and crash breadcrumbs, and shown where the page's log is.
@@ -921,4 +924,9 @@ pub(crate) fn forward_call_event(event: &teamcraft_proto::GatewayEvent) {
 /// In the worker: the core wants a new ID token.
 pub(crate) fn ask_for_id_token() {
   post_to_page(&ToPage::WantsIdToken);
+}
+
+/// In the worker: the server refused the access token, the core needs a new one now.
+pub(crate) fn ask_for_token() {
+  post_to_page(&ToPage::WantsToken);
 }

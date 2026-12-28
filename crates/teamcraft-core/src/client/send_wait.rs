@@ -15,6 +15,7 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{ApiError, MAX_RETRY_AFTER};
+use crate::downloads::Downloads;
 use crate::error::CoreError;
 use crate::records;
 use crate::retry::{Jitter, JitterMode, RetryPolicy, millis, server_wait};
@@ -102,6 +103,14 @@ impl Default for SendRetrySettings {
 }
 
 impl<A: ServerApi, S: LocalStore> Client<A, S> {
+  /// The connection came back or the network changed: what waited out a pause after failures goes
+  /// on at once. The outbox tries again ([`Self::retry_sends_now`]) and saves to disk that failed on
+  /// the outage continue ([`Downloads::network_back`]). Every app's loop calls this for both.
+  pub fn network_back(&mut self, downloads: &mut Downloads) {
+    self.retry_sends_now();
+    downloads.network_back();
+  }
+
   /// The connection came back or the network changed: the outbox tries at once, unless the
   /// server asked it to wait ([`SendBackoff::retry_now`]).
   pub fn retry_sends_now(&mut self) {
