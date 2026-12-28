@@ -13,6 +13,7 @@
   <string name="call_deafen">Deafen</string>
   <string name="call_undeafen">Undeafen</string>
   <string name="call_camera_off">Camera off</string>
+  <string name="call_camera_ended">Your camera stopped. Turn it on again to be seen.</string>
   <string name="call_camera_flip">Switch camera</string>
   <string name="call_speaker">Speaker</string>
   <string name="call_video_waiting">Video starting…</string>
