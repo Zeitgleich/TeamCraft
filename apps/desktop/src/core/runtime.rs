@@ -1755,8 +1755,9 @@ impl Core {
         }
         // Pooled connections from before a suspend or on the old network are dead; a command on
         // one would hang until the HTTP/2 keep-alive gives up (issue #883).
-        if let Some(client) = &self.client {
+        if let Some(client) = self.client.as_mut() {
           client.api().drop_connections();
+          client.network_back(&mut self.downloads);
         }
         self.connection.network_changed(SystemClock.now_ms()).await
       },
@@ -3022,6 +3023,9 @@ impl Core {
     if served.output.is_some() {
       self.repeat_reports().await;
       // Back online: what waited goes out now, not on the next tick.
+      if let Some(client) = self.client.as_mut() {
+        client.network_back(&mut self.downloads);
+      }
       self.has_queued_sends = true;
       self.is_upload_due = true;
       self.changed();

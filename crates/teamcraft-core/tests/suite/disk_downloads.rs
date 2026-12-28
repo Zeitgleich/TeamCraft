@@ -23,6 +23,7 @@ use teamcraft_core::client::disk_downloads::{DownloadStatus, download_record, do
 use teamcraft_core::client::files::{UploadRetrySettings, attachments_of};
 use teamcraft_core::clock::ManualClock;
 use teamcraft_core::downloads::{DownloadControl, Downloads, OpenRequest};
+use teamcraft_core::records;
 use teamcraft_core::retry::JitterMode;
 use teamcraft_core::store::{LocalStore, MessageFilter};
 use teamcraft_proto::{AttachmentId, ConversationId, MessageId};
@@ -178,6 +179,43 @@ async fn a_save_that_failed_on_an_outage_resumes_when_the_network_is_back() {
     vec![0, 1000, 2000, 3000],
     "continues with a Range from the partial file"
   );
+  setup.assert_saved();
+}
+
+/// What every app's loop calls after a reconnect and on a network change (#2835).
+#[tokio::test]
+async fn the_network_coming_back_sends_what_waited_and_continues_failed_saves() {
+  let mut setup = Setup::new("network-back").await;
+  let bob_ui = backend_of(&setup.bob);
+  for _ in 0..3 {
+    setup.server.cut_next_download_after(1000);
+  }
+  let mut downloads = Downloads::new(1);
+  downloads.save(setup.channel, setup.attachment);
+  for _ in 0..3 {
+    setup.run(&mut downloads).await;
+    setup.clock.advance(60_000);
+  }
+  setup.server.set_offline(setup.bob.client.user_id(), true);
+  bob_ui.post_message(setup.channel, None, "written on the train");
+  run_commands(&mut setup.bob, &bob_ui).await;
+  for _ in 0..3 {
+    setup.bob.client.flush_outbox().await.unwrap();
+    setup.clock.advance(100);
+  }
+
+  // Online again, but both still wait out their pauses.
+  setup.server.set_offline(setup.bob.client.user_id(), false);
+  setup.bob.client.flush_outbox().await.unwrap();
+  setup.run(&mut downloads).await;
+  assert_eq!(outbox_len(&setup), 1);
+  assert_eq!(setup.server.download_starts(), vec![0, 1000, 2000]);
+
+  setup.bob.client.network_back(&mut downloads);
+  setup.bob.client.flush_outbox().await.unwrap();
+  setup.run(&mut downloads).await;
+  assert_eq!(outbox_len(&setup), 0);
+  assert_eq!(setup.server.download_starts(), vec![0, 1000, 2000, 3000]);
   setup.assert_saved();
 }
 
@@ -615,6 +653,10 @@ impl Drop for Setup {
     // Deliberately ignored: a test that failed may have left nothing.
     let _ = std::fs::remove_dir_all(&self.directory);
   }
+}
+
+fn outbox_len(setup: &Setup) -> usize {
+  records::outbox(setup.bob.client.store()).unwrap().len()
 }
 
 fn sample() -> Vec<u8> {

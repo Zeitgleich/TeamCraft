@@ -24,6 +24,19 @@ fn every_loop_reports_stored_messages_as_delivered() {
   }
 }
 
+/// After a reconnect and on a network change. Without it a message or a failed save waits out the
+/// rest of its pause.
+#[test]
+fn every_loop_goes_on_at_once_when_the_network_is_back() {
+  for (app, source) in LOOPS {
+    assert_eq!(
+      calls(source, "client.network_back(&mut self.downloads)"),
+      2,
+      "{app}"
+    );
+  }
+}
+
 /// How often `source` makes `call`, whatever the line breaks.
 fn calls(source: &str, call: &str) -> usize {
   let squeeze = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };

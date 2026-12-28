@@ -3171,6 +3171,9 @@ impl Core {
         // Without a token an attempt can only fail, and it would use up the one skipped backoff
         // the token's arrival needs.
         if !self.tokens.is_waiting() {
+          if let Some(client) = self.client.as_mut() {
+            client.network_back(&mut self.downloads);
+          }
           self.connection.network_changed(now_ms()).await;
         }
       },
@@ -4374,6 +4377,9 @@ impl Core {
     if outcome.is_some() {
       self.repeat_reports().await;
       // Back online: what waited goes out now, not on the next tick.
+      if let Some(client) = self.client.as_mut() {
+        client.network_back(&mut self.downloads);
+      }
       // async-ok: the core's own flag (a cell), not a signal.
       self.has_queued_sends.set(true);
       self.is_upload_due = true;
