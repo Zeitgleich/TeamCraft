@@ -29,7 +29,7 @@ use teamcraft_web_sqlite::rusqlite;
 use zeroize::Zeroizing;
 
 #[cfg(target_arch = "wasm32")]
-use self::browser::IdleWake;
+use self::browser::BrowserState;
 #[cfg(target_arch = "wasm32")]
 pub use self::browser::WriteHealth;
 use self::summary::{Before, RowChange, SUMMARY_V11};
@@ -420,16 +420,9 @@ struct Inner {
   is_publishing: bool,
   /// This connection's mark on the commits it numbers ([`CommitStamp::writer`]).
   writer: u64,
-  /// The browser's purge of the write-ahead log, on this connection ([`InlinePurge`]).
+  /// The browser: the purge of the write-ahead log on this connection, and what the writes came to.
   #[cfg(target_arch = "wasm32")]
-  purge: InlinePurge,
-  /// The browser: wakes the task that runs purges in idle moments; `None` without one
-  /// ([`SqlCipherStore::purge_when_idle`]).
-  #[cfg(target_arch = "wasm32")]
-  maybe_idle_wake: Option<IdleWake>,
-  /// The browser: what the writes came to ([`SqlCipherStore::write_health`]).
-  #[cfg(target_arch = "wasm32")]
-  health: WriteHealth,
+  browser: BrowserState,
 }
 
 /// How a connection takes part in the purge of the write-ahead log.
@@ -711,11 +704,7 @@ impl SqlCipherStore {
         is_publishing: false,
         writer: OsRng.next_u64(),
         #[cfg(target_arch = "wasm32")]
-        purge: InlinePurge::default(),
-        #[cfg(target_arch = "wasm32")]
-        maybe_idle_wake: None,
-        #[cfg(target_arch = "wasm32")]
-        health: WriteHealth::default(),
+        browser: BrowserState::default(),
       }),
       group_ended: Condvar::new(),
       is_reader,
@@ -863,7 +852,7 @@ impl SqlCipherStore {
     let ended = inner.group.end(&inner.connection);
     #[cfg(target_arch = "wasm32")]
     if result.is_err() || ended.is_err() {
-      inner.health.has_lost = true;
+      inner.browser.health.has_lost = true;
     }
     match (result, ended) {
       (Err(error), _) => Err(database_error(error)),
@@ -946,11 +935,12 @@ impl SqlCipherStore {
     }
     #[cfg(target_arch = "wasm32")]
     if !inner.group.is_open() {
-      inner.health = WriteHealth {
-        commits: inner.health.commits.wrapping_add(1),
+      inner.browser.health = WriteHealth {
+        commits: inner.browser.health.commits.wrapping_add(1),
         has_lost: false,
       };
       inner
+        .browser
         .purge
         .note_commit(web_time::Instant::now(), take_log_pages());
       Self::purge_in_commit(inner);
@@ -2584,7 +2574,7 @@ impl LocalStore for SqlCipherStore {
     } else {
       #[cfg(target_arch = "wasm32")]
       {
-        inner.health.has_lost = true;
+        inner.browser.health.has_lost = true;
       }
     }
     self.note_transaction(inner);
@@ -2656,7 +2646,7 @@ impl Drop for SqlCipherStore {
     {
       let mut inner = self.lock();
       if !inner.group.is_open() {
-        inner.purge.request_on_close();
+        inner.browser.purge.request_on_close();
         Self::purge_if_due(&mut inner);
       }
     }

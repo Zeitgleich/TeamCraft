@@ -24,24 +24,36 @@ pub struct WriteHealth {
   pub has_lost: bool,
 }
 
+/// What a connection keeps for the browser beside what it keeps everywhere.
+#[derive(Default)]
+pub(super) struct BrowserState {
+  /// The purge of the write-ahead log, on this connection ([`InlinePurge`]).
+  pub(super) purge: InlinePurge,
+  /// Wakes the task that runs purges in idle moments; `None` without one
+  /// ([`SqlCipherStore::purge_when_idle`]).
+  maybe_idle_wake: Option<IdleWake>,
+  /// What the writes came to ([`SqlCipherStore::write_health`]).
+  pub(super) health: WriteHealth,
+}
+
 /// The way to the task that runs purges in idle moments (`browser::idle_purge`).
-pub(super) struct IdleWake {
-  pub(super) sender: futures_channel::mpsc::UnboundedSender<()>,
+struct IdleWake {
+  sender: futures_channel::mpsc::UnboundedSender<()>,
   /// When the task looks again by itself; `None` while nothing was due.
-  pub(super) maybe_looks_at: Option<web_time::Instant>,
+  maybe_looks_at: Option<web_time::Instant>,
 }
 
 impl SqlCipherStore {
   /// What this connection's writes came to: commits so far, and whether a group was lost since the
   /// last commit (the browser's "unsaved changes" signal, `browser::WebStore::flush`).
   pub fn write_health(&self) -> WriteHealth {
-    self.lock().health
+    self.lock().browser.health
   }
 
   /// Forgets a lost group (the reason it was lost went away): the next look is healthy until the
   /// next loss.
   pub fn forget_lost_writes(&self) {
-    self.lock().health.has_lost = false;
+    self.lock().browser.health.has_lost = false;
   }
 
   /// From now on due purges, and the write-back of a long log, wait for a moment without writes,
@@ -57,9 +69,9 @@ impl SqlCipherStore {
       .execute_batch("PRAGMA wal_autocheckpoint = 0;")
       .map_err(database_error)?;
     inner.connection.wal_hook(Some(bound_log));
-    inner.purge.wait_for_idle();
+    inner.browser.purge.wait_for_idle();
     let (sender, woken) = futures_channel::mpsc::unbounded();
-    inner.maybe_idle_wake = Some(IdleWake {
+    inner.browser.maybe_idle_wake = Some(IdleWake {
       sender,
       maybe_looks_at: None,
     });
@@ -71,20 +83,20 @@ impl SqlCipherStore {
   pub(in crate::store) fn purge_when_idle(&self) -> Option<Duration> {
     let mut inner = self.lock();
     let is_idle = !inner.group.is_open();
-    if is_idle && inner.purge.next_idle_run(web_time::Instant::now()) == Some(Duration::ZERO) {
+    if is_idle && inner.browser.purge.next_idle_run(web_time::Instant::now()) == Some(Duration::ZERO) {
       if Self::truncate_log(&mut inner) {
         Self::begin_log(&inner.connection);
       } else {
-        inner.purge.note_idle_failure(web_time::Instant::now());
+        inner.browser.purge.note_idle_failure(web_time::Instant::now());
       }
     }
     let now = web_time::Instant::now();
     let maybe_wait = if is_idle {
-      inner.purge.next_idle_run(now)
+      inner.browser.purge.next_idle_run(now)
     } else {
       Some(IDLE_PAUSE)
     };
-    if let Some(wake) = &mut inner.maybe_idle_wake {
+    if let Some(wake) = &mut inner.browser.maybe_idle_wake {
       wake.maybe_looks_at = maybe_wait.map(|wait| now + wait);
     }
     maybe_wait
@@ -94,7 +106,7 @@ impl SqlCipherStore {
   /// come runs now, since nobody waits for the store and an idle moment may not come any more.
   pub(in crate::store) fn purge_when_hidden(&self) {
     let mut inner = self.lock();
-    inner.purge.request_soon(web_time::Instant::now());
+    inner.browser.purge.request_soon(web_time::Instant::now());
     if !inner.group.is_open() {
       Self::purge_if_due(&mut inner);
       Self::wake_idle_runner(&mut inner);
@@ -104,7 +116,7 @@ impl SqlCipherStore {
   /// Asks for a purge ([`InlinePurge`]), which runs here only if it must not wait.
   pub(super) fn purge_inline(&self, request: impl FnOnce(&mut InlinePurge)) {
     let mut inner = self.lock();
-    request(&mut inner.purge);
+    request(&mut inner.browser.purge);
     if !inner.group.is_open() {
       Self::purge_in_commit(&mut inner);
     }
@@ -113,14 +125,14 @@ impl SqlCipherStore {
   /// Outside a group of writes: runs the purge that must not wait, and leaves the others to the
   /// next idle moment.
   pub(super) fn purge_in_commit(inner: &mut Inner) {
-    if inner.purge.is_due_in_commit(web_time::Instant::now()) {
+    if inner.browser.purge.is_due_in_commit(web_time::Instant::now()) {
       Self::truncate_log(inner);
     }
     Self::wake_idle_runner(inner);
   }
 
   pub(super) fn purge_if_due(inner: &mut Inner) {
-    if inner.purge.is_due(web_time::Instant::now()) {
+    if inner.browser.purge.is_due(web_time::Instant::now()) {
       Self::truncate_log(inner);
     }
   }
@@ -128,8 +140,8 @@ impl SqlCipherStore {
   /// Tells the task of the idle moments about a purge that is due before it looks again.
   fn wake_idle_runner(inner: &mut Inner) {
     let now = web_time::Instant::now();
-    if let Some(wait) = inner.purge.next_idle_run(now)
-      && let Some(wake) = &mut inner.maybe_idle_wake
+    if let Some(wait) = inner.browser.purge.next_idle_run(now)
+      && let Some(wake) = &mut inner.browser.maybe_idle_wake
       && wake.maybe_looks_at.is_none_or(|looks_at| now + wait < looks_at)
       // Without a receiver nobody runs idle purges; the bounds in the commit hold.
       && wake.sender.unbounded_send(()).is_ok()
@@ -155,7 +167,7 @@ impl SqlCipherStore {
   fn truncate_log(inner: &mut Inner) -> bool {
     match checkpoint_truncate_now(&inner.connection) {
       Ok(true) => {
-        inner.purge.note_purged(web_time::Instant::now());
+        inner.browser.purge.note_purged(web_time::Instant::now());
         return true;
       },
       Ok(false) => tracing::debug!("the local store's log purge didn't finish; it stays due"),
