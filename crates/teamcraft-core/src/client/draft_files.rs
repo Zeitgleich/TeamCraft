@@ -188,8 +188,9 @@ pub(crate) fn draft_file_retention_days(store: &impl LocalStore) -> Option<u32> 
 /// Attaches `files` to the draft, each as its own pending upload under the ID the app chose (a
 /// fresh one without). Files the app wants sent on send ([`DraftFileTravel::OnSend`]), and files
 /// beyond what the drafts carry ([`MAX_DRAFT_FILES`], counting those still going up), stay on this
-/// device. A file its message took already (the send reached the core first), or one that left the
-/// draft on another device meanwhile, is not attached again.
+/// device. A file its message took already (the send reached the core first), one that left the
+/// draft on another device meanwhile, or one the draft has (picked again after its message was
+/// refused) is not attached again.
 #[cfg(feature = "ui")]
 pub fn attach_draft_files(
   store: &impl LocalStore,
@@ -211,7 +212,9 @@ pub fn attach_draft_files(
   for (index, (maybe_id, file)) in files.into_iter().enumerate() {
     let id = maybe_id.unwrap_or_else(ClientMessageId::random);
     let hex = id.to_hex();
-    if sent.contains(&hex) || data.has_left_draft(&hex) || pending_upload(store, conversation, id)?.is_some()
+    if sent.contains(&hex)
+      || data.draft_files.contains_key(&hex)
+      || pending_upload(store, conversation, id)?.is_some()
     {
       continue;
     }

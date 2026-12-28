@@ -690,6 +690,7 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     fn leavers_held_by_limit(&self) -> usize;
     fn draft(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>) -> Option<String>;
     fn set_draft(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, body: &str);
+    fn replace_draft(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, expected: &str, body: &str);
     fn update_composer_link(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, body: &str);
     fn composer_link_preview(
       &self,

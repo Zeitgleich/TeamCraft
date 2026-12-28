@@ -3119,6 +3119,38 @@ impl ChatBackend for RemoteChat {
     });
   }
 
+  /// Asks the core instead of [`Self::draft`]: the answer held here may be from before the composer's
+  /// last write, and nobody keeps it fresh once the composer is gone. It goes, or the next composer of
+  /// the conversation would fill itself with it.
+  fn replace_draft(
+    &self,
+    conversation: ConversationId,
+    maybe_thread: Option<ThreadId>,
+    expected: &str,
+    body: &str,
+  ) {
+    let backend = self.clone();
+    let (expected, body) = (expected.to_owned(), body.to_owned());
+    spawn_local(async move {
+      let query = ChatQuery::Draft {
+        conversation,
+        maybe_thread,
+      };
+      let maybe_key = serde_json::to_string(&query).ok();
+      match core_query(query).await {
+        Ok(ChatAnswer::Draft { maybe_body }) if maybe_body.as_deref().unwrap_or_default() == expected => {
+          backend.set_draft(conversation, maybe_thread, &body);
+        },
+        Ok(_) => {},
+        Err(error) => tracing::warn!(%error, "the draft was not read, so it was not replaced"),
+      }
+      if let Some(key) = maybe_key {
+        backend.answers.borrow_mut().remove(&key);
+        backend.changed();
+      }
+    });
+  }
+
   fn update_composer_link(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, body: &str) {
     self.act(ChatAction::UpdateComposerLink {
       conversation,

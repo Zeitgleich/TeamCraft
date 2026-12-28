@@ -779,6 +779,19 @@ pub trait ChatBackend {
   }
   /// Stores the draft; an empty body removes it. Call debounced while typing.
   fn set_draft(&self, _conversation: ConversationId, _maybe_thread: Option<ThreadId>, _body: &str) {}
+  /// Stores `body` as the draft if the stored one still is `expected` (empty: there is none); a draft
+  /// written since stays. For what settles after the user left the composer.
+  fn replace_draft(
+    &self,
+    conversation: ConversationId,
+    maybe_thread: Option<ThreadId>,
+    expected: &str,
+    body: &str,
+  ) {
+    if self.draft(conversation, maybe_thread).unwrap_or_default() == expected {
+      self.set_draft(conversation, maybe_thread, body);
+    }
+  }
   /// Tells the core what the composer's draft says now, so it previews the draft's first link
   /// (#2073). Call debounced while typing, and once more right before sending. A new or vanished
   /// link cancels the fetch of the old one; the same link again does nothing.
