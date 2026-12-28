@@ -1,6 +1,7 @@
 //! The golden JSON files of the core's payloads (`golden/`), which the Android and iOS wire tests
 //! read too: what the phones decode (`answers/`, `payloads/`, `calendar/`) and what they send
-//! (`actions/`, `queries/`, `calendar_commands/`).
+//! (`actions/`, `queries/`, `calendar_commands/`). `rules/` holds cases for a rule the phones keep a
+//! copy of: the tests of every app run them.
 //!
 //! Every file is read as its type and written again; a difference means the wire format changed or
 //! the file is out of date. `newer/` holds answers of a newer core, with fields and variants this
@@ -9,8 +10,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use teamcraft_client_api::calendar::access::{ConnectAddresses, ConnectPlan};
@@ -23,6 +24,8 @@ use teamcraft_client_api::calendar::view::{
   CalendarChangeNotice, CalendarCommand, CalendarRange, CalendarView, ConflictNotice, DraftProblem,
   EntryDetailsView, OccurrenceView, RangeQuery,
 };
+use teamcraft_client_api::message_blocks::BlockRow;
+use teamcraft_client_api::model::Message;
 use teamcraft_client_api::remote::{
   AppSnapshot, ChatAction, ChatAnswer, ChatPreviews, ChatQuery, MessageTail, NamedSearchResults,
 };
@@ -30,6 +33,18 @@ use teamcraft_proto::ListCalendarOffersResponse;
 
 /// Set to rewrite the files that are out of date.
 const UPDATE: &str = "UPDATE_GOLDEN";
+
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// One list of `rules/message_blocks.json`, with the days of UTC.
+#[derive(Deserialize, Serialize)]
+struct BlockCase {
+  name: String,
+  /// Oldest first.
+  messages: Vec<Message>,
+  /// For each message whether it goes under the name of the one before.
+  continues: Vec<bool>,
+}
 
 #[test]
 fn the_actions_the_apps_send_are_current() {
@@ -89,6 +104,38 @@ fn the_calendar_payloads_are_current() {
 #[test]
 fn answers_of_a_newer_core_decode() {
   check_all("newer", |_, path| read::<ChatAnswer>(path).map(|_| ()));
+}
+
+/// The phones run the same cases against their copies of the rule.
+#[test]
+fn messages_stand_under_one_name_as_the_apps_agreed() {
+  check_all("rules", |name, path| match name {
+    "message_blocks" => check::<Vec<BlockCase>>(path).and_then(|()| check_blocks(path)),
+    _ => Err(unlisted(name)),
+  });
+}
+
+fn check_blocks(path: &Path) -> Result<(), String> {
+  let (_, cases) = read::<Vec<BlockCase>>(path)?;
+  let wrong: Vec<String> = cases
+    .iter()
+    .filter_map(|case| {
+      let rows: Vec<BlockRow<'_>> = case
+        .messages
+        .iter()
+        .map(|message| BlockRow::of(message, message.sent_at.div_euclid(DAY_MS)))
+        .collect();
+      let continues: Vec<bool> = (0..rows.len())
+        .map(|index| index > 0 && rows[index].continues(&rows[index - 1]))
+        .collect();
+      (continues != case.continues).then(|| format!("{}: {continues:?}", case.name))
+    })
+    .collect();
+  if wrong.is_empty() {
+    Ok(())
+  } else {
+    Err(wrong.join(", "))
+  }
 }
 
 /// Checks every file of `golden/<directory>` and reports all that fail at once.

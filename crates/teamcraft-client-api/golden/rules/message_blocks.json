@@ -1,0 +1,682 @@
+[
+  {
+    "continues": [],
+    "messages": [],
+    "name": "an empty list"
+  },
+  {
+    "continues": [
+      false,
+      true,
+      false,
+      false
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569600000
+      },
+      {
+        "author": "2",
+        "body": "text 2",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569660000
+      },
+      {
+        "author": "3",
+        "body": "text 3",
+        "conversation": "7",
+        "id": "3",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569720000
+      },
+      {
+        "author": "2",
+        "body": "text 4",
+        "conversation": "7",
+        "id": "4",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569780000
+      }
+    ],
+    "name": "one person goes on, another starts a block"
+  },
+  {
+    "continues": [
+      false,
+      true,
+      false
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569600000
+      },
+      {
+        "author": "2",
+        "body": "text 2",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569899999
+      },
+      {
+        "author": "2",
+        "body": "text 3",
+        "conversation": "7",
+        "id": "3",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792570199999
+      }
+    ],
+    "name": "five minutes apart start a block, a moment less does not"
+  },
+  {
+    "continues": [
+      false,
+      true,
+      true
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569600000
+      },
+      {
+        "author": "2",
+        "body": "text 2",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569840000
+      },
+      {
+        "author": "2",
+        "body": "text 3",
+        "conversation": "7",
+        "id": "3",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792570080000
+      }
+    ],
+    "name": "the time counts from the message before, not from the block's first"
+  },
+  {
+    "continues": [
+      false,
+      true
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569660000
+      },
+      {
+        "author": "2",
+        "body": "text 2",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569658000
+      }
+    ],
+    "name": "a slightly earlier time goes on"
+  },
+  {
+    "continues": [
+      false,
+      false
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792627140000
+      },
+      {
+        "author": "2",
+        "body": "text 2",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792627260000
+      }
+    ],
+    "name": "a new day starts a block"
+  },
+  {
+    "continues": [
+      false,
+      true,
+      true
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569600000
+      },
+      {
+        "author": "2",
+        "body": "",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569660000
+      },
+      {
+        "author": "2",
+        "body": "text 3",
+        "conversation": "7",
+        "id": "3",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569720000
+      }
+    ],
+    "name": "a message without text goes on"
+  },
+  {
+    "continues": [
+      false,
+      true
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569600000
+      },
+      {
+        "author": "2",
+        "body": "",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "placeholder": "waiting",
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569660000
+      }
+    ],
+    "name": "a message that can't be read goes on"
+  },
+  {
+    "continues": [
+      false,
+      true,
+      false,
+      false
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569600000,
+        "source": {
+          "name": "CI"
+        }
+      },
+      {
+        "author": "2",
+        "body": "text 2",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569601000,
+        "source": {
+          "name": "CI"
+        }
+      },
+      {
+        "author": "2",
+        "body": "text 3",
+        "conversation": "7",
+        "id": "3",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569602000,
+        "source": {
+          "name": "Hotline"
+        }
+      },
+      {
+        "author": "2",
+        "body": "text 4",
+        "conversation": "7",
+        "id": "4",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569603000
+      }
+    ],
+    "name": "sources of one bot stand apart"
+  },
+  {
+    "continues": [
+      false,
+      false
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569600000,
+        "source": {
+          "name": "CI"
+        }
+      },
+      {
+        "author": "2",
+        "body": "text 2",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569601000,
+        "source": {
+          "name": "CI",
+          "picture_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+      }
+    ],
+    "name": "a source with another picture stands apart"
+  },
+  {
+    "continues": [
+      false,
+      true,
+      false,
+      false,
+      true
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "imported": {
+          "author": {
+            "kind": "named",
+            "name": "Reports"
+          },
+          "importer": "1",
+          "source": "synology_chat"
+        },
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569600000
+      },
+      {
+        "author": "2",
+        "body": "text 2",
+        "conversation": "7",
+        "id": "2",
+        "imported": {
+          "author": {
+            "kind": "named",
+            "name": "Reports"
+          },
+          "importer": "1",
+          "source": "synology_chat"
+        },
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569601000
+      },
+      {
+        "author": "2",
+        "body": "text 3",
+        "conversation": "7",
+        "id": "3",
+        "imported": {
+          "author": {
+            "kind": "named",
+            "name": "Alerts"
+          },
+          "importer": "1",
+          "source": "synology_chat"
+        },
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569602000
+      },
+      {
+        "author": "2",
+        "body": "text 4",
+        "conversation": "7",
+        "id": "4",
+        "imported": {
+          "author": {
+            "kind": "deleted"
+          },
+          "importer": "1",
+          "source": "synology_chat"
+        },
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569603000
+      },
+      {
+        "author": "2",
+        "body": "text 5",
+        "conversation": "7",
+        "id": "5",
+        "imported": {
+          "author": {
+            "kind": "deleted"
+          },
+          "importer": "1",
+          "source": "synology_chat"
+        },
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569604000
+      }
+    ],
+    "name": "imported authors without an account stand apart"
+  },
+  {
+    "continues": [
+      false,
+      false
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "imported": {
+          "author": {
+            "kind": "person"
+          },
+          "importer": "1",
+          "source": "synology_chat"
+        },
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569600000
+      },
+      {
+        "author": "2",
+        "body": "text 2",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569601000
+      }
+    ],
+    "name": "the end of an import starts a block"
+  },
+  {
+    "continues": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ],
+    "messages": [
+      {
+        "author": "2",
+        "body": "text 1",
+        "conversation": "7",
+        "id": "1",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569600000
+      },
+      {
+        "author": "2",
+        "body": "",
+        "conversation": "7",
+        "id": "2",
+        "is_edited": false,
+        "kind": {
+          "System": "Joined"
+        },
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569601000
+      },
+      {
+        "author": "2",
+        "body": "text 3",
+        "conversation": "7",
+        "id": "3",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569602000
+      },
+      {
+        "author": "2",
+        "body": "text 4",
+        "conversation": "7",
+        "id": "4",
+        "is_edited": false,
+        "kind": "Change",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569603000
+      },
+      {
+        "author": "2",
+        "body": "text 5",
+        "conversation": "7",
+        "id": "5",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569604000
+      },
+      {
+        "author": "2",
+        "body": "",
+        "conversation": "7",
+        "id": "6",
+        "is_edited": false,
+        "kind": {
+          "Call": {
+            "call": "13",
+            "state": {
+              "state": "ongoing"
+            }
+          }
+        },
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569605000
+      },
+      {
+        "author": "2",
+        "body": "text 7",
+        "conversation": "7",
+        "id": "7",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569606000
+      },
+      {
+        "author": "2",
+        "body": "text 8",
+        "conversation": "7",
+        "id": "8",
+        "is_edited": false,
+        "kind": "User",
+        "maybe_thread": null,
+        "reactions": [],
+        "reply_count": 0,
+        "sent_at": 1792569607000
+      }
+    ],
+    "name": "a join, a change and a call stand alone"
+  }
+]

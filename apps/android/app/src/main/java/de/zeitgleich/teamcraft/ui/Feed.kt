@@ -6,7 +6,7 @@ import java.time.ZoneId
 import de.zeitgleich.teamcraft.core.HistoryGap
 import de.zeitgleich.teamcraft.core.Message
 
-/** Messages of one author this close together are shown as one block (no repeated name). */
+/** Messages of one author less than this apart are shown as one block (no repeated name). */
 const val GROUP_WINDOW_MS = 5 * 60 * 1000L
 
 /** One row of a conversation's message list. */
@@ -107,15 +107,19 @@ fun feedItems(
   return items
 }
 
+/**
+ * Whether [message] goes under the name of [previous], the row right before it on the same day: a
+ * copy of the core's `message_blocks.rs`, held to it by `golden/rules/message_blocks.json`.
+ */
 private fun continues(previous: Message, message: Message): Boolean =
   previous.author == message.author &&
     // One bot posts for several sources.
     previous.maybeSource == message.maybeSource &&
-    previous.maybeSystemEvent == null &&
-    message.maybeSystemEvent == null &&
-    previous.maybeCall == null &&
-    message.maybeCall == null &&
-    message.sentAt - previous.sentAt in 0..GROUP_WINDOW_MS
+    // Imported messages of people without an account share the import's account.
+    previous.maybeImported?.author == message.maybeImported?.author &&
+    !previous.isLine &&
+    !message.isLine &&
+    message.sentAt - previous.sentAt < GROUP_WINDOW_MS
 
 /**
  * The messages among the rows on screen (`visible`, indices into `items`) whose reactions wait

@@ -1704,7 +1704,7 @@ struct FirstSyncBar: View {
   private let network = NetworkMonitor.shared
 
   var body: some View {
-    if !ConnectionNotice.isDown(isOnline: network.isOnline, connection: model.connection) {
+    if !isConnectionDown(isOnline: network.isOnline, maybeConnection: model.connection) {
       VStack(spacing: 4) {
         HStack {
           Text(progress.stage == .newest ? "first_sync_newest" : "first_sync_older")

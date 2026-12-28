@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Messages of one author this close together are shown as one block (no repeated name).
+/// Messages of one author less than this apart are shown as one block (no repeated name).
 let groupWindowMs: Int64 = 5 * 60 * 1000
 
 /// One day of a conversation's message list: its date pill floats above its messages while they
@@ -74,8 +74,7 @@ func gapEdge(_ gap: HistoryGap, firstVisible: Int) -> GapEdge {
 }
 
 /// Lays out a conversation (oldest first): one section per day, and follow-up messages of the same
-/// author grouped into one block of bubbles. Messages without text (joins, renames) never group,
-/// nor do two with a hole in the history between them (`gaps`).
+/// author grouped into one block of bubbles, never with a hole in the history between them (`gaps`).
 func feedSections(_ messages: [Message], gaps: PlacedGaps = PlacedGaps(), calendar: Calendar = .current)
   -> [FeedSection]
 {
@@ -101,11 +100,15 @@ func feedSections(_ messages: [Message], gaps: PlacedGaps = PlacedGaps(), calend
   return sections
 }
 
+/// Whether a message goes under the name of the row right before it on the same day: a copy of the
+/// core's `message_blocks.rs`, held to it by `golden/rules/message_blocks.json`.
 private func continues(_ previous: Message, _ message: Message) -> Bool {
   // One bot posts for several sources.
-  previous.authorId == message.authorId && previous.authorName == message.authorName
-    && !previous.body.isEmpty && !message.body.isEmpty
-    && (0...groupWindowMs).contains(message.sentAtMs - previous.sentAtMs)
+  previous.authorId == message.authorId && previous.maybeSource == message.maybeSource
+    // Imported messages of people without an account share the import's account.
+    && previous.maybeImported?.author == message.maybeImported?.author
+    && !previous.isLine && !message.isLine
+    && message.sentAtMs - previous.sentAtMs < groupWindowMs
 }
 
 extension Message {

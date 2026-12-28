@@ -31,9 +31,9 @@ final class FeedTests: XCTestCase {
         message("4", "b", dayOne + 2 * minute + groupWindowMs + 1), message("5", "b", dayOne + 3 * minute + groupWindowMs, body: ""),
       ], calendar: utc
     ).flatMap(\.entries)
-    XCTAssertEqual(entries.map(\.isContinuation), [false, true, false, false, false])
+    XCTAssertEqual(entries.map(\.isContinuation), [false, true, false, false, true])
     // The group's last bubble carries the avatar.
-    XCTAssertEqual(entries.map(\.isGroupEnd), [false, true, true, true, true])
+    XCTAssertEqual(entries.map(\.isGroupEnd), [false, true, true, false, true])
   }
 
   func testANewDayStartsANewGroup() {

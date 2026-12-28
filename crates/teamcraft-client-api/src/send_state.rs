@@ -11,11 +11,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::actions::MessageExtras;
+use crate::message_blocks::MESSAGE_BLOCK_WINDOW_MS;
 use crate::model::{Message, MessageId, TimestampMs, UserId, is_pending};
-
-/// Messages one person writes less than this apart form one block of bubbles (one header, as in
-/// most chat apps); every platform groups them alike.
-pub const MESSAGE_BLOCK_WINDOW_MS: i64 = 5 * 60_000;
 
 /// An own message's state, as the ticks show it. Others' messages have none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -297,7 +297,7 @@ final class AppModel {
   private(set) var isDeviceKeyLost = false
   /// Since when the connection (or the device's network) is down: the banner waits out its grace
   /// period, the screens show the local store meanwhile (#713).
-  private(set) var connectionGrace = ConnectionGrace()
+  private(set) var connectionDownSince = ConnectionDownSince()
   /// New devices of this account waiting for a decision; the popup on every signed-in screen.
   private(set) var linkPrompts: [LinkPrompt] = []
   /// The request or scanned code this device is typing the confirmation for (see `LinkReview`).
@@ -1365,7 +1365,7 @@ final class AppModel {
     // #1115), also where the core's numbers didn't move.
     storeDidChange(isFromOtherProcess: true)
     // The time in the background doesn't count: the reconnect gets the whole grace period.
-    connectionGrace.appReturned(now: .now)
+    connectionDownSince = connectionAppReturned(down: connectionDownSince, nowMs: Date.now.unixMs)
     refreshCrashReports()
     await startSyncing()
     // What happened to the meetings meanwhile: the list and the lobbies are read once (#2258).
@@ -2133,11 +2133,11 @@ final class AppModel {
   }
 
   private func observeConnection() {
-    let isDown = ConnectionNotice.isDown(isOnline: NetworkMonitor.shared.isOnline, connection: connection)
-    var grace = connectionGrace
-    grace.observe(isDown: isDown, now: .now)
+    let down = connectionObserved(
+      down: connectionDownSince, isOnline: NetworkMonitor.shared.isOnline, maybeConnection: connection,
+      isSyncStartFailing: false, nowMs: Date.now.unixMs)
     // Written only when it moved, so the banner doesn't draw again on every change.
-    if grace != connectionGrace { connectionGrace = grace }
+    if down != connectionDownSince { connectionDownSince = down }
   }
 
   /// The calls running now (`runningCallCounts`): a getter over memory that never waits.

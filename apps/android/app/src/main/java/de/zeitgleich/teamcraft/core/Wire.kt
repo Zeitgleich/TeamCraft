@@ -163,7 +163,7 @@ data class Message(
   val id: String,
   val conversation: String,
   val author: String,
-  /** `"User"`, `{"System": …}` or `{"Log": …}`. */
+  /** `"User"`, `"Change"`, `{"System": …}`, `{"Call": …}` or `{"Log": …}`. */
   val kind: JsonElement = JsonPrimitive("User"),
   @SerialName("sent_at") val sentAt: Long,
   val body: String,
@@ -217,6 +217,13 @@ data class Message(
     maybeImported?.author?.standInName(deletedUserName)?.let { return it }
     return if (maybeAuthor?.isDeleted == true) deletedUserName else maybeAuthor?.displayName.orEmpty()
   }
+
+  /** Drawn as a line or tile of its own, without a name above it: a join, a change, a call. */
+  val isLine: Boolean
+    get() = when (val kind = kind) {
+      is JsonObject -> "System" in kind || "Call" in kind
+      else -> kind == JsonPrimitive("Change")
+    }
 
   /** A join, leave, rename or topic change. */
   val maybeSystemEvent: JsonElement?
