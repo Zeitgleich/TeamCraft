@@ -1,4 +1,4 @@
-//! A directory below the build's temp dir for tests, removed again.
+//! A directory of one test below the system's temp dir, removed again.
 
 use std::path::PathBuf;
 
@@ -6,11 +6,12 @@ pub struct TempDir(pub PathBuf);
 
 impl TempDir {
   pub fn new(name: &str) -> Self {
-    let nanos = std::time::SystemTime::now()
-      .duration_since(std::time::UNIX_EPOCH)
-      .map(|elapsed| elapsed.as_nanos())
-      .unwrap_or_default();
-    Self(std::env::temp_dir().join(format!("teamcraft-desktop-{name}-{}-{nanos}", std::process::id())))
+    let directory = tempfile::Builder::new()
+      .prefix(&format!("teamcraft-desktop-{name}-"))
+      .tempdir()
+      // A test without its directory can't go on.
+      .unwrap();
+    Self(directory.keep())
   }
 }
 

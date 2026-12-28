@@ -45,6 +45,8 @@ expect_used = "warn"
 if_same_then_else = "allow"
 
 [workspace.dependencies]
+# Test directories with names that cannot collide, created or refused (#2900); already in the tree.
+tempfile = "3"
 # The full Unicode emoji set with CLDR names, groups, skin tones and gemoji shortcodes: the
 # pickers' catalog (teamcraft-client-api) and the Synology importer's shortcodes.
 emojis = "0.9"

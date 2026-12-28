@@ -42,6 +42,7 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 # The fake server the tests talk to.
 teamcraft-core = { path = "../teamcraft-core", features = ["test-support"] }
 # The round-trip test: a line the bridge writes is read back to its level by the apps' log view.

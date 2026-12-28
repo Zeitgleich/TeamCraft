@@ -564,14 +564,11 @@ mod tests {
 
   impl Scratch {
     fn new(name: &str) -> Self {
-      let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or_default();
-      Self(std::env::temp_dir().join(format!(
-        "teamcraft-notification-pictures-{name}-{}-{unique}",
-        std::process::id()
-      )))
+      let directory = tempfile::Builder::new()
+        .prefix(&format!("teamcraft-notification-pictures-{name}-"))
+        .tempdir()
+        .expect("temp dir");
+      Self(directory.keep())
     }
 
     fn cache(&self) -> Arc<FileMediaCache> {

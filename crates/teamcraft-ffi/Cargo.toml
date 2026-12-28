@@ -75,6 +75,7 @@ teamcraft-desktop-native = { path = "../teamcraft-desktop-native" }
 oslog = { version = "0.2.0", default-features = false }
 
 [dev-dependencies]
+tempfile.workspace = true
 base64 = "0.23.1"
 tokio = { workspace = true, features = ["rt", "macros", "time", "net", "io-util", "test-util"] }
 # The Happy Eyeballs test kit (`api::black_hole`) for `http_fetch`'s tests.
