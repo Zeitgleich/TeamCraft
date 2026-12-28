@@ -76,15 +76,11 @@ impl SendOptions {
   /// Back to a plain message once one went out. `try_*`: a voice message is handed over in the
   /// background, and the composer may be gone by then.
   pub(super) fn reset(self) {
-    self.reset_but_channel();
-    self.also_send_to_channel.try_set(false);
-  }
-
-  pub(super) fn reset_but_channel(self) {
     self.state.reply_target.try_set(None);
     self.priority.try_set(MessagePriority::Normal);
     self.is_silent.try_set(false);
     self.wants_acknowledgement.try_set(false);
+    self.also_send_to_channel.try_set(false);
   }
 }
 

@@ -1008,7 +1008,7 @@ pub fn Composer(
         Ok(None) => {},
         Ok(Some(file)) => {
           message.files.push(file);
-          options.reset_but_channel();
+          options.reset();
           state.try_write(|backend| backend.send_message(message));
           if maybe_thread.is_none() {
             state.jump_to_latest.try_update(|value| *value += 1);
