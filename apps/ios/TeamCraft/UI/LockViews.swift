@@ -117,7 +117,7 @@ struct DeviceSecuritySection: View {
 /// The connection state along the top edge of the screen, below the status bar: a thin red bar while
 /// the app can't reach the server (no network, the server down or restarting), yellow while it
 /// connects, nothing once connected. A connection that comes back within the grace period never
-/// shows it (`ConnectionGrace`). Messages wait in the outbox meanwhile.
+/// shows it (`connectionNotice`). Messages wait in the outbox meanwhile.
 struct ConnectionStripBar: View {
   static let height: CGFloat = 4
   /// A warm yellow that reads on light and dark backgrounds, as on Android.
@@ -128,7 +128,7 @@ struct ConnectionStripBar: View {
 
   var body: some View {
     // A clock only while the connection is down: a connected app doesn't wake up every second.
-    if ConnectionNotice.isDown(isOnline: network.isOnline, connection: model.connection) {
+    if isConnectionDown(isOnline: network.isOnline, maybeConnection: model.connection) {
       TimelineView(.periodic(from: .now, by: 1)) { timeline in
         strip(at: timeline.date)
       }
@@ -138,9 +138,10 @@ struct ConnectionStripBar: View {
   }
 
   private func strip(at now: Date) -> some View {
-    let maybeNotice = ConnectionNotice.current(
-      isOnline: network.isOnline, connection: model.connection, grace: model.connectionGrace, now: now)
-    let maybeStrip = maybeNotice?.strip
+    let maybeNotice = connectionNotice(
+      isOnline: network.isOnline, maybeConnection: model.connection, down: model.connectionDownSince,
+      isSyncStartFailing: false, nowMs: now.unixMs)
+    let maybeStrip = maybeNotice.flatMap { connectionStrip(notice: $0) }
     let color: Color =
       switch maybeStrip {
       case .down: Theme.danger
@@ -163,7 +164,8 @@ struct ConnectionStripBar: View {
     case .deviceOffline: return Text("offline_banner")
     case .connecting: return Text("connection_connecting")
     case .unreachable(_, nil): return Text("connection_server_unreachable")
-    case .unreachable, .slow, .signInRequired, .noRoleLeft: return nil
+    // Only Android tells that its sync loop couldn't start.
+    case .unreachable, .slow, .syncNotStarted, .signInRequired, .noRoleLeft: return nil
     }
   }
 }
@@ -177,7 +179,7 @@ struct OfflineBanner: View {
 
   var body: some View {
     // A clock only while the connection is down: a connected app doesn't wake up every second.
-    if ConnectionNotice.isDown(isOnline: network.isOnline, connection: model.connection) {
+    if isConnectionDown(isOnline: network.isOnline, maybeConnection: model.connection) {
       TimelineView(.periodic(from: .now, by: 1)) { timeline in
         bar(at: timeline.date)
       }
@@ -188,9 +190,10 @@ struct OfflineBanner: View {
 
   @ViewBuilder
   private func bar(at now: Date) -> some View {
-    if let notice = ConnectionNotice.current(
-      isOnline: network.isOnline, connection: model.connection, grace: model.connectionGrace, now: now),
-      notice.needsBanner
+    if let notice = connectionNotice(
+      isOnline: network.isOnline, maybeConnection: model.connection, down: model.connectionDownSince,
+      isSyncStartFailing: false, nowMs: now.unixMs),
+      connectionNeedsBanner(notice: notice)
     {
       HStack {
         text(of: notice)
@@ -204,7 +207,7 @@ struct OfflineBanner: View {
         case .signInRequired, .noRoleLeft:
           Button("connection_sign_in_action") { Task { await model.signOut() } }
             .font(.app(.footnote).weight(.semibold))
-        case .deviceOffline, .connecting, .slow:
+        case .deviceOffline, .connecting, .syncNotStarted, .slow:
           EmptyView()
         }
       }
@@ -226,8 +229,8 @@ struct OfflineBanner: View {
       return model.isDeviceKeyLost ? Text("connection_device_key_lost") : Text("connection_sign_in")
     case .noRoleLeft:
       return Text("connection_no_role_left")
-    // The strip's (`needsBanner`).
-    case .deviceOffline, .connecting, .slow:
+    // The strip's (`connectionNeedsBanner`).
+    case .deviceOffline, .connecting, .syncNotStarted, .slow:
       return Text("")
     }
   }

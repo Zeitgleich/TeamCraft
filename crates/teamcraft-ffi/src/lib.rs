@@ -27,6 +27,7 @@ mod coalesced;
 mod color_theme;
 mod command_failures;
 mod composer_format;
+mod connection_notice;
 mod crash_reports;
 mod creating;
 mod custom_emoji;

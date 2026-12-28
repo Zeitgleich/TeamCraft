@@ -37,7 +37,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
+import uniffi.teamcraft_ffi.ConnectionNotice
 import uniffi.teamcraft_ffi.ConnectionState
+import uniffi.teamcraft_ffi.ConnectionStrip
+import uniffi.teamcraft_ffi.connectionNeedsBanner
+import uniffi.teamcraft_ffi.connectionNotice
+import uniffi.teamcraft_ffi.connectionStrip
+import uniffi.teamcraft_ffi.isConnectionDown
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -51,9 +57,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
-import de.zeitgleich.teamcraft.ui.ConnectionStrip
-import de.zeitgleich.teamcraft.ui.connectionStrip
-import de.zeitgleich.teamcraft.ui.needsBanner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -65,10 +68,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import de.zeitgleich.teamcraft.R
 import de.zeitgleich.teamcraft.TeamCraftApplication
-import de.zeitgleich.teamcraft.ui.CONNECTION_GRACE_MS
-import de.zeitgleich.teamcraft.ui.ConnectionNotice
-import de.zeitgleich.teamcraft.ui.connectionNotice
-import de.zeitgleich.teamcraft.ui.isConnectionDown
 import de.zeitgleich.teamcraft.ui.rememberIsOnline
 
 /**
@@ -153,30 +152,30 @@ private fun rememberConnectionNotice(): ConnectionNotice? {
   val graph = TeamCraftApplication.graph(LocalContext.current)
   val isOnline = rememberIsOnline()
   val maybeConnection by graph.core.connectionState.collectAsState()
-  val unsettled by graph.connectionGrace.unsettled.collectAsState()
+  val downSince by graph.connectionGrace.downSince.collectAsState()
   val isSyncStartFailing by graph.isSyncStartFailing.collectAsState()
   // The clock only matters while the connection is down; a connected app doesn't wake every second.
-  val now by produceState(System.currentTimeMillis(), unsettled) {
+  val now by produceState(System.currentTimeMillis(), downSince) {
     value = System.currentTimeMillis()
-    while (unsettled.maybeSinceMs != null) {
+    while (downSince.maybeSinceMs != null) {
       delay(COUNTDOWN_MILLIS)
       value = System.currentTimeMillis()
     }
   }
-  return connectionNotice(isOnline, maybeConnection, unsettled, now, isSyncStartFailing)
+  return connectionNotice(isOnline, maybeConnection, downSince, isSyncStartFailing, now)
 }
 
 /**
  * The connection state along the top edge of the screen, just below the status bar: a thin red bar
  * while the app can't reach the server (no network, the server down or restarting), yellow while it
  * connects, nothing once connected. A connection that comes back within the grace period shows
- * nothing ([CONNECTION_GRACE_MS]; longer after the app's return). Messages wait in the outbox
+ * nothing (two seconds; longer after the app's return). Messages wait in the outbox
  * meanwhile. Screen readers hear the state once as it changes.
  */
 @Composable
 fun ConnectionStripBar(modifier: Modifier = Modifier) {
   val maybeNotice = rememberConnectionNotice()
-  val maybeStrip = connectionStrip(maybeNotice)
+  val maybeStrip = maybeNotice?.let(::connectionStrip)
   val color by animateColorAsState(
     when (maybeStrip) {
       ConnectionStrip.DOWN -> MaterialTheme.colorScheme.error
@@ -216,7 +215,7 @@ fun ConnectionStripBar(modifier: Modifier = Modifier) {
 @Composable
 fun OfflineBanner(onSignInAgain: () -> Unit) {
   val graph = TeamCraftApplication.graph(LocalContext.current)
-  val notice = rememberConnectionNotice()?.takeIf(::needsBanner) ?: return
+  val notice = rememberConnectionNotice()?.takeIf(::connectionNeedsBanner) ?: return
   val (text, action) = when (notice) {
     is ConnectionNotice.Unreachable -> {
       val text = when (notice.maybeInterception) {
@@ -231,7 +230,7 @@ fun OfflineBanner(onSignInAgain: () -> Unit) {
       stringResource(R.string.connection_sign_in) to (stringResource(R.string.connection_sign_in_action) to onSignInAgain)
     ConnectionNotice.NoRoleLeft ->
       stringResource(R.string.connection_no_role_left) to (stringResource(R.string.connection_sign_in_action) to onSignInAgain)
-    // The strip's (needsBanner).
+    // The strip's (connectionNeedsBanner).
     ConnectionNotice.DeviceOffline, ConnectionNotice.Connecting, ConnectionNotice.SyncNotStarted, ConnectionNotice.Slow -> return
   }
   Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
