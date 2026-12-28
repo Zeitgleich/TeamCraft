@@ -13,6 +13,7 @@
   <string name="call_deafen">Ton aus</string>
   <string name="call_undeafen">Ton an</string>
   <string name="call_camera_off">Kamera aus</string>
+  <string name="call_camera_ended">Deine Kamera hat sich ausgeschaltet. Schalte sie wieder ein, um gesehen zu werden.</string>
   <string name="call_camera_flip">Kamera wechseln</string>
   <string name="call_speaker">Lautsprecher</string>
   <string name="call_video_waiting">Video startet …</string>

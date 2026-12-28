@@ -72,7 +72,7 @@ class CallController(
   private val callsManager = CallsManager(context)
   private val state = MutableStateFlow<CallStateInfo?>(null)
   private val connectedAt = MutableStateFlow<Long?>(null)
-  private val wantsCamera = MutableStateFlow(false)
+  private val cameraWish = CameraWish()
   private val tracks = MutableStateFlow<List<VideoTrackInfo>>(emptyList())
   private val frames = MutableStateFlow<Map<UInt, Bitmap>>(emptyMap())
   private val speaker = MutableStateFlow(false)
@@ -150,7 +150,7 @@ class CallController(
   val connectedAtMs: StateFlow<Long?> = connectedAt
 
   /** The user turned the camera on; the call screen captures while it is shown. */
-  val isCameraWanted: StateFlow<Boolean> = wantsCamera
+  val isCameraWanted: StateFlow<Boolean> = cameraWish.isWanted
 
   /** Other devices' video tracks in the call. */
   val videoTracks: StateFlow<List<VideoTrackInfo>> = tracks
@@ -481,7 +481,7 @@ class CallController(
 
   /** Turns the camera on or off; the call screen asks for the permission and captures. */
   fun setCameraWanted(isWanted: Boolean) {
-    wantsCamera.value = isWanted
+    cameraWish.set(isWanted)
     if (!isWanted) {
       maybeSession?.stopCamera()
       isCameraKeptAlive = false
@@ -495,7 +495,8 @@ class CallController(
    */
   fun pushCameraFrame(frame: CameraFrame, uprightWidth: Int, uprightHeight: Int) {
     val session = maybeSession ?: return
-    if (session.pushCameraFrame(frame) || isCameraStarting || state.value?.isCameraOn == true) return
+    if (session.pushCameraFrame(frame) || isCameraStarting) return
+    if (!cameraWish.mayStart(isOn = state.value?.isCameraOn == true)) return
     isCameraStarting = true
     scope.launch {
       try {
@@ -504,10 +505,22 @@ class CallController(
         keepCallAlive()
       } catch (error: Exception) {
         Log.w(TAG, "the camera could not be published", error)
-        wantsCamera.value = false
+        cameraWish.set(false)
       } finally {
         isCameraStarting = false
       }
+    }
+  }
+
+  /** The camera's track ended by itself (its encoder kept failing): the user hears it is off. */
+  private fun onCameraEnded() {
+    Log.w(TAG, "the camera ended by itself")
+    toast(context.getString(R.string.call_camera_ended))
+    scope.launch {
+      // Not when the call ended or the user turned it on again meanwhile.
+      if (maybeSession == null || cameraWish.isWanted.value) return@launch
+      isCameraKeptAlive = false
+      keepCallAlive()
     }
   }
 
@@ -662,7 +675,7 @@ class CallController(
     if (!joining.compareAndSet(expect = false, update = true)) return
     val conversationId = current.conversationId
     scope.launch {
-      options = CallOptions(isCameraOn = wantsCamera.value, isMuted = current.isMuted)
+      options = CallOptions(isCameraOn = cameraWish.isWanted.value, isMuted = current.isMuted)
       // The share belongs to the session that ends here; sharing again is a new consent.
       stopScreenShare()
       val ended = CompletableDeferred<Unit>()
@@ -882,7 +895,7 @@ class CallController(
     session.setPresenceSounds(soundPrefs.presenceSounds)
     session.setRingback(soundPrefs.isRingbackOn, soundPrefs.ringbackVolumePercent.toUByte())
     session.setVideoListener(Video())
-    wantsCamera.value = options.isCameraOn
+    cameraWish.set(options.isCameraOn)
     options = CallOptions()
     isCameraKeptAlive = false
     keepCallAlive()
@@ -899,7 +912,7 @@ class CallController(
     val current = state.value
     val session = maybeSession
     if (session == null || current?.conversationId != from) return false
-    options = CallOptions(isCameraOn = wantsCamera.value, isMuted = current.isMuted)
+    options = CallOptions(isCameraOn = cameraWish.isWanted.value, isMuted = current.isMuted)
     maybeLeftConversation = from
     // The share belongs to the DM's call; in the meeting room's it is a new consent.
     stopScreenShare()
@@ -1124,7 +1137,7 @@ class CallController(
     moves.reset()
     hosts.reset()
     lobby.reset()
-    wantsCamera.value = false
+    cameraWish.set(false)
     isCameraKeptAlive = false
     tracks.value = emptyList()
     frames.value = emptyMap()
@@ -1156,6 +1169,8 @@ class CallController(
       }
       val previous = this@CallController.state.value
       val wasSharing = previous?.isSharingScreen == true
+      // Before the state shows the camera off: the next picture must not start it again.
+      if (cameraWish.onCallState(state.hasCameraEndedByItself)) onCameraEnded()
       this@CallController.state.value = state
       if (previous?.maybeCaptionsStop == null) state.maybeCaptionsStop?.let(::onCaptionsStopped)
       // Off with the session that had them (ended, rejoined or moved into a meeting room).

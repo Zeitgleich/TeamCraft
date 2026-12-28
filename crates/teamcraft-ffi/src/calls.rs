@@ -316,6 +316,10 @@ pub struct CallStateInfo {
   pub is_deafened: bool,
   /// This device sends its camera.
   pub is_camera_on: bool,
+  /// The camera went off because its track ended by itself (its encoder kept failing): the app
+  /// says so and doesn't start it again on its own. Cleared when the app starts or stops it.
+  #[uniffi(default = false)]
+  pub has_camera_ended_by_itself: bool,
   /// This device shares its screen. Turns off by itself when the share's track ended (its
   /// encoder kept failing), so the app stops capturing then.
   #[uniffi(default = false)]
@@ -1386,12 +1390,14 @@ async fn apply_control(
     Control::StartCamera { format, done } => {
       let result = start_camera(call, format, context.slots.camera.clone()).await;
       state.is_camera_on = result.is_ok();
+      state.has_camera_ended_by_itself = false;
       // The app may have stopped waiting; the state report tells it anyway.
       let _ = done.send(result);
     },
     Control::StopCamera => {
       call.stop_video(VideoTrackKind::Camera);
       state.is_camera_on = false;
+      state.has_camera_ended_by_itself = false;
     },
     Control::StartScreenShare { format, layers, done } => {
       let result = start_screen_share(call, format, layers, context.slots.screen.clone()).await;
@@ -1923,6 +1929,13 @@ fn apply_own_event(
     CallEngineEvent::MuteChanged(is_muted) => state.is_muted = *is_muted,
     CallEngineEvent::DeafenChanged(is_deafened) => state.is_deafened = *is_deafened,
     CallEngineEvent::OwnVideoEnded {
+      kind: VideoTrackKind::Camera,
+      ..
+    } => {
+      state.is_camera_on = false;
+      state.has_camera_ended_by_itself = true;
+    },
+    CallEngineEvent::OwnVideoEnded {
       kind: VideoTrackKind::Screen,
       end,
     } => {
@@ -2031,6 +2044,7 @@ fn connecting(conversation: ConversationId, is_muted: bool) -> CallStateInfo {
     is_muted,
     is_deafened: false,
     is_camera_on: false,
+    has_camera_ended_by_itself: false,
     is_sharing_screen: false,
     is_sharing_screen_sound: false,
     maybe_screen_share_taken_over_by: None,
@@ -3217,6 +3231,24 @@ mod tests {
       assert!(!state.is_sharing_screen);
       assert!(!state.is_sharing_screen_sound);
       assert_eq!(state.maybe_screen_share_taken_over_by, None);
+    }
+
+    /// A camera whose track ended by itself (the encoder kept failing) shows off and says so, so the
+    /// app doesn't start it again; a share's end doesn't touch it.
+    #[test]
+    fn a_camera_that_ended_by_itself_shows_off() {
+      let mut state = ended(conversation(5), CallEndReason::Left);
+      state.is_camera_on = true;
+      let end = |kind| CallEngineEvent::OwnVideoEnded {
+        kind,
+        end: OwnVideoEnd::WhileSending,
+      };
+      apply_to(&mut state, end(VideoTrackKind::Screen));
+      assert!(state.is_camera_on);
+      assert!(!state.has_camera_ended_by_itself);
+      apply_to(&mut state, end(VideoTrackKind::Camera));
+      assert!(!state.is_camera_on);
+      assert!(state.has_camera_ended_by_itself);
     }
 
     /// A host's "mute all" stops the share's sound: the picture goes on without it. Somebody else's

@@ -187,9 +187,17 @@ private val HAND_TINT = Color(0xFFFFD54F)
 /** The one other person's avatar when nobody shows video (Google Phone's in-call screen). */
 private val SOLO_AVATAR_SIZE = 144.dp
 
+/** Below this the avatar says nothing anymore: the name has the room alone. */
+private val SOLO_AVATAR_MIN = 32.dp
+private val SOLO_AVATAR_GAP = 24.dp
+private val SOLO_STATUS_GAP = 8.dp
+
 /** How far the speaking glow reaches beyond the avatar, at rest and at the pulse's peak. */
 private val GLOW_REST = 6.dp
 private val GLOW_PULSE = 10.dp
+
+/** The room around an avatar for its glow. */
+private val AVATAR_GLOW = GLOW_REST + GLOW_PULSE
 private val GLOW_RING = 3.dp
 private const val GLOW_ALPHA = 0.28f
 private const val GLOW_RING_ALPHA = 0.9f
@@ -592,23 +600,42 @@ private fun SpotlightStage(ui: CallUiState, chrome: ChromeRoom) {
 @Composable
 private fun SoloStage(ui: CallUiState, person: Person, status: CallStatus, chrome: ChromeRoom, reduceMotion: Boolean) {
   val padding = animatedRoom(chrome, reduceMotion)
-  Column(
+  val name = person.name.ifEmpty { ui.name }
+  val nameStyle = MaterialTheme.typography.headlineMedium
+  val statusStyle = MaterialTheme.typography.bodyLarge
+  val maybeOther = person.takeIf { it.userId.isNotEmpty() }
+  BoxWithConstraints(
     Modifier.fillMaxSize().safeDrawingPadding().padding(padding).padding(horizontal = 24.dp),
-    verticalArrangement = Arrangement.Center,
-    horizontalAlignment = Alignment.CenterHorizontally,
+    contentAlignment = Alignment.Center,
   ) {
-    val name = person.name.ifEmpty { ui.name }
-    SpeakingAvatar(person.userId, name, person.isSpeaking, SOLO_AVATAR_SIZE, reduceMotion, Modifier.alpha(if (person.isRejoining) 0.5f else 1f))
-    Spacer(Modifier.size(24.dp))
-    Text(
-      name,
-      style = MaterialTheme.typography.headlineMedium,
-      textAlign = TextAlign.Center,
-      maxLines = 2,
-      overflow = TextOverflow.Ellipsis,
-    )
-    Spacer(Modifier.size(8.dp))
-    StatusLine(status, person.takeIf { it.userId.isNotEmpty() }, MaterialTheme.typography.bodyLarge)
+    val linesHeight = with(LocalDensity.current) { nameStyle.lineHeight.toDp() + statusStyle.lineHeight.toDp() } + SOLO_STATUS_GAP
+    if (maxHeight < linesHeight) {
+      // Large text in landscape with a notice or two: only the width is free.
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(name, Modifier.weight(1f, fill = false), style = nameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        StatusLine(status, maybeOther, statusStyle, hasTile = false)
+      }
+      return@BoxWithConstraints
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+      // Measured after the name and the status: it takes what they leave.
+      BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+        val room = minOf(maxWidth, maxHeight - SOLO_AVATAR_GAP) - AVATAR_GLOW * 2
+        if (room >= SOLO_AVATAR_MIN) {
+          SpeakingAvatar(
+            person.userId,
+            name,
+            person.isSpeaking,
+            minOf(room, SOLO_AVATAR_SIZE),
+            reduceMotion,
+            Modifier.padding(bottom = SOLO_AVATAR_GAP).alpha(if (person.isRejoining) 0.5f else 1f),
+          )
+        }
+      }
+      Text(name, style = nameStyle, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      Spacer(Modifier.size(SOLO_STATUS_GAP))
+      StatusLine(status, maybeOther, statusStyle, hasTile = false)
+    }
   }
 }
 
@@ -771,7 +798,7 @@ private fun SpeakingAvatar(
   }
   Box(
     modifier
-      .size(avatarSize + (GLOW_REST + GLOW_PULSE) * 2)
+      .size(avatarSize + AVATAR_GLOW * 2)
       .drawBehind {
         val strength = level.value
         if (strength == 0f) return@drawBehind
@@ -990,10 +1017,20 @@ private fun TopBar(ui: CallUiState, layout: StageLayout, status: CallStatus, act
   }
 }
 
-/** The status line; with the other person of a 1:1 call muted, a crossed-out microphone before it. */
+/**
+ * The status line, with the marks of the other person of a 1:1 call before it: a crossed-out
+ * microphone, and without a tile ([hasTile]) also what its name label would show.
+ */
 @Composable
-private fun StatusLine(status: CallStatus, maybeOther: Person?, style: TextStyle) {
-  if (status.text.isEmpty() && maybeOther?.isMuted != true) return
+private fun StatusLine(status: CallStatus, maybeOther: Person?, style: TextStyle, hasTile: Boolean = true) {
+  val hasHandRaised = !hasTile && maybeOther?.hasHandRaised == true
+  val isUnverified = !hasTile && maybeOther?.isUnverified == true
+  val isNotRecorded = !hasTile && maybeOther?.isNotRecorded == true
+  val isMuted = maybeOther?.isMuted == true
+  val notRecorded = stringResource(R.string.call_tile_not_recorded)
+  val text = listOfNotNull(status.text.ifEmpty { null }, notRecorded.takeIf { isNotRecorded }).joinToString(" · ")
+  if (text.isEmpty() && !hasHandRaised && !isUnverified && !isMuted) return
+  val name = maybeOther?.name.orEmpty()
   val color = MaterialTheme.colorScheme.onSurfaceVariant
   Row(
     // The phase is announced when it changes; the running time isn't, every second.
@@ -1001,16 +1038,16 @@ private fun StatusLine(status: CallStatus, maybeOther: Person?, style: TextStyle
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    if (maybeOther?.isMuted == true) {
-      Icon(
-        CallIcons.MicOff,
-        contentDescription = stringResource(R.string.call_person_muted, maybeOther.name),
-        tint = color,
-        modifier = Modifier.size(18.dp),
-      )
-    }
-    Text(status.text, style = style, color = color, maxLines = 2, textAlign = TextAlign.Center)
+    if (hasHandRaised) StatusMark(CallIcons.Hand, stringResource(R.string.call_person_hand_raised, name), HAND_TINT)
+    if (isUnverified) StatusMark(CallIcons.Warning, stringResource(R.string.call_person_unverified, name), UNVERIFIED_TINT)
+    if (isMuted) StatusMark(CallIcons.MicOff, stringResource(R.string.call_person_muted, name), color)
+    Text(text, style = style, color = color, maxLines = 2, textAlign = TextAlign.Center)
   }
+}
+
+@Composable
+private fun StatusMark(icon: ImageVector, description: String, tint: Color) {
+  Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(18.dp))
 }
 
 /** The end-to-end encryption indicator: a small lock and a label that open the code; quiet, not a pill. */
