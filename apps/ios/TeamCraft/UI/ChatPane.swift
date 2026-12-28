@@ -13,26 +13,14 @@ struct ChatPane: View {
   let account: Account
 
   @State private var messages: [Message] = []
+  /// The text, the files and the reply being written, and how they are sent.
+  @State private var composer: ComposerModel
   /// Whether this conversation caught up with the server once open (#1521).
   @State private var maybeCatchUp: CatchUpMeasure?
   /// The picked picture being edited before it is sent (issue #1354).
   @State private var maybeEditingPicture: PickedFile?
-  @State private var draft = ""
-  /// The stored draft was read; saving before that would overwrite it with the empty field.
-  @State private var isDraftLoaded = false
-  /// Whether an edit still waits for the typing pause (#1391).
-  @State private var draftSave = DraftSave()
-  @State private var maybeEditing: Message?
   @State private var maybeThread: ThreadTarget?
   @State private var extras: [String: MessageExtras] = [:]
-  @State private var attachments: [PickedFile] = []
-  /// The draft's files as the core has them (#1220): those not picked here show beside the picks.
-  @State private var draftFileItems: [DraftFileItem] = []
-  /// The draft's link preview (#2073), made by the core; read again on each change.
-  @State private var linkPreview = ComposerLinkPreview.none
-  /// Draft files removed or sent here, hidden while the core catches up.
-  @State private var goneDraftIds: Set<String> = []
-  @State private var attachmentError: AttachmentError?
   @State private var isPickingPhoto = false
   /// Files are being dragged over the conversation (#2074).
   @State private var isDropTargeted = false
@@ -44,8 +32,6 @@ struct ChatPane: View {
   @State private var isPickingSticker = false
   /// The core holds a verified sticker pack: the composer offers the sheet.
   @State private var hasStickers = false
-  /// This text's message ID until the server took it, so a retry after a lost answer holds one message.
-  @State private var maybeScheduleAttempt: (body: String, id: String)?
   @State private var isTakingPhoto = false
   @State private var photoSelection: [PhotosPickerItem] = []
   @State private var isShowingFiles = false
@@ -56,13 +42,9 @@ struct ChatPane: View {
   @State private var isShowingNotes = false
   /// The notes were opened from a mention in them (#2361): on its page, at the mention.
   @State private var maybeNotesRequest: OpenedNotes?
-  /// What the next message replies to; kept in the core with the draft (#1115).
-  @State private var maybeReply: ComposerReply?
   @State private var maybeSelectingText: Message?
   /// The number or address the user is adding to the contacts (#2047).
   @State private var maybeNewContact: NewContactTarget?
-  /// The stored reply target was read; saving before that would forget it.
-  @State private var isReplyLoaded = false
   @State private var maybeForwardingImage: FileInfo?
   @State private var isPictureGone = false
   @State private var maybeDeleting: Message?
@@ -82,8 +64,6 @@ struct ChatPane: View {
   /// The pictures of the chat and the viewer zooming out of them (#2012).
   @Namespace private var pictureZoom
   @State private var newBelowCount = 0
-  @State private var isSendFailed = false
-  @State private var isScheduleTooLarge = false
   @State private var mentionNames: (usernames: Set<String>, me: String) = ([], "")
   /// The groups the composer offers after `@` here (issue #206), and who the text's reach.
   @State private var mentionableGroups: [MentionableGroupItem] = []
@@ -172,6 +152,15 @@ struct ChatPane: View {
   /// The reaction a double tap toggles, as in most chat apps.
   private static let quickReaction = "👍"
 
+  init(conversation: ConversationItem, threadId: String?, account: Account) {
+    self.conversation = conversation
+    self.threadId = threadId
+    self.account = account
+    // The first one stays: a pane keeps its conversation (`.id` in `ConversationListView`).
+    _composer = State(
+      initialValue: ComposerModel(conversationId: conversation.id, maybeThreadId: threadId, myId: account.userId))
+  }
+
   // The view is cut into type-erased parts (`AnyView`: `lifecycle`, `screenWithDialogs`, `screen`,
   // `messageList`, `floatingComposer`, `composerRow`, `messageField`; #2392). As one type its
   // metadata nested so deep that SwiftUI's instantiation of it overflowed the main thread's stack
@@ -181,12 +170,7 @@ struct ChatPane: View {
     .fullScreenCover(item: $maybeEditingPicture) { file in
       PictureEditorView(file: file) { edited in
         guard edited.path != file.path else { return }
-        // The edited picture replaces the one in the draft (#1220).
-        var replacement = edited
-        replacement.maybeDraftId = PickedFile.newDraftId()
-        attachments = attachments.map { $0.id == file.id ? replacement : $0 }
-        if let id = file.maybeDraftId { removeDraftFile(id) }
-        Task { await attachToDraft([replacement]) }
+        composer.replace(file, with: edited, through: model)
         // The unedited copy in the staging folder goes, as on Android: it is no longer sent.
         try? FileManager.default.removeItem(atPath: file.path)
       }
@@ -245,7 +229,7 @@ struct ChatPane: View {
       VoiceRecorder.shared.interrupt(.left, owner: draftKey)
       VoicePlayer.shared.clearQueue(owner: draftKey)
       // Text typed less than the pause ago is stored now; the pause's task goes with the view.
-      Task { await saveDraft() }
+      Task { await composer.saveDraft(through: model) }
     }
   }
 
@@ -305,9 +289,9 @@ struct ChatPane: View {
       guard hasLoadedMessages, conversation.unreadCount > 0 else { return }
       await model.markRead(conversationId: conversation.id)
     }
-    .task(id: draft) {
-      groupReach = draft.contains("@")
-        ? await model.groupMentionReach(conversation.id, body: draft)
+    .task(id: composer.draft) {
+      groupReach = composer.draft.contains("@")
+        ? await model.groupMentionReach(conversation.id, body: composer.draft)
         : GroupMentionReachItem(notifiedCount: 0, outsideCount: 0)
     }
     .task {
@@ -335,53 +319,33 @@ struct ChatPane: View {
     // The composer lives in the core's drafts, so text typed before the app was killed is back
     // (issue #158), also from the user's other devices.
     .task(id: draftKey) {
-      // Text typed in the place just left is stored there first, not lost with the pause (#1391).
-      await saveDraft()
-      isDraftLoaded = false
-      let stored = await model.draft(conversationId: conversation.id, threadId: threadId)
-      draftSave.loaded(stored)
-      if draft.isEmpty { draft = stored }
-      isDraftLoaded = true
-      await reloadDraftFiles()
-      // A preview lost to a restart, or of a draft from another device, is made now.
-      if !draft.isEmpty {
-        await model.perform(.updateComposerLink(conversationId: conversation.id, maybeThreadId: threadId, body: draft))
-      }
+      await composer.loadDraft(through: model)
       await reloadLinkPreview()
-      if threadId == nil {
-        // What the user was answering when the app was killed comes back with the text (#1115).
-        if maybeReply == nil { maybeReply = await model.draftReply(conversationId: conversation.id) }
-        isReplyLoaded = true
-      }
+      await composer.loadReply(through: model)
       takeOpenedPlace()
     }
     // What another app shared, once the stored draft is in the composer: the user sends it (#208).
-    .task(id: "\(model.shareHandover?.share.id ?? "")/\(isDraftLoaded)") {
-      guard isDraftLoaded, threadId == nil, let shared = await model.takeShare(for: conversation.id) else { return }
-      if !shared.text.isEmpty {
-        draft = draft.isEmpty ? shared.text : draft + "\n" + shared.text
-        await model.perform(.updateComposerLink(conversationId: conversation.id, maybeThreadId: threadId, body: draft))
-      }
-      await attach(shared.files)
+    .task(id: "\(model.shareHandover?.share.id ?? "")/\(composer.isDraftLoaded)") {
+      guard composer.isDraftLoaded, threadId == nil, let shared = await model.takeShare(for: conversation.id) else { return }
+      if !shared.text.isEmpty { await composer.append(sharedText: shared.text, through: model) }
+      await composer.attach(shared.files, through: model)
     }
-    .onChange(of: draft) { _, text in
-      if isDraftLoaded && maybeEditing == nil { draftSave.edit(text, conversationId: conversation.id, threadId: threadId) }
-    }
-    .onChange(of: maybeReply) { _, reply in
+    .onChange(of: composer.draft) { _, text in composer.draftChanged(to: text) }
+    .onChange(of: composer.maybeReply) { _, reply in
       // At once: nothing is typed for it, and the app may be killed any time. Only a conversation's
       // own composer replies; a thread's has nothing of this to store.
-      guard isReplyLoaded, threadId == nil else { return }
+      guard composer.isReplyLoaded, threadId == nil else { return }
       Task { await model.perform(.setDraftReply(conversationId: conversation.id, reply: reply)) }
     }
-    .task(id: draft) {
+    .task(id: composer.draft) {
       // Saved after a pause in typing; a new keystroke cancels the wait.
-      let typed = draft
+      let typed = composer.draft
       guard (try? await Task.sleep(for: Self.draftSaveDelay)) != nil else { return }
-      await saveDraft(ifStill: typed)
+      await composer.saveDraft(ifStill: typed, through: model)
     }
     .onChange(of: scenePhase) { _, phase in
       // Leaving the app saves at once: it may be suspended and killed before the pause is over.
-      if phase == .background { Task { await saveDraft() } }
+      if phase == .background { Task { await composer.saveDraft(through: model) } }
       if phase == .active { readAgain &+= 1 }
     }
     .onChange(of: model.reopenedConversation) { _, reopened in
@@ -480,7 +444,7 @@ struct ChatPane: View {
     }
     .sheet(item: $maybeSelectingText) { message in
       SelectTextSheet(text: message.body) { quoted in
-        maybeReply = ComposerReply(message: message, quoting: quoted)
+        composer.maybeReply = ComposerReply(message: message, quoting: quoted)
         isComposerFocused = true
       }
     }
@@ -558,10 +522,10 @@ struct ChatPane: View {
     } message: { notice in
       Text(verbatim: notice.message)
     }
-    .alert("send_failed", isPresented: $isSendFailed) {
+    .alert("send_failed", isPresented: $composer.isSendFailed) {
       Button("done", role: .cancel) {}
     }
-    .alert("error_too_large", isPresented: $isScheduleTooLarge) {
+    .alert("error_too_large", isPresented: $composer.isScheduleTooLarge) {
       Button("done", role: .cancel) {}
     }
     .sheet(item: $maybeProfile) { person in
@@ -571,7 +535,7 @@ struct ChatPane: View {
       Button("done", role: .cancel) {}
     }
     .environment(\.openURL, messageLinkAction)
-    .alert("attachment_error_title", isPresented: attachmentErrorBinding, presenting: attachmentError) { _ in
+    .alert("attachment_error_title", isPresented: attachmentErrorBinding, presenting: composer.attachmentError) { _ in
       Button("done", role: .cancel) {}
     } message: { error in
       switch error {
@@ -678,7 +642,7 @@ struct ChatPane: View {
 
   /// The IDs of the rows this pane shows ahead of the core, oldest first.
   private var shownRowIds: [String] {
-    (model.shownSends.all[shownPlace] ?? []).map(\.message.id)
+    (model.shownSends.all[composer.shownPlace] ?? []).map(\.message.id)
   }
 
   private func followShownSends(before: [String], shown: [String]) {
@@ -981,8 +945,7 @@ struct ChatPane: View {
           if message.authorId == account.userId && !message.isPending && conversation.canPost {
             if message.maybePoll == nil {
               Button("edit") {
-                maybeEditing = message
-                draft = message.body
+                composer.startEditing(message)
               }
             }
             Button("delete") { maybeDeleting = message }
@@ -1021,7 +984,7 @@ struct ChatPane: View {
           .padding(.horizontal)
           .padding(.vertical, 2)
       }
-      composer
+      composerContent
     }
     .padding(.top, Self.scrimLead)
     .background {
@@ -1038,11 +1001,11 @@ struct ChatPane: View {
   /// leading side and the camera on the trailing side inside it, and a round send button beside
   /// it, filled while there is something to send.
   @ViewBuilder
-  private var composer: some View {
+  private var composerContent: some View {
     if conversation.canPost {
       VStack(alignment: .leading, spacing: 6) {
-        if linkPreview.isShown && maybeEditing == nil {
-          ComposerLinkPreviewCard(preview: linkPreview) {
+        if composer.linkPreview.isShown && composer.maybeEditing == nil {
+          ComposerLinkPreviewCard(preview: composer.linkPreview) {
             Task {
               await model.perform(.removeComposerLinkPreview(conversationId: conversation.id, maybeThreadId: threadId))
               await reloadLinkPreview()
@@ -1050,29 +1013,29 @@ struct ChatPane: View {
           }
           .transition(.opacity)
         }
-        if let reply = maybeReply { replyBar(reply) }
-        EmojiSuggestionBar(text: draft, caret: formatController.caret) { emoji in
-          let done = completingEmoji(in: draft, with: emoji, caret: formatController.caret)
+        if let reply = composer.maybeReply { replyBar(reply) }
+        EmojiSuggestionBar(text: composer.draft, caret: formatController.caret) { emoji in
+          let done = completingEmoji(in: composer.draft, with: emoji, caret: formatController.caret)
           formatController.place(caret: done.caret)
-          draft = done.text
+          composer.draft = done.text
         }
         MentionSuggestionBar(
-          text: draft, caret: formatController.caret, people: mentionPeople, groups: mentionableGroups,
+          text: composer.draft, caret: formatController.caret, people: mentionPeople, groups: mentionableGroups,
           priority: mentionPriority(
             messages: Array(messages.suffix(200)), myId: account.userId, people: mentionPeople,
             recentlyMentioned: MentionHistory.recent)
         ) { handle in
-          let done = completingMention(in: draft, handle: handle, caret: formatController.caret)
+          let done = completingMention(in: composer.draft, handle: handle, caret: formatController.caret)
           MentionHistory.note(handle)
           formatController.place(caret: done.caret)
-          draft = done.text
+          composer.draft = done.text
         }
         if groupReach.outsideCount > 0 {
           Text("group_mention_outside \(Int(groupReach.outsideCount))")
             .font(.app(.caption))
             .foregroundStyle(Theme.textMuted)
         }
-        if !attachments.isEmpty || !otherFiles.isEmpty { attachmentChips }
+        if !composer.attachments.isEmpty || !composer.otherFiles.isEmpty { attachmentChips }
         if isFormatBarShown && !VoiceRecorder.shared.showsBar(for: draftKey) {
           ComposerFormatBar(controller: formatController)
         }
@@ -1110,15 +1073,15 @@ struct ChatPane: View {
         }
       } else {
         Button { Task { await confirmThenSend(dueAtMs: nil) } } label: {
-          Image(systemName: maybeEditing == nil ? "arrow.up" : "checkmark")
+          Image(systemName: composer.maybeEditing == nil ? "arrow.up" : "checkmark")
             .font(.app(.body).weight(.semibold))
-            .foregroundStyle(canSubmit ? Theme.onAccent : Theme.textMuted)
+            .foregroundStyle(composer.canSubmit ? Theme.onAccent : Theme.textMuted)
             .frame(width: 44, height: 44)
-            .background(canSubmit ? Theme.accent : Theme.surface, in: Circle())
-            .overlay(Circle().stroke(canSubmit ? Color.clear : Theme.border))
+            .background(composer.canSubmit ? Theme.accent : Theme.surface, in: Circle())
+            .overlay(Circle().stroke(composer.canSubmit ? Color.clear : Theme.border))
         }
         .buttonStyle(.plain)
-        .disabled(!canSubmit)
+        .disabled(!composer.canSubmit)
         .accessibilityLabel(Text("send"))
       }
     }
@@ -1153,8 +1116,8 @@ struct ChatPane: View {
 
   private var messageFieldContent: some View {
     HStack(alignment: .bottom, spacing: 0) {
-      if maybeEditing != nil {
-        Button { cancelEditing() } label: { composerIcon("xmark") }
+      if composer.maybeEditing != nil {
+        Button { composer.cancelEditing() } label: { composerIcon("xmark") }
           .accessibilityLabel(Text("cancel"))
       } else {
         Menu {
@@ -1169,7 +1132,7 @@ struct ChatPane: View {
             Divider()
             // Text waits in the account data; with files or nothing to send there is nothing it can keep.
             Button("schedule_heading", systemImage: "clock") { isSchedulingSend = true }
-              .disabled(!canSchedule)
+              .disabled(!composer.canSchedule)
           }
         } label: {
           composerIcon("paperclip")
@@ -1178,7 +1141,7 @@ struct ChatPane: View {
       }
       // A `UITextView` that styles the Markdown as it will render (#1051); the placeholder is ours.
       ZStack(alignment: .topLeading) {
-        if draft.isEmpty {
+        if composer.draft.isEmpty {
           Text("composer_hint")
             .font(.app(.body))
             .foregroundStyle(Theme.textMuted)
@@ -1187,28 +1150,26 @@ struct ChatPane: View {
             .accessibilityHidden(true)
         }
         ComposerTextView(
-          text: $draft, isFocused: $isComposerFocused, controller: formatController,
+          text: $composer.draft, isFocused: $isComposerFocused, controller: formatController,
           accessibilityLabel: String(localized: "composer_hint"),
           onPasteImages: { images in Task { await attach(pasted: images) } },
-          onSend: { if canSubmit { Task { await confirmThenSend(dueAtMs: nil) } } },
+          onSend: { if composer.canSubmit { Task { await confirmThenSend(dueAtMs: nil) } } },
           onEditLast: editLastMessage)
       }
       .frame(maxWidth: .infinity)
-      .onChange(of: draft) { _, text in
+      .onChange(of: composer.draft) { _, text in
         announceTyping(text)
-        // Another text is another message, also if the same words come back later.
-        if let attempt = maybeScheduleAttempt, attempt.body != text { maybeScheduleAttempt = nil }
       }
       Button { isFormatBarShown.toggle() } label: { composerIcon("textformat") }
         .accessibilityLabel(Text(isFormatBarShown ? "composer_format_hide" : "composer_format_show"))
         .accessibilityAddTraits(isFormatBarShown ? .isSelected : [])
       // While typing the field needs the room; the camera comes back when it is empty.
       // Stickers (issue #2132) go out on their own, so only from the empty composer.
-      if draft.isEmpty && maybeEditing == nil && hasStickers && conversation.canPost {
+      if composer.draft.isEmpty && composer.maybeEditing == nil && hasStickers && conversation.canPost {
         Button { isPickingSticker = true } label: { composerIcon("rectangle.stack") }
           .accessibilityLabel(Text("sticker_open"))
       }
-      if draft.isEmpty && maybeEditing == nil && CameraPicker.isAvailable {
+      if composer.draft.isEmpty && composer.maybeEditing == nil && CameraPicker.isAvailable {
         Button { isTakingPhoto = true } label: { composerIcon("camera") }
           .accessibilityLabel(Text("attach_camera"))
       }
@@ -1221,8 +1182,7 @@ struct ChatPane: View {
   /// Nothing typed or attached, no edit, and the workspace allows voice messages. Stays while a
   /// held recording runs (the field is empty then).
   private var showsRecordButton: Bool {
-    voicePolicy.enabled && maybeEditing == nil && attachments.isEmpty && sendableOtherFiles.isEmpty
-      && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    voicePolicy.enabled && composer.isEmpty
   }
 
   /// An icon button inside the composer field: 44 pt to tap, in the muted colour.
@@ -1237,12 +1197,12 @@ struct ChatPane: View {
   private var canReply: Bool { threadId == nil && conversation.canPost }
 
   private func startReply(to message: Message) {
-    maybeReply = ComposerReply(message: message)
+    composer.maybeReply = ComposerReply(message: message)
     isComposerFocused = true
   }
 
   private func startImageReply(_ file: FileInfo) {
-    maybeReply = ComposerReply(image: file)
+    composer.maybeReply = ComposerReply(image: file)
     isComposerFocused = true
   }
 
@@ -1273,7 +1233,7 @@ struct ChatPane: View {
         Text(verbatim: reply.excerpt).font(.app(.caption)).foregroundStyle(Theme.textMuted).lineLimit(1)
       }
       Spacer()
-      Button { maybeReply = nil } label: { Image(systemName: "xmark.circle.fill") }
+      Button { composer.maybeReply = nil } label: { Image(systemName: "xmark.circle.fill") }
         .foregroundStyle(Theme.textMuted)
         .accessibilityLabel(Text("cancel"))
     }
@@ -1284,14 +1244,14 @@ struct ChatPane: View {
   private var attachmentChips: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 6) {
-        ForEach(attachments) { file in
+        ForEach(composer.attachments) { file in
           if PictureEdits.isEditable(file.mediaType) {
             pictureChip(file)
           } else {
             fileChip(file)
           }
         }
-        ForEach(otherFiles) { item in draftFileChip(item) }
+        ForEach(composer.otherFiles) { item in draftFileChip(item) }
       }
     }
   }
@@ -1310,7 +1270,7 @@ struct ChatPane: View {
     .buttonStyle(.plain)
     .accessibilityLabel(Text("composer_edit_picture \(file.fileName)"))
     .overlay(alignment: .topTrailing) {
-      Button { removeAttachment(file) } label: {
+      Button { composer.removeAttachment(file, through: model) } label: {
         Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
           .foregroundStyle(.white, .black.opacity(0.6))
       }
@@ -1321,7 +1281,7 @@ struct ChatPane: View {
   }
 
   private func fileChip(_ file: PickedFile) -> some View {
-    Button { removeAttachment(file) } label: {
+    Button { composer.removeAttachment(file, through: model) } label: {
       Label(file.fileName, systemImage: "xmark.circle.fill")
         .labelStyle(.titleAndIcon).font(.app(.caption)).lineLimit(1)
         .padding(.horizontal, 10).padding(.vertical, 6)
@@ -1335,7 +1295,7 @@ struct ChatPane: View {
   /// last opened. The cross removes it; one that won't go out says why.
   private func draftFileChip(_ item: DraftFileItem) -> some View {
     let maybeStatus = item.fileState.maybeStatusKey
-    return Button { removeDraftFile(item.id) } label: {
+    return Button { composer.removeDraftFile(item.id, through: model) } label: {
       HStack(spacing: 6) {
         if let ref = item.thumbnail {
           ThumbnailRefImage(ref: ref) { Theme.accentSoft }
@@ -1357,15 +1317,6 @@ struct ChatPane: View {
     }
     .buttonStyle(.plain)
     .accessibilityLabel(Text("composer_remove_file \(item.fileName)"))
-  }
-
-  /// The draft's files not picked here, and those of them that go out with the next send.
-  private var otherFiles: [DraftFileItem] { otherDraftFiles(draftFileItems, local: attachments, gone: goneDraftIds) }
-  private var sendableOtherFiles: [DraftFileItem] { otherFiles.filter(\.isSendable) }
-
-  private var canSubmit: Bool {
-    !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      || (maybeEditing == nil && (!attachments.isEmpty || !sendableOtherFiles.isEmpty))
   }
 
   private var preJoinBinding: Binding<Bool> {
@@ -1422,7 +1373,7 @@ struct ChatPane: View {
   }
 
   private var attachmentErrorBinding: Binding<Bool> {
-    Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })
+    Binding(get: { composer.attachmentError != nil }, set: { if !$0 { composer.attachmentError = nil } })
   }
 
   /// The picked messages, oldest first.
@@ -1586,8 +1537,7 @@ struct ChatPane: View {
       // #2132).
       if message.maybePoll == nil && message.maybeSticker == nil {
         Button("edit", systemImage: "pencil") {
-          maybeEditing = message
-          draft = message.body
+          composer.startEditing(message)
         }
       }
       Button("delete", systemImage: "trash", role: .destructive) { maybeDeleting = message }
@@ -1606,14 +1556,13 @@ struct ChatPane: View {
 
   /// Up in the empty composer: the user's newest message that can still be edited (#2075).
   private func editLastMessage() {
-    guard maybeEditing == nil, conversation.canPost,
+    guard composer.maybeEditing == nil, conversation.canPost,
       let message = messages.last(where: {
         $0.authorId == account.userId && !$0.isPending && !$0.body.isEmpty && $0.maybePlaceholder == nil
           && $0.maybeSticker == nil
       })
     else { return }
-    maybeEditing = message
-    draft = message.body
+    composer.startEditing(message)
   }
 
   /// A menu for each link, phone number, e-mail and address of the message (#2047, #2048): open,
@@ -1650,7 +1599,7 @@ struct ChatPane: View {
 
   /// Tells the others that the user types, at most every few seconds and only if they share it.
   private func announceTyping(_ text: String) {
-    guard isSharingTyping, maybeEditing == nil, shouldNotifyTyping(text, now: .now, lastNotified: maybeLastTypingNotified)
+    guard isSharingTyping, composer.maybeEditing == nil, shouldNotifyTyping(text, now: .now, lastNotified: maybeLastTypingNotified)
     else { return }
     maybeLastTypingNotified = .now
     Task { await model.perform(.typing(conversationId: conversation.id, maybeThreadId: threadId)) }
@@ -1805,49 +1754,15 @@ struct ChatPane: View {
     }
   }
 
-  /// Whether the composer holds what can wait: text, without files.
-  private var canSchedule: Bool {
-    attachments.isEmpty && sendableOtherFiles.isEmpty && maybeEditing == nil
-      && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-  }
-
-  /// A client message ID as the core reads it: 32 lowercase hex digits.
-  private func newClientMessageId() -> String {
-    UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-  }
-
-  /// Hands the composer's text to the server to hold, to go out at `dueAtMs`.
-  private func schedule(dueAtMs: Int64) async {
-    let body = emojiConvert(text: draft.trimmingCharacters(in: .whitespacesAndNewlines))
-    let replying = maybeReply
-    draft = ""
-    maybeReply = nil
-    let id = maybeScheduleAttempt.flatMap { $0.body == body ? $0.id : nil } ?? newClientMessageId()
-    maybeScheduleAttempt = nil
-    // The core compares the text with the one its preview is for (#2073).
-    await model.perform(.updateComposerLink(conversationId: conversation.id, maybeThreadId: threadId, body: body))
-    let request = SendRequest(
-      conversationId: conversation.id, maybeThreadId: threadId, body: body,
-      maybeReplyToId: replying?.messageId, maybeReplyAttachmentId: replying?.maybeAttachmentId, maybeClientMessageId: id,
-      linkPreview: .asShown)
-    if let failure = await model.performReporting(.scheduleMessage(request, dueAtMs: dueAtMs)) {
-      draft = body
-      // After the text: its change would drop the attempt again.
-      maybeScheduleAttempt = (body, id)
-      maybeReply = replying
-      if failure == .tooLarge { isScheduleTooLarge = true } else { isSendFailed = true }
-    }
-  }
-
   /// Sends (or schedules for `dueAtMs`) after the confirmations the text needs: `@channel`, or
   /// group mentions that notify more people than the same setting (issue #1619). The reach is read
   /// for this text; an edit is not asked about.
   private func confirmThenSend(dueAtMs: Int64?) async {
-    let checked = draft
-    if maybeEditing == nil, checked.contains("@") {
+    let checked = composer.draft
+    if composer.maybeEditing == nil, checked.contains("@") {
       let reach = await model.groupMentionReach(conversation.id, body: checked)
       // Typed on while it was read: the next tap asks again for the new text.
-      guard draft == checked else { return }
+      guard composer.draft == checked else { return }
       if let needed = MentionConfirmation.needed(
         body: checked, memberCount: memberCount, notified: Int(reach.notifiedCount),
         confirmOver: AppSettingsStores.confirmChannelOver())
@@ -1865,120 +1780,17 @@ struct ChatPane: View {
   }
 
   private func sendNow(dueAtMs: Int64?) async {
-    if let dueAtMs { await schedule(dueAtMs: dueAtMs) } else { await submit() }
-  }
-
-  private func submit() async {
-    // `:)` and `:tada:` become emoji, as on desktop and Android.
-    let body = emojiConvert(text: draft.trimmingCharacters(in: .whitespacesAndNewlines))
-    if let editing = maybeEditing {
-      guard !body.isEmpty else { return }
-      draft = ""
-      feelSend()
-      maybeEditing = nil
-      await model.perform(.editMessage(conversationId: conversation.id, messageId: editing.id, body: body))
-    } else if otherFiles.contains(where: { $0.fileState == .expired }) {
-      // A file the server held too long is gone: the user decides, nothing goes out without it unsaid.
-      attachmentError = .draftFilesExpired
-      return
-    } else if attachments.isEmpty && sendableOtherFiles.isEmpty && maybeReply == nil {
-      guard !body.isEmpty else { return }
-      let clientMessageId = newClientMessageId()
-      // The message shows in the list in this frame, as on Android and desktop (#2532): the row the
-      // core's outbox message replaces.
-      let maybeShown = shownAhead(clientMessageId: clientMessageId, body: body, reply: nil, items: [])
-      if let shown = maybeShown { model.shownSends.show(shown) }
-      draft = ""
-      feelSend()
-      // With the preview the composer showed (#2073): the core compares the text with the one its
-      // preview is for, so a link changed in the last pause goes out without one.
-      await model.perform(.updateComposerLink(conversationId: conversation.id, maybeThreadId: threadId, body: body))
-      let request = SendRequest(
-        conversationId: conversation.id, maybeThreadId: threadId, body: body, maybeClientMessageId: clientMessageId,
-        linkPreview: .asShown)
-      if await model.performChecked(.sendMessage(request)) {
-        if threadId == nil { Perf.begin(.messageSend, key: conversation.id) }
-        // The core has it: the next read of the list has its row, under either ID.
-        if let shown = maybeShown { model.shownSends.confirm(place: shown.place, id: shown.message.id) }
-      } else {
-        // Nothing was sent: its row goes, and the text comes back for another try unless the user
-        // typed the next message meanwhile.
-        if let shown = maybeShown { model.shownSends.withdraw(place: shown.place, id: shown.message.id) }
-        if draft.isEmpty { draft = body }
-        isSendFailed = true
-      }
-    } else {
-      let files = attachments
-      let fromDraft = sendableOtherFiles
-      // The draft's files go with the message; they don't show again while the core catches up.
-      let sentIds = Set(files.compactMap(\.maybeDraftId) + fromDraft.map(\.id))
-      let replying = maybeReply
-      let clientMessageId = newClientMessageId()
-      // Shown at once with its quote and files when the row can draw them as the core's will
-      // (#2729); otherwise the message comes with the core's row.
-      var maybeShown: ShownSends.Row?
-      if let items = ShownSends.draftItems(picked: files, fromDraft: fromDraft, draft: draftFileItems) {
-        maybeShown = shownAhead(clientMessageId: clientMessageId, body: body, reply: replying, items: items)
-      }
-      if let shown = maybeShown { model.shownSends.show(shown) }
-      draft = ""
-      feelSend()
-      attachments = []
-      goneDraftIds.formUnion(sentIds)
-      maybeReply = nil
-      await model.perform(.updateComposerLink(conversationId: conversation.id, maybeThreadId: threadId, body: body))
-      let request = SendRequest(
-        conversationId: conversation.id, maybeThreadId: threadId, body: body, files: files, draftFiles: fromDraft,
-        maybeReplyToId: replying?.messageId, maybeReplyAttachmentId: replying?.maybeAttachmentId,
-        maybeClientMessageId: clientMessageId, linkPreview: .asShown)
-      if await model.performChecked(.sendMessage(request)) {
-        if let shown = maybeShown { model.shownSends.confirm(place: shown.place, id: shown.message.id) }
-      } else {
-        // Nothing was sent: its row goes, and the text, the quote and the files come back for
-        // another try (the text and quote unless the user started the next message meanwhile).
-        if let shown = maybeShown { model.shownSends.withdraw(place: shown.place, id: shown.message.id) }
-        if draft.isEmpty { draft = body }
-        attachments = files + attachments
-        goneDraftIds.subtract(sentIds)
-        if maybeReply == nil { maybeReply = replying }
-        if files.isEmpty && fromDraft.isEmpty { isSendFailed = true } else { attachmentError = .sendFailed }
-      }
+    if let dueAtMs {
+      await composer.schedule(dueAtMs: dueAtMs, through: model)
+    } else if await composer.send(through: model, onLeave: feelSend) {
+      await reload()
     }
-    await reload()
   }
 
   /// The extras a row draws: the core's, or a row shown ahead of the core's own (#2729).
   private func drawnExtras(of messageId: String) -> MessageExtras? {
-    let shown: [ShownSends.Row]? = model.shownSends.all[shownPlace]
+    let shown: [ShownSends.Row]? = model.shownSends.all[composer.shownPlace]
     return ShownSends.extras(messageId, core: extras, shown: shown)
-  }
-
-  /// Where this pane's list shows the rows sent ahead of the core: the conversation or the thread.
-  private var shownPlace: ShownSends.Place {
-    ShownSends.Place(conversationId: conversation.id, maybeThreadId: threadId)
-  }
-
-  /// The row a send shows before the core has it (#2532, #2729), under the ID of the core's outbox
-  /// message, so the core's row replaces it in place; with the quote of `reply`, the draft's files
-  /// `items` and the composer's link preview. `nil` when the quoted author isn't known: that send
-  /// comes with the core's row.
-  private func shownAhead(
-    clientMessageId: String, body: String, reply maybeReply: ComposerReply?, items: [DraftFileItem]
-  ) -> ShownSends.Row? {
-    guard let id = ShownSends.pendingId(clientMessageId) else { return nil }
-    var maybeQuote: ReplyPreview?
-    if let reply = maybeReply {
-      guard let quote = ShownSends.quote(of: reply) else { return nil }
-      maybeQuote = quote
-    }
-    let files: [FileInfo] = items.map { ShownSends.file(conversationId: conversation.id, messageId: id, item: $0) }
-    let maybeFiles: [FileInfo]? = files.isEmpty ? nil : files
-    let message = Message(
-      id: id, conversationId: conversation.id, authorId: account.userId,
-      sentAtMs: Int64(Date().timeIntervalSince1970 * 1000), body: body, maybeThreadId: threadId)
-    let extras = MessageExtras(
-      shownFor: id, files: maybeFiles, maybeLinkPreview: linkPreview.maybeReady, maybeReply: maybeQuote)
-    return ShownSends.Row(message: message, extras: extras)
   }
 
   /// Says a copy worked: a success tap and a short "Copied" pill, as iOS has nothing of its own for it.
@@ -2006,21 +1818,13 @@ struct ChatPane: View {
       guard let take = try await VoiceRecorder.shared.takeForSending(owner: draftKey, importer: importer) else { return }
       file = take
     } catch let error as AttachmentError {
-      attachmentError = error
+      composer.attachmentError = error
       return
     } catch {
-      attachmentError = .unreadable
+      composer.attachmentError = .unreadable
       return
     }
-    let replying = maybeReply
-    maybeReply = nil
-    let request = SendRequest(
-      conversationId: conversation.id, maybeThreadId: threadId, body: "", files: [file],
-      maybeReplyToId: replying?.messageId, maybeReplyAttachmentId: replying?.maybeAttachmentId)
-    if !(await model.performChecked(.sendMessage(request))) {
-      maybeReply = replying
-      attachmentError = .sendFailed
-    }
+    await composer.sendVoice(file, through: model)
     await reload()
   }
 
@@ -2034,11 +1838,11 @@ struct ChatPane: View {
         if LivePhotoMotion.isSendingMotion {
           file.maybeMotion = await LivePhotoMotion.motion(of: item, beside: file, limits: await model.motionLimits())
         }
-        await attach([file])
+        await composer.attach([file], through: model)
       } catch let error as AttachmentError {
-        attachmentError = error
+        composer.attachmentError = error
       } catch {
-        attachmentError = .unreadable
+        composer.attachmentError = .unreadable
       }
     }
     photoSelection = []
@@ -2053,19 +1857,19 @@ struct ChatPane: View {
       for (index, image) in images.enumerated() {
         let file = folder.appendingPathComponent(image.fileName(index: index))
         try image.data.write(to: file)
-        await attach([try importer.importPickedMedia(PickedMedia(url: file))])
+        await composer.attach([try importer.importPickedMedia(PickedMedia(url: file))], through: model)
       }
     } catch let error as AttachmentError {
-      attachmentError = error
+      composer.attachmentError = error
     } catch {
-      attachmentError = .unreadable
+      composer.attachmentError = .unreadable
     }
   }
 
   /// A photo just taken: saved as a JPEG and attached like a picked one.
   private func attach(photo image: UIImage) async {
     guard let data = image.jpegData(compressionQuality: 0.85) else {
-      attachmentError = .unreadable
+      composer.attachmentError = .unreadable
       return
     }
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -2075,11 +1879,11 @@ struct ChatPane: View {
       try data.write(to: file)
       let importer = await model.attachmentImporter()
       let picked = try importer.importPickedMedia(PickedMedia(url: file))
-      await attach([picked])
+      await composer.attach([picked], through: model)
     } catch let error as AttachmentError {
-      attachmentError = error
+      composer.attachmentError = error
     } catch {
-      attachmentError = .unreadable
+      composer.attachmentError = .unreadable
     }
   }
 
@@ -2089,72 +1893,21 @@ struct ChatPane: View {
     for url in urls {
       do {
         let file = try importer.importDocument(at: url)
-        await attach([file])
+        await composer.attach([file], through: model)
       } catch let error as AttachmentError {
-        attachmentError = error
+        composer.attachmentError = error
       } catch {
-        attachmentError = .unreadable
+        composer.attachmentError = .unreadable
       }
     }
   }
 
   private var draftKey: String { "\(conversation.id)/\(threadId ?? "")" }
 
-  /// Picked files join the composer and go up with its draft at once (#1220): the draft keeps them
-  /// after the app was killed, and the user's other devices show and send them.
-  private func attach(_ files: [PickedFile]) async {
-    let inDraft = files.map { file in
-      var file = file
-      file.maybeDraftId = PickedFile.newDraftId()
-      return file
-    }
-    attachments.append(contentsOf: inDraft)
-    await attachToDraft(inDraft)
-  }
-
-  private func attachToDraft(_ files: [PickedFile]) async {
-    guard !files.isEmpty else { return }
-    await model.perform(.attachDraftFiles(conversationId: conversation.id, maybeThreadId: threadId, files: files))
-  }
-
-  /// A picked file taken out of the composer leaves the draft too.
-  private func removeAttachment(_ file: PickedFile) {
-    attachments.removeAll { $0.id == file.id }
-    if let id = file.maybeDraftId { removeDraftFile(id) }
-  }
-
-  /// Takes a file out of the draft on every device of the user; it doesn't show again meanwhile.
-  private func removeDraftFile(_ id: String) {
-    goneDraftIds.insert(id)
-    Task { await model.perform(.removeDraftFile(conversationId: conversation.id, maybeThreadId: threadId, id: id)) }
-  }
-
   private func reloadLinkPreview() async {
     let read = await model.composerLinkPreview(conversationId: conversation.id, threadId: threadId)
-    guard read != linkPreview else { return }
-    withAnimation(Motion.base(reduceMotion)) { linkPreview = read }
-  }
-
-  private func reloadDraftFiles() async {
-    guard let files = await model.draftFiles(conversationId: conversation.id, threadId: threadId) else { return }
-    if files != draftFileItems { draftFileItems = files }
-  }
-
-  /// Keeps the composer text in the core; an edit of a sent message is no draft.
-  /// With `typed`, only if that text still waits (the pause is over); else whatever waits.
-  private func saveDraft(ifStill typed: String? = nil) async {
-    guard maybeEditing == nil else { return }
-    let maybeDue = typed.map { draftSave.takeDue(for: $0) } ?? draftSave.takePending()
-    guard let due = maybeDue else { return }
-    await model.perform(.setDraft(conversationId: due.conversationId, maybeThreadId: due.maybeThreadId, body: due.text))
-    // The pause in typing is the link preview's debounce too (#2073).
-    await model.perform(
-      .updateComposerLink(conversationId: due.conversationId, maybeThreadId: due.maybeThreadId, body: due.text))
-  }
-
-  private func cancelEditing() {
-    maybeEditing = nil
-    draft = ""
+    guard read != composer.linkPreview else { return }
+    withAnimation(Motion.base(reduceMotion)) { composer.linkPreview = read }
   }
 
   /// Performance data (#1521): a send ends once the server took it, the catch-up once the store
@@ -2174,7 +1927,7 @@ struct ChatPane: View {
     await waitForRestingList()
     guard !Task.isCancelled else { return false }
     let isRead = await reload()
-    await reloadDraftFiles()
+    await composer.reloadDraftFiles(through: model)
     await reloadLinkPreview()
     if isChannel { maybeAnchorMarks = await model.channelAnchorMarks(conversation.id) }
     if threadId == nil { maybeLegalHold = await model.legalHold(on: conversation.id) }
@@ -2225,7 +1978,7 @@ struct ChatPane: View {
       }
       messages = read.map { $0.named(threadAuthors) }
       // The core's rows replace the ones the composer showed ahead of it.
-      model.shownSends.settle(place: shownPlace, tail: read, extras: maybeExtras ?? [:], read: shownRead)
+      model.shownSends.settle(place: composer.shownPlace, tail: read, extras: maybeExtras ?? [:], read: shownRead)
       rebuildFeed()
       hasLoadedMessages = true
       showExtras(maybeExtras)
@@ -2258,7 +2011,7 @@ struct ChatPane: View {
       messages = page.messages
       gaps = page.gaps
       // The core's rows replace the ones the composer showed ahead of it.
-      model.shownSends.settle(place: shownPlace, tail: page.messages, extras: maybeExtras ?? [:], read: shownRead)
+      model.shownSends.settle(place: composer.shownPlace, tail: page.messages, extras: maybeExtras ?? [:], read: shownRead)
       rebuildFeed()
       hasLoadedMessages = true
       showExtras(maybeExtras)
@@ -2338,7 +2091,7 @@ struct ChatPane: View {
     // list isn't applied again, which would stop a scroll in flight.
     let fromStore = threadId == nil ? withNotified(messages, maybeNotified) : messages
     // A window away from the newest messages has no end to add sends to (issue #2618).
-    let shown = hasNewer ? fromStore : ShownSends.merged(fromStore, model.shownSends.all[shownPlace])
+    let shown = hasNewer ? fromStore : ShownSends.merged(fromStore, model.shownSends.all[composer.shownPlace])
     var next = messageFeed(shown, gaps: threadId == nil ? gaps : [], revision: feed.revision)
     guard next != feed else { return }
     next.revision = feed.revision &+ 1
