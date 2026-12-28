@@ -72,10 +72,8 @@ struct ChatPane: View {
   @State private var maybeVideo: FileInfo?
   @State private var maybeShowingEdits: MessageTarget?
   @State private var maybeLastTypingNotified: Date?
-  /// Others' reactions to the user's messages not seen yet: the heart button (issue #1009).
-  @State private var unseenReactions = UnseenReactions()
-  /// The reactions reported seen: changed by scrolling, shown by nothing.
-  @State private var onScreen = ListScrollState()
+  /// The wait of a read for the list to rest: shown by nothing.
+  @State private var readWait = ListReadWait()
   @State private var listController = MessageListController()
   @State private var isRefreshFailed = false
   /// The message the heart button goes to, until its row is loaded.
@@ -244,9 +242,7 @@ struct ChatPane: View {
         await fullPass()
       }
     }
-    // While a file moves, its progress is read every second (the core reports changes in the store,
-    // not every chunk).
-    .task(id: isTransferring) { await followTransfers() }
+    .task(id: feed.isTransferring) { await feed.followTransfers(through: model, onShown: dropGoneFromSelection) }
     // Not in the passes, which keep the unread count they started with.
     .task(id: feed.readMarkKey(conversation)) { await feed.markRead(conversation, through: model) }
     .task(id: composer.draft) {
@@ -622,8 +618,8 @@ struct ChatPane: View {
   /// The heart to the oldest unseen reaction and the way down, over the end of the list.
   private var jumpButtons: some View {
     VStack(alignment: .trailing, spacing: 12) {
-      if threadId == nil, unseenReactions.count > 0, !unseenReactions.messages.isEmpty {
-        ReactionJumpButton(count: unseenReactions.count) { jumpToReaction() }
+      if threadId == nil, feed.unseenReactions.count > 0, !feed.unseenReactions.messages.isEmpty {
+        ReactionJumpButton(count: feed.unseenReactions.count) { jumpToReaction() }
           .transition(Motion.enter(reduceMotion))
       }
       if !feed.isAtBottom || feed.hasNewer {
@@ -638,7 +634,7 @@ struct ChatPane: View {
         }
       }
     }
-    .animation(Motion.base(reduceMotion), value: unseenReactions.count > 0)
+    .animation(Motion.base(reduceMotion), value: feed.unseenReactions.count > 0)
   }
 
   /// One row of the list, in the environment the conversation gives its rows (a cell's hosting
@@ -695,10 +691,7 @@ struct ChatPane: View {
     }
   }
 
-  private func rowsOnScreenChanged(_ rows: VisibleRows) {
-    feed.rowsOnScreenChanged(rows, through: model)
-    reportSeenReactions()
-  }
+  private func rowsOnScreenChanged(_ rows: VisibleRows) { feed.rowsOnScreenChanged(rows, through: model) }
 
   private func atBottomChanged(_ atBottom: Bool) {
     feed.atBottomChanged(atBottom)
@@ -1546,10 +1539,7 @@ struct ChatPane: View {
   /// The heart button: the oldest message with an unseen reaction, seen from now on, loaded if it
   /// isn't yet and then shown like a linked message.
   private func jumpToReaction() {
-    guard let oldest = unseenReactions.messages.first else { return }
-    if onScreen.reactionMarks.jumped(to: oldest) {
-      Task { await model.perform(.markReactionsSeen(conversationId: conversation.id, messageIds: [oldest])) }
-    }
+    guard let oldest = feed.takeOldestUnseenReaction(through: model) else { return }
     maybeReactionTarget = oldest
     focusReactionTarget()
   }
@@ -1583,13 +1573,6 @@ struct ChatPane: View {
       try? await Task.sleep(for: .seconds(2.5))
       if maybeHighlighted == target { withAnimation(Motion.slow(reduceMotion)) { maybeHighlighted = nil } }
     }
-  }
-
-  /// Rows on screen whose reactions wait unseen are seen now.
-  private func reportSeenReactions() {
-    let seen = onScreen.reactionMarks.seen(onScreen: feed.rowsOnScreen.ids, unseen: unseenReactions)
-    guard !seen.isEmpty else { return }
-    Task { await model.perform(.markReactionsSeen(conversationId: conversation.id, messageIds: seen)) }
   }
 
   /// Forward, pin, save, link, unread from here and the edit history: what Android offers too.
@@ -1815,17 +1798,7 @@ struct ChatPane: View {
   /// Reads the messages again; messages deleted meanwhile leave the selection as the rows change.
   @discardableResult
   private func reload() async -> Bool {
-    var isRead = await feed.reload(conversation, through: model, onShown: dropGoneFromSelection)
-    // After a failed read the next change reads all of it again, the reactions too.
-    if threadId == nil && isRead {
-      if let unseen = await model.unseenReactions(conversationId: conversation.id) {
-        unseenReactions = unseen
-      } else {
-        isRead = false
-      }
-      reportSeenReactions()
-    }
-    return isRead
+    await feed.reload(conversation, through: model, onShown: dropGoneFromSelection)
   }
 
   /// How long a read after a change waits at most for the list to rest.
@@ -1836,16 +1809,16 @@ struct ChatPane: View {
   /// also over several changes, so a long scroll doesn't hold new messages back.
   private func waitForRestingList() async {
     guard listController.isScrolling else {
-      onScreen.maybeReadWaitsSince = nil
+      readWait.maybeSince = nil
       return
     }
-    let since = onScreen.maybeReadWaitsSince ?? .now
-    onScreen.maybeReadWaitsSince = since
+    let since = readWait.maybeSince ?? .now
+    readWait.maybeSince = since
     while listController.isScrolling, Date.now.timeIntervalSince(since) < Self.maxReadWait {
       try? await Task.sleep(for: .milliseconds(60))
       if Task.isCancelled { return }
     }
-    onScreen.maybeReadWaitsSince = nil
+    readWait.maybeSince = nil
   }
 
   /// The jump to the newest messages from a window away from them: the newest page, at its end.
@@ -1860,22 +1833,6 @@ struct ChatPane: View {
 
   private var passKey: PassKey {
     PassKey(conversationId: conversation.id, readAgain: readAgain, isCatchingUp: conversation.isCatchingUp)
-  }
-
-  /// A file of a shown message moves (`followTransfers`).
-  private var isTransferring: Bool {
-    feed.extras.values.contains { $0.files?.contains { $0.transfer.isInProgress } == true }
-  }
-
-  /// While a file moves, its progress is re-read every second (the core reports changes in the
-  /// store, not every chunk).
-  private func followTransfers() async {
-    while isTransferring {
-      try? await Task.sleep(for: .seconds(1))
-      if Task.isCancelled { return }
-      await feed.reloadExtras(through: model)
-      dropGoneFromSelection()
-    }
   }
 }
 

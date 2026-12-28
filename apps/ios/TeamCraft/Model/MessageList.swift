@@ -288,11 +288,9 @@ struct FrameStats: Equatable {
   }
 }
 
-/// What scrolling the message list changes and no view shows (the reactions reported seen): a
-/// reference the conversation keeps outside its state, so scrolling re-renders nothing (#2180).
+/// Since when a read after a change waits for the list to rest: a reference the conversation keeps
+/// outside its state, so a scroll re-renders nothing (#2180).
 @MainActor
-final class ListScrollState {
-  var reactionMarks = ReactionMarks()
-  /// Since when a read after a change waits for the list to rest.
-  var maybeReadWaitsSince: Date?
+final class ListReadWait {
+  var maybeSince: Date?
 }

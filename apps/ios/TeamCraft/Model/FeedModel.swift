@@ -19,6 +19,7 @@ protocol FeedHost: AnyObject {
   func readNotifiedConversation(_ conversationId: String) async -> Result<NotifiedConversation?, Error>
   func olderHistory(conversationId: String) async -> OlderHistory?
   func keyCatchUp() async -> KeyCatchUpItem?
+  func unseenReactions(conversationId: String) async -> UnseenReactions?
   func markRead(conversationId: String, maybeThroughMessageId: String?) async
 }
 
@@ -30,8 +31,8 @@ extension AppModel: FeedHost {
 }
 
 /// The messages of one conversation, or of one of its threads: reading them, paging both ways, the
-/// holes in the history, the jump to a message and what is marked read (#2887). `ChatPane` draws
-/// them and scrolls the list, whose rows on screen it tells.
+/// holes in the history, the jump to a message, the reactions not seen yet and what is marked read
+/// (#2887). `ChatPane` draws them and scrolls the list, whose rows on screen it tells.
 ///
 /// The calls that follow a change get the conversation as their caller had it: a pass keeps the
 /// unread count and the catch-up mark it started with, however long it reads.
@@ -43,6 +44,8 @@ final class FeedModel {
   private static let aheadRows = 20
   /// How often a failed read is tried again before the next change does.
   private static let readRetries = 4
+  /// How often the progress of a moving file is read.
+  private static let transferInterval = Duration.seconds(1)
 
   let conversationId: String
   let maybeThreadId: String?
@@ -65,6 +68,8 @@ final class FeedModel {
   /// The reader is at the end of the list, as the list says.
   private(set) var isAtBottom = true
   private(set) var maybeKeyCatchUp: KeyCatchUpItem?
+  /// Others' reactions to the user's messages not seen yet: the heart button (issue #1009).
+  private(set) var unseenReactions = UnseenReactions()
   private var isLoadingOlder = false
   /// Older history the store doesn't hold: asked for when the feed reaches the store's end.
   private var serverHistory = OlderHistory.complete
@@ -74,7 +79,8 @@ final class FeedModel {
   /// The rows shown last came from a window away from the newest messages, or left one (issue
   /// #2618): their newest row moved by paging, not by a new message.
   @ObservationIgnored private(set) var isWindowChange = false
-  @ObservationIgnored private(set) var rowsOnScreen = VisibleRows()
+  @ObservationIgnored private var rowsOnScreen = VisibleRows()
+  @ObservationIgnored private var reactionMarks = ReactionMarks()
   /// Holes in the history among the messages (issue #1438): a catch-up read the newest ones first.
   @ObservationIgnored private var gaps: [HistoryGap] = []
   /// A page of a hole was asked for; the next read says how it stands.
@@ -93,7 +99,7 @@ final class FeedModel {
   @ObservationIgnored private var askedThreadAuthors: Set<String> = []
   /// Whether this conversation caught up with the server once open (#1521).
   @ObservationIgnored private var maybeCatchUp: CatchUpMeasure?
-  /// Waits between tries of a failed read (tests don't wait).
+  /// Waits between tries and reads (tests don't wait).
   @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
 
   init(
@@ -117,6 +123,11 @@ final class FeedModel {
         .none
       }
     return MessageListTop(showsSkeleton: maybeThreadId == nil && !hasLoadedMessages && messages.isEmpty, older: older)
+  }
+
+  /// A file of a shown message moves (`followTransfers`).
+  var isTransferring: Bool {
+    extras.values.contains { $0.files?.contains { $0.transfer.isInProgress } == true }
   }
 
   // MARK: Reading
@@ -160,11 +171,17 @@ final class FeedModel {
     laidOut = next
   }
 
-  /// The extras of the messages shown, read again.
-  func reloadExtras(through host: some FeedHost) async {
-    let read = await host.extras(conversationId: conversationId, messageIds: messages.map(\.id))
-    await warmThumbnails(of: read, through: host)
-    extras = read
+  /// While a file moves, its progress is read every second (the core reports changes in the store,
+  /// not every chunk).
+  func followTransfers(through host: some FeedHost, onShown: () -> Void) async {
+    while isTransferring {
+      try? await sleep(Self.transferInterval)
+      if Task.isCancelled { return }
+      let read = await host.extras(conversationId: conversationId, messageIds: messages.map(\.id))
+      await warmThumbnails(of: read, through: host)
+      extras = read
+      onShown()
+    }
   }
 
   // MARK: Read marks
@@ -182,11 +199,13 @@ final class FeedModel {
 
   // MARK: The rows on screen
 
-  /// The rows on screen changed: page back or forward, or fill a hole, as the reader nears them.
+  /// The rows on screen changed: page back or forward, fill a hole or see reactions as the reader
+  /// nears them.
   func rowsOnScreenChanged(_ rows: VisibleRows, through host: some FeedHost) {
     rowsOnScreen = rows
     pageBackIfNearOldest(through: host)
     pageForwardIfNearNewest(through: host)
+    reportSeenReactions(through: host)
     fillGapIfNear(through: host)
   }
 
@@ -255,6 +274,16 @@ final class FeedModel {
     fillGap(gap, from: gapEdge(gap, firstVisible: firstVisible), through: host)
   }
 
+  // MARK: Reactions
+
+  /// The heart button: the oldest message with an unseen reaction, seen from now on; `nil` without
+  /// one.
+  func takeOldestUnseenReaction(through host: some FeedHost) -> String? {
+    guard let oldest = unseenReactions.messages.first else { return nil }
+    if reactionMarks.jumped(to: oldest) { markReactionsSeen([oldest], through: host) }
+    return oldest
+  }
+
   // MARK: Performance data (#1521)
 
   func opened() { maybeCatchUp = CatchUpMeasure(conversationId: conversationId) }
@@ -316,7 +345,8 @@ final class FeedModel {
     pageBackIfNearOldest(through: host)
     fillGapIfNear(through: host)
     maybeKeyCatchUp = await host.keyCatchUp()
-    return maybeExtras != nil
+    let isUnseenRead = await readUnseenReactions(through: host)
+    return maybeExtras != nil && isUnseenRead
   }
 
   /// A page read beyond the rows shown (paged back or forward, or reaching a message), with its
@@ -392,6 +422,25 @@ final class FeedModel {
     }
     let isFromPush = maybeNotified != nil
     maybeCatchUp?.observe(isBehind: isFromPush || isCatchingUp, isFromPush: isFromPush, hasGaps: !page.gaps.isEmpty)
+  }
+
+  /// `false` when the read failed, which keeps those shown.
+  private func readUnseenReactions(through host: some FeedHost) async -> Bool {
+    let maybeUnseen = await host.unseenReactions(conversationId: conversationId)
+    if let unseen = maybeUnseen { unseenReactions = unseen }
+    reportSeenReactions(through: host)
+    return maybeUnseen != nil
+  }
+
+  /// Rows on screen whose reactions wait unseen are seen now.
+  private func reportSeenReactions(through host: some FeedHost) {
+    let seen = reactionMarks.seen(onScreen: rowsOnScreen.ids, unseen: unseenReactions)
+    guard !seen.isEmpty else { return }
+    markReactionsSeen(seen, through: host)
+  }
+
+  private func markReactionsSeen(_ messageIds: [String], through host: some FeedHost) {
+    Task { await host.perform(.markReactionsSeen(conversationId: conversationId, messageIds: messageIds)) }
   }
 
   /// A reader within `aheadRows` of the oldest row asks for the next page: as the rows on screen

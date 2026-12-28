@@ -405,6 +405,55 @@ final class FeedModelTests: XCTestCase {
     XCTAssertEqual(feed.laidOut.ids, ids(1...4))
   }
 
+  // MARK: Reactions
+
+  func testReactionsOnScreenAreReportedSeenOnce() async {
+    let host = FakeHost(count: 100)
+    host.unseen = UnseenReactions(count: 2, messages: ["50", "95"])
+    let feed = feed()
+    await reload(feed, host)
+    look(feed, host, at: 90...100)
+    look(feed, host, at: 89...99)
+    await settle()
+    XCTAssertEqual(host.actions, ["seen 95"])
+    // The heart button goes to the oldest, seen from now on though its row isn't on screen.
+    XCTAssertEqual(feed.takeOldestUnseenReaction(through: host), "50")
+    XCTAssertEqual(feed.takeOldestUnseenReaction(through: host), "50")
+    await settle()
+    XCTAssertEqual(host.actions, ["seen 95", "seen 50"])
+  }
+
+  func testAFailedReadOfTheReactionsKeepsThemAndReadsAgain() async {
+    let host = FakeHost(count: 100)
+    host.unseen = UnseenReactions(count: 1, messages: ["50"])
+    let feed = feed()
+    await reload(feed, host)
+    host.unseen = nil
+    let isRead = await feed.reload(conversation(), through: host, onShown: {})
+    XCTAssertFalse(isRead)
+    XCTAssertEqual(feed.unseenReactions.count, 1)
+  }
+
+  // MARK: Transfers
+
+  func testAMovingFileIsFollowedUntilItIsHere() async {
+    let host = FakeHost(count: 100)
+    host.maybeTransferState = "downloading"
+    let waits = Waits()
+    let feed = FeedModel(conversationId: conversationId, maybeThreadId: nil, sleep: { await waits.wait($0) })
+    await reload(feed, host)
+    XCTAssertTrue(feed.isTransferring)
+    var shown = 0
+    await feed.followTransfers(through: host) {
+      shown += 1
+      if shown == 2 { host.maybeTransferState = "local" }
+    }
+    XCTAssertFalse(feed.isTransferring)
+    XCTAssertEqual(shown, 3)
+    let waited = await waits.all
+    XCTAssertEqual(waited, Array(repeating: .seconds(1), count: 3))
+  }
+
   // MARK: Helpers
 
   private func feed() -> FeedModel {
@@ -451,6 +500,12 @@ final class FeedModelTests: XCTestCase {
   }
 }
 
+/// What a test's model waited for, without waiting.
+private actor Waits {
+  private(set) var all: [Duration] = []
+  func wait(_ duration: Duration) { all.append(duration) }
+}
+
 /// The app around the messages: `count` messages in the store, read as the core reads them.
 @MainActor
 private final class FakeHost: FeedHost {
@@ -463,7 +518,9 @@ private final class FakeHost: FeedHost {
   var gaps: [HistoryGap] = []
   var maybeFirstUnread: String?
   var olderHistory = OlderHistory.complete
+  var unseen: UnseenReactions? = UnseenReactions()
   var notified: Result<NotifiedConversation?, Error> = .success(nil)
+  var maybeTransferState: String?
   var failsMessages = false
   var failsExtras = false
   /// Runs at every call: what the screen would draw at that moment.
@@ -482,6 +539,7 @@ private final class FakeHost: FeedHost {
     switch action {
     case .loadOlderHistory: actions.append("older")
     case .fillHistoryGap(_, let after, let edge): actions.append("gap \(after) \(edge.rawValue)")
+    case .markReactionsSeen(_, let messageIds): actions.append("seen \(messageIds.joined(separator: " "))")
     default: XCTFail("not the messages' to ask")
     }
   }
@@ -518,7 +576,7 @@ private final class FakeHost: FeedHost {
     guard !failsExtras else { return nil }
     var read = pendingExtras
     for id in messageIds where !pending.contains(where: { $0.id == id }) {
-      read[id] = MessageExtras(shownFor: id, sendState: nil)
+      read[id] = MessageExtras(shownFor: id, files: maybeTransferState.map { [file(id, state: $0)] }, sendState: nil)
     }
     return read
   }
@@ -557,6 +615,11 @@ private final class FakeHost: FeedHost {
     return nil
   }
 
+  func unseenReactions(conversationId: String) async -> UnseenReactions? {
+    whileAsked()
+    return unseen
+  }
+
   func markRead(conversationId: String, maybeThroughMessageId: String?) async { marksRead += 1 }
 
   private func page(_ first: Int, _ last: Int) -> MessagePage {
@@ -570,5 +633,13 @@ private final class FakeHost: FeedHost {
     Message(
       id: String(number), conversationId: conversationId, authorId: authorId, sentAtMs: Int64(number) * 1_000,
       body: "text \(number)")
+  }
+
+  private func file(_ messageId: String, state: String) -> FileInfo {
+    FileInfo(
+      conversation: conversationId, message: messageId, fileId: "f\(messageId)", fileName: "a.txt",
+      mediaType: "text/plain", sizeBytes: 1, thumbnail: nil,
+      transfer: FileTransfer(
+        state: state, doneBytes: nil, totalBytes: nil, failedAttempts: nil, path: nil, reason: nil))
   }
 }
