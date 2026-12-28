@@ -96,6 +96,9 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.TextStyle
 
+/** Beside a label with a hint below it the box stands at the label, not in the middle of both. */
+private val CHECKBOX_LINE_OFFSET = 2.dp
+
 /** The repeat choices, in the order desktop offers them. */
 private val REPEATS = listOf(
   MeetingRepeat.NEVER to R.string.meeting_repeat_never,
@@ -183,9 +186,9 @@ internal fun NotetakerRow(form: MeetingForm, bot: String, isSaving: Boolean, cha
         change(form.copy(maybeNotetakerUserId = if (it) bot else null))
       }
       .padding(horizontal = Spacing.l, vertical = Spacing.s),
-    verticalAlignment = Alignment.CenterVertically,
+    verticalAlignment = Alignment.Top,
   ) {
-    Checkbox(checked = isTicked, onCheckedChange = null, enabled = !isSaving)
+    Checkbox(checked = isTicked, onCheckedChange = null, enabled = !isSaving, modifier = Modifier.padding(top = CHECKBOX_LINE_OFFSET))
     Column(Modifier.weight(1f).padding(start = Spacing.m)) {
       Text(stringResource(R.string.meeting_form_notetaker))
       Text(
@@ -311,9 +314,9 @@ private fun SendMyselfRow(form: MeetingForm, isSaving: Boolean, change: (Meeting
         change(form.copy(sendsInvitationsMyself = it))
       }
       .padding(vertical = Spacing.s),
-    verticalAlignment = Alignment.CenterVertically,
+    verticalAlignment = Alignment.Top,
   ) {
-    Checkbox(checked = form.sendsInvitationsMyself, onCheckedChange = null, enabled = !isSaving)
+    Checkbox(checked = form.sendsInvitationsMyself, onCheckedChange = null, enabled = !isSaving, modifier = Modifier.padding(top = CHECKBOX_LINE_OFFSET))
     Column(Modifier.weight(1f).padding(start = Spacing.m)) {
       Text(stringResource(R.string.meeting_send_myself))
       Text(
@@ -372,9 +375,9 @@ internal fun RepeatSection(
         .toggleable(value = repeat.skipsHolidays, role = Role.Checkbox, enabled = !isSaving) {
           change(form.copy(repeatRule = repeat.copy(skipsHolidays = it)))
         },
-      verticalAlignment = Alignment.CenterVertically,
+      verticalAlignment = Alignment.Top,
     ) {
-      Checkbox(checked = repeat.skipsHolidays, onCheckedChange = null, enabled = !isSaving)
+      Checkbox(checked = repeat.skipsHolidays, onCheckedChange = null, enabled = !isSaving, modifier = Modifier.padding(top = CHECKBOX_LINE_OFFSET))
       Column(Modifier.weight(1f).padding(start = Spacing.m)) {
         Text(stringResource(R.string.meeting_form_skip_holidays))
         Text(
