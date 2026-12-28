@@ -341,9 +341,7 @@ impl RendezvousChannel {
 
 impl fmt::Debug for RendezvousChannel {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.debug_struct("RendezvousChannel")
-      .field("short_code", &self.short_code())
-      .finish_non_exhaustive()
+    f.write_str("RendezvousChannel([redacted])")
   }
 }
 
@@ -471,6 +469,14 @@ mod tests {
     ] {
       assert!(!channel.is_short_code(&wrong), "{wrong:?}");
     }
+  }
+
+  #[test]
+  fn debug_text_has_neither_the_key_nor_the_short_code() {
+    let key = RendezvousKey::generate(&mut OsRng);
+    assert_eq!(format!("{key:?}"), "RendezvousKey([redacted])");
+    let (channel, _) = handshake(&key, &key).unwrap();
+    assert_eq!(format!("{channel:?}"), "RendezvousChannel([redacted])");
   }
 
   #[test]
