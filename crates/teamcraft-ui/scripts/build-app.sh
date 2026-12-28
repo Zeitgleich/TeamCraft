@@ -26,6 +26,7 @@ target_dir="${CARGO_TARGET_DIR:-$root/target}"
 if [ "${TRUNK_PROFILE:-debug}" = "release" ]; then
   profile=web-release
   profile_flag="--profile=web-release"
+  stack_flag=""
 else
   profile=debug
   profile_flag=""
@@ -34,6 +35,9 @@ else
   # with "memory access out of bounds" (#1504). opt-level 1 reuses the frames' slots; dependencies
   # are optimized anyway ([profile.dev.package."*"]).
   export CARGO_PROFILE_DEV_OPT_LEVEL=1
+  # Even so, the signed-in app's first render outgrew that 1 MiB (1.22 MiB, #2917). The bigger stack is
+  # for debug builds only; the release build's frames are small and it keeps the default.
+  stack_flag="-C link-arg=-zstack-size=4194304"
 fi
 features_flag=""
 if [ -n "${TEAMCRAFT_WEB_FEATURES:-}" ]; then
@@ -45,14 +49,14 @@ fi
 # shellcheck disable=SC2086
 cargo rustc --manifest-path "$root/Cargo.toml" -p teamcraft-ui --bin teamcraft-ui \
   --target wasm32-unknown-unknown $profile_flag $features_flag -- \
-  -C link-arg=--emit-relocs -C strip=none
+  $stack_flag -C link-arg=--emit-relocs -C strip=none
 wasm="$target_dir/wasm32-unknown-unknown/$profile/teamcraft-ui.wasm"
 # The guest build (#2571): the page a guest's meeting link opens, without the signed-in app
 # (`member` off). init.js starts it for such a link.
 # shellcheck disable=SC2086
 cargo rustc --manifest-path "$root/Cargo.toml" -p teamcraft-ui --bin teamcraft-guest \
   --target wasm32-unknown-unknown $profile_flag --no-default-features $features_flag -- \
-  -C link-arg=--emit-relocs -C strip=none
+  $stack_flag -C link-arg=--emit-relocs -C strip=none
 guest_wasm="$target_dir/wasm32-unknown-unknown/$profile/teamcraft-guest.wasm"
 
 set -- --input "$wasm" --guest-input "$guest_wasm" --staging "$dist" --name teamcraft-ui \
