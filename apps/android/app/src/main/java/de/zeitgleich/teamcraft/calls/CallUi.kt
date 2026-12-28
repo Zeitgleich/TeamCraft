@@ -608,7 +608,7 @@ private fun SoloStage(ui: CallUiState, person: Person, status: CallStatus, chrom
       overflow = TextOverflow.Ellipsis,
     )
     Spacer(Modifier.size(8.dp))
-    StatusLine(status, person.takeIf { it.userId.isNotEmpty() }, MaterialTheme.typography.bodyLarge)
+    StatusLine(status, person.takeIf { it.userId.isNotEmpty() }, MaterialTheme.typography.bodyLarge, hasTile = false)
   }
 }
 
@@ -990,10 +990,20 @@ private fun TopBar(ui: CallUiState, layout: StageLayout, status: CallStatus, act
   }
 }
 
-/** The status line; with the other person of a 1:1 call muted, a crossed-out microphone before it. */
+/**
+ * The status line, with the marks of the other person of a 1:1 call before it: a crossed-out
+ * microphone, and without a tile ([hasTile]) also what its name label would show.
+ */
 @Composable
-private fun StatusLine(status: CallStatus, maybeOther: Person?, style: TextStyle) {
-  if (status.text.isEmpty() && maybeOther?.isMuted != true) return
+private fun StatusLine(status: CallStatus, maybeOther: Person?, style: TextStyle, hasTile: Boolean = true) {
+  val hasHandRaised = !hasTile && maybeOther?.hasHandRaised == true
+  val isUnverified = !hasTile && maybeOther?.isUnverified == true
+  val isNotRecorded = !hasTile && maybeOther?.isNotRecorded == true
+  val isMuted = maybeOther?.isMuted == true
+  val notRecorded = stringResource(R.string.call_tile_not_recorded)
+  val text = listOfNotNull(status.text.ifEmpty { null }, notRecorded.takeIf { isNotRecorded }).joinToString(" · ")
+  if (text.isEmpty() && !hasHandRaised && !isUnverified && !isMuted) return
+  val name = maybeOther?.name.orEmpty()
   val color = MaterialTheme.colorScheme.onSurfaceVariant
   Row(
     // The phase is announced when it changes; the running time isn't, every second.
@@ -1001,16 +1011,16 @@ private fun StatusLine(status: CallStatus, maybeOther: Person?, style: TextStyle
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    if (maybeOther?.isMuted == true) {
-      Icon(
-        CallIcons.MicOff,
-        contentDescription = stringResource(R.string.call_person_muted, maybeOther.name),
-        tint = color,
-        modifier = Modifier.size(18.dp),
-      )
-    }
-    Text(status.text, style = style, color = color, maxLines = 2, textAlign = TextAlign.Center)
+    if (hasHandRaised) StatusMark(CallIcons.Hand, stringResource(R.string.call_person_hand_raised, name), HAND_TINT)
+    if (isUnverified) StatusMark(CallIcons.Warning, stringResource(R.string.call_person_unverified, name), UNVERIFIED_TINT)
+    if (isMuted) StatusMark(CallIcons.MicOff, stringResource(R.string.call_person_muted, name), color)
+    Text(text, style = style, color = color, maxLines = 2, textAlign = TextAlign.Center)
   }
+}
+
+@Composable
+private fun StatusMark(icon: ImageVector, description: String, tint: Color) {
+  Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(18.dp))
 }
 
 /** The end-to-end encryption indicator: a small lock and a label that open the code; quiet, not a pill. */
