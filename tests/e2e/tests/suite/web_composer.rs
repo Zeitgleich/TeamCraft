@@ -325,8 +325,9 @@ async fn a_message_refused_after_leaving_is_the_draft_again(page: &Page) {
 }
 
 /// The answer to "Send later" comes after the user left: the page stays alive and the text is not
-/// left behind as the draft.
+/// left behind as the draft, nor its reply for the next message.
 async fn send_later_settles_after_leaving(page: &Page) {
+  start_reply(page).await;
   type_into_composer(page, "for tomorrow").await;
   tokio::time::sleep(Duration::from_secs(1)).await;
   page
@@ -348,6 +349,7 @@ async fn send_later_settles_after_leaving(page: &Page) {
   open_channel(page, "first").await;
   wait_for_editor(page, EDITOR, "").await;
   wait_for_text(page, GREETING).await;
+  wait_until(page, "!document.querySelector('.reply-banner')").await;
 }
 
 /// The page's next `action`s are refused, after `__release()` if `is_held`; none with `""`.

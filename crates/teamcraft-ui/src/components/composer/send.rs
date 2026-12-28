@@ -113,6 +113,15 @@ impl SendOptions {
     self.also_send_to_channel.try_set(options.also_send_to_channel);
   }
 
+  /// The reply went with its message, after the composer was gone: one chosen since stays.
+  fn forget_reply(self, maybe_sent: Option<&ReplyTarget>) {
+    self.state.reply_target.try_update(|target| {
+      if target.as_ref() == maybe_sent {
+        *target = None;
+      }
+    });
+  }
+
   /// Back to a plain message once one went out. `try_*`: a voice message is handed over in the
   /// background, and the composer may be gone by then.
   pub(super) fn reset(self) {
@@ -488,6 +497,7 @@ impl Sending {
       maybe_client_message_id: Some(id),
       ..self.options.message(body)
     };
+    let maybe_reply = self.options.maybe_reply();
     // The server takes it or refuses it: the text stays here until it did.
     self.scheduling.run_and_then(
       || {
@@ -504,8 +514,9 @@ impl Sending {
           },
           // Written on meanwhile: that is another message.
           Some(false) => {},
-          // Left meanwhile, which stored the text as the draft.
+          // Left meanwhile, which stored the text as the draft and kept the reply.
           None => {
+            self.options.forget_reply(maybe_reply.as_ref());
             self
               .state
               .try_write(|backend| backend.replace_draft(self.conversation, self.maybe_thread, &typed, ""));
@@ -689,6 +700,22 @@ mod tests {
       options.choose(sent);
       state.reply_target.set(maybe_reply);
       assert_eq!(options.message("Hello".into()), message);
+    });
+  }
+
+  #[test]
+  fn a_scheduled_reply_is_forgotten_unless_another_was_chosen() {
+    Owner::new().with(|| {
+      let (state, channel) = channel();
+      let options = chosen(state, channel, None);
+      let maybe_sent = options.maybe_reply();
+      state
+        .reply_target
+        .update(|target| target.as_mut().unwrap().message = id_from_raw(7));
+      options.forget_reply(maybe_sent.as_ref());
+      assert!(options.maybe_reply().is_some(), "another message is answered now");
+      options.forget_reply(options.maybe_reply().as_ref());
+      assert_eq!(options.maybe_reply(), None);
     });
   }
 
