@@ -41,8 +41,8 @@ use teamcraft_client_api::data_export::{DataExportRequest, DataExportStatus};
 use teamcraft_client_api::model::{CanvasPresenceNote, Message, ThreadId};
 use teamcraft_client_api::remote::{
   AttachmentPriority, ChatAction, ChatAnswer, ChatQuery, ChatSnapshot, ContactKeys, CoreConnection,
-  CoreStatus, EnrollRequest, EnrollSecret, LinkRequestView, LinkStatus, MessageWindow, OrgRecoveryStatus,
-  PasskeyWire, PhoneLinkStatus, SecuritySnapshot, StoreHealth, StoreProblem,
+  CoreStatus, EnrollRequest, EnrollSecret, MessageWindow, OrgRecoveryStatus, PasskeyWire, SecuritySnapshot,
+  StoreHealth, StoreProblem,
 };
 use teamcraft_client_api::snapshot_changes::{SnapshotChanges, SnapshotCursor, ViewMoves};
 use teamcraft_core::api::dpop::DpopProver;
@@ -54,7 +54,7 @@ use teamcraft_core::client::{
 };
 use teamcraft_core::clock::{Clock, SystemClock, rewound, sleep_ms_until};
 use teamcraft_core::connection::{ConnectionSettings, ConnectionStatus, ConnectionSupervisor};
-use teamcraft_core::device_link_host::{DeviceLinkHost, link_requests, reject_link_request, resume_link};
+use teamcraft_core::device_link_host::{DeviceLinkHost, resume_link};
 use teamcraft_core::downloads::{Downloads, Finished};
 use teamcraft_core::export::ExportJob;
 #[cfg(feature = "member")]
@@ -79,7 +79,6 @@ use teamcraft_core::{
 use teamcraft_crypto::backup::Argon2Settings;
 use teamcraft_crypto::identity::{IdentityPublicKey, VerifiedDevice};
 use teamcraft_crypto::secret::SecretBytes;
-use teamcraft_proto::DeviceLinkPlatform;
 use teamcraft_proto::{
   ConversationId, DeviceActivity, GatewayClientMessage, GatewayServerMessage, MessageId, RecoveryRequestId,
   UserId,
@@ -106,6 +105,12 @@ use crate::tab_handover::{
 use crate::web_export::ExportTurn;
 use crate::web_export::{BlobSink, WebExportRun, WebExportSlot};
 use crate::web_tabs::{self, Follower, OwnerChannel, OwnerLock, Ownership};
+
+#[cfg(feature = "member")]
+mod device_links;
+
+#[cfg(feature = "member")]
+use device_links::DeviceLinkRequest;
 
 /// A catalog build or a wait for the store's files shorter than this shows nothing: it would only
 /// flash a screen.
@@ -1057,46 +1062,13 @@ async fn serve(command: &str, args: Value) -> Result<Value, String> {
       let plaintext = ask_attachment(conversation, message, file_id, priority).await?;
       Ok(Value::String(BASE64.encode(plaintext.expose_secret())))
     },
-    "core_link_start" => {
-      let device_name: String = field(&args, "device_name")?;
-      ask(|reply| Request::LinkStart { device_name, reply }).await??;
-      Ok(Value::Null)
-    },
-    "core_link_status" => to_value(ask(Request::LinkStatus).await?),
     "core_enable_push" => {
       let vapid_key: String = field(&args, "vapid_key")?;
       ask(|reply| Request::EnablePush { vapid_key, reply }).await??;
       Ok(Value::Null)
     },
-    "core_link_cancel" => {
-      send(Request::LinkCancel)?;
-      Ok(Value::Null)
-    },
     "core_reset_store" => {
       ask(Request::ResetStore).await??;
-      Ok(Value::Null)
-    },
-    "core_approval_start" => {
-      let code: String = field(&args, "code")?;
-      ask(|reply| Request::ApprovalStart { code, reply }).await??;
-      Ok(Value::Null)
-    },
-    "core_approval_confirm" => {
-      let short_code: String = field(&args, "short_code")?;
-      ask(|reply| Request::ApprovalConfirm { short_code, reply }).await??;
-      Ok(Value::Null)
-    },
-    "core_approval_cancel" => {
-      send(Request::ApprovalCancel)?;
-      Ok(Value::Null)
-    },
-    "core_phone_link_start" => {
-      ask(Request::PhoneLinkStart).await??;
-      Ok(Value::Null)
-    },
-    "core_phone_link_status" => to_value(ask(Request::PhoneLinkStatus).await?),
-    "core_link_announce" => {
-      ask(Request::LinkAnnounce).await??;
       Ok(Value::Null)
     },
     "core_org_recovery_start" => {
@@ -1115,17 +1087,6 @@ async fn serve(command: &str, args: Value) -> Result<Value, String> {
       send(Request::OrgRecoveryCancel)?;
       Ok(Value::Null)
     },
-    "core_link_requests" => to_value(ask(Request::LinkRequests).await?),
-    "core_link_request_review" => {
-      let id: String = field(&args, "id")?;
-      ask(|reply| Request::LinkRequestReview { id, reply }).await??;
-      Ok(Value::Null)
-    },
-    "core_link_request_reject" => {
-      let id: String = field(&args, "id")?;
-      ask(|reply| Request::LinkRequestReject { id, reply }).await??;
-      Ok(Value::Null)
-    },
     // Its readers are in the settings' module, with the card that asks (#1699). Not in the guest
     // build (#2571).
     #[cfg(feature = "member")]
@@ -1135,6 +1096,10 @@ async fn serve(command: &str, args: Value) -> Result<Value, String> {
         .map_err(|error| error.to_string())?
         .await
     },
+    // A guest has no other devices (#2571).
+    #[cfg(feature = "member")]
+    other => device_links::command(other, &args).await,
+    #[cfg(not(feature = "member"))]
     other => Err(format!("{other} is not available in the browser")),
   }
 }
@@ -2315,33 +2280,14 @@ enum Request {
     reply: oneshot::Sender<Result<StreamPart, String>>,
   },
   CloseStream(MediaStreamToken),
-  LinkStart {
-    device_name: String,
-    reply: oneshot::Sender<Result<(), String>>,
-  },
-  LinkStatus(oneshot::Sender<LinkStatus>),
   EnablePush {
     vapid_key: String,
     reply: oneshot::Sender<Result<(), String>>,
   },
-  LinkCancel,
   /// The local database is unreadable: delete it and start this device afresh (issue #160).
   ResetStore(oneshot::Sender<Result<(), String>>),
   /// The user signs out: drop what an unfinished enrollment kept (issue #168).
   ForgetUnfinishedSetup(oneshot::Sender<()>),
-  ApprovalStart {
-    code: String,
-    reply: oneshot::Sender<Result<(), String>>,
-  },
-  ApprovalConfirm {
-    short_code: String,
-    reply: oneshot::Sender<Result<(), String>>,
-  },
-  ApprovalCancel,
-  /// Signed-in device: show a code for a new phone to scan (issue #998).
-  PhoneLinkStart(oneshot::Sender<Result<(), String>>),
-  PhoneLinkStatus(oneshot::Sender<PhoneLinkStatus>),
-  LinkAnnounce(oneshot::Sender<Result<(), String>>),
   /// New device without kit or other device: asks the organization to recover the account
   /// (e2ee.md §6.3.1), withdrawing `maybe_previous`, a request made before the page reloaded.
   OrgRecoveryStart {
@@ -2353,15 +2299,9 @@ enum Request {
   /// New device: the passkeys that open the account's backup (e2ee.md §6.2.1), to ask the
   /// authenticator for.
   PasskeyCredentials(oneshot::Sender<Result<Vec<PasskeyWire>, String>>),
-  LinkRequests(oneshot::Sender<Vec<LinkRequestView>>),
-  LinkRequestReview {
-    id: String,
-    reply: oneshot::Sender<Result<(), String>>,
-  },
-  LinkRequestReject {
-    id: String,
-    reply: oneshot::Sender<Result<(), String>>,
-  },
+  /// Linking and approving a device.
+  #[cfg(feature = "member")]
+  DeviceLink(DeviceLinkRequest),
   /// "Export my data" (issue #211, `crate::web_export`); never asked of the guest build (#2571).
   #[cfg_attr(not(feature = "member"), allow(dead_code))]
   DataExport(DataExportRequest, oneshot::Sender<DataExportStatus>),
@@ -3058,16 +2998,9 @@ impl Core {
         };
         drop(reply.send(result));
       },
-      Request::LinkStart { device_name, reply } => drop(reply.send(self.link_start(device_name))),
-      Request::LinkStatus(reply) => drop(reply.send(self.device_links.status())),
       Request::EnablePush { vapid_key, reply } => {
         let result = self.enable_push(&vapid_key).await;
         drop(reply.send(result));
-      },
-      Request::LinkCancel => {
-        self
-          .device_links
-          .cancel(self.client.as_ref(), self.store.as_ref());
       },
       Request::ResetStore(reply) => drop(reply.send(self.reset_store().await)),
       Request::ForgetUnfinishedSetup(reply) => {
@@ -3093,12 +3026,6 @@ impl Core {
         // Deliberately ignored: the caller may have stopped waiting; nothing is left to tell.
         let _ = reply.send(());
       },
-      Request::ApprovalStart { code, reply } => drop(reply.send(self.approval_start(&code).await)),
-      Request::ApprovalConfirm { short_code, reply } => self.approval_confirm(&short_code, reply).await,
-      Request::ApprovalCancel => self.device_links.cancel_approval(),
-      Request::PhoneLinkStart(reply) => drop(reply.send(self.phone_link_start().await)),
-      Request::PhoneLinkStatus(reply) => drop(reply.send(self.device_links.phone_status())),
-      Request::LinkAnnounce(reply) => drop(reply.send(self.link_announce().await)),
       Request::OrgRecoveryStart {
         maybe_previous,
         reply,
@@ -3128,9 +3055,8 @@ impl Core {
           tracing::info!(%error, "could not withdraw the recovery request");
         }
       },
-      Request::LinkRequests(reply) => drop(reply.send(link_requests(self.client.as_ref()))),
-      Request::LinkRequestReview { id, reply } => drop(reply.send(self.link_request_review(&id).await)),
-      Request::LinkRequestReject { id, reply } => drop(reply.send(self.link_request_reject(&id).await)),
+      #[cfg(feature = "member")]
+      Request::DeviceLink(request) => self.on_device_link(request).await,
       Request::DataExport(request, reply) => drop(reply.send(self.data_export(request))),
       Request::NetworkChanged => {
         if let WebExportSlot::Running(run) = &mut self.export {
@@ -3426,14 +3352,6 @@ impl Core {
     }
   }
 
-  /// New device: shows a code and waits for an existing device to scan it.
-  fn link_start(&mut self, device_name: String) -> Result<(), String> {
-    let api = self.api();
-    self
-      .device_links
-      .start(api, self.client.as_ref(), self.store.as_ref(), device_name)
-  }
-
   /// The existing device handed over the keys: enroll with them.
   async fn on_linked(&mut self, result: Result<LinkedSecrets, String>) {
     let Some(linked) = self.device_links.take_linked(result, Argon2Settings::default()) else {
@@ -3445,57 +3363,6 @@ impl Core {
     };
     self.device_links.finish(outcome);
     notify_changed();
-  }
-
-  /// Existing device: joins the new device's link; the user compares the short code.
-  async fn approval_start(&mut self, code: &str) -> Result<(), String> {
-    self.device_links.approve_code(self.client.as_ref(), code).await
-  }
-
-  /// Signed-in device: shows a code a new phone scans (*Link a phone*, issue #998). The wait runs
-  /// on a task beside the loop.
-  async fn phone_link_start(&mut self) -> Result<(), String> {
-    let api = self.api();
-    let waiting = self.device_links.start_phone(&api, self.client.as_ref()).await?;
-    wasm_bindgen_futures::spawn_local(waiting);
-    Ok(())
-  }
-
-  /// New device: asks the other devices to approve this one. Hands the code's key to the server, so
-  /// only when the user chooses it (e2ee.md §5).
-  async fn link_announce(&mut self) -> Result<(), String> {
-    self
-      .device_links
-      .announce(&self.api(), DeviceLinkPlatform::Web)
-      .await
-  }
-
-  /// Existing device: takes up a request from a prompt; the user types the code next.
-  async fn link_request_review(&mut self, id: &str) -> Result<(), String> {
-    self.device_links.review_request(self.client.as_mut(), id).await?;
-    notify_changed();
-    Ok(())
-  }
-
-  async fn link_request_reject(&mut self, id: &str) -> Result<(), String> {
-    reject_link_request(self.client.as_mut(), id).await?;
-    notify_changed();
-    Ok(())
-  }
-
-  /// The user typed the new device's code; a match hands over the keys. The wait for its receipt runs
-  /// on a task of its own (issue #415), and the loop answers everything else meanwhile. `reply` gets
-  /// the outcome, so the dialog shows its progress until then.
-  async fn approval_confirm(&mut self, typed: &str, reply: oneshot::Sender<Result<(), String>>) {
-    match self.device_links.confirm(self.client.as_mut(), typed).await {
-      Ok(receipt) => {
-        wasm_bindgen_futures::spawn_local(async move {
-          // The dialog may have closed meanwhile; nobody is left to tell then.
-          drop(reply.send(receipt.await));
-        });
-      },
-      Err(message) => drop(reply.send(Err(message))),
-    }
   }
 
   fn snapshot(&mut self) -> Result<ChatSnapshot, String> {
