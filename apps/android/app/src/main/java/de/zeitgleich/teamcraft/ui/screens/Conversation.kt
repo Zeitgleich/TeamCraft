@@ -2277,97 +2277,97 @@ private fun ComposerField(
   }
   val active = if (isFormatBarOpen) remember(value.text, value.selection) { value.activeFormats() } else emptySet()
   Column {
-  if (isPasting) {
-    LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
-  }
-  if (isFormatBarOpen && maybeVoiceBar == null) {
-    FormatBar(ComposerFormat.entries, active = active, onFormat = { format -> update(value.formatted(format)) })
-  }
-  Row(
-    Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
-    verticalAlignment = Alignment.Bottom,
-  ) {
-    Surface(
-      shape = RoundedCornerShape(COMPOSER_CORNER),
-      color = MaterialTheme.colorScheme.surfaceContainerHigh,
-      modifier = Modifier.weight(1f),
+    if (isPasting) {
+      LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 12.dp))
+    }
+    if (isFormatBarOpen && maybeVoiceBar == null) {
+      FormatBar(ComposerFormat.entries, active = active, onFormat = { format -> update(value.formatted(format)) })
+    }
+    Row(
+      Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
+      verticalAlignment = Alignment.Bottom,
     ) {
-      if (maybeVoiceBar != null) {
-        maybeVoiceBar()
-        return@Surface
-      }
-      Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.Bottom) {
-        IconButton(onClick = onAttach, modifier = Modifier.padding(vertical = 4.dp)) {
-          Icon(painterResource(R.drawable.ic_attach_file), contentDescription = stringResource(R.string.attach))
+      Surface(
+        shape = RoundedCornerShape(COMPOSER_CORNER),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.weight(1f),
+      ) {
+        if (maybeVoiceBar != null) {
+          maybeVoiceBar()
+          return@Surface
         }
-        val composerHint = stringResource(R.string.composer_hint)
-        TextField(
-          value = value,
-          // Enter and Backspace at a block carry on or leave it, unless the keyboard is composing.
-          onValueChange = { next -> update(interceptKey(value, next) ?: next) },
-          visualTransformation = styleTransformation,
-          placeholder = { Text(composerHint, style = MaterialTheme.typography.bodyLarge) },
-          textStyle = MaterialTheme.typography.bodyLarge,
-          modifier = Modifier
-            .weight(1f)
-            // The placeholder is not a name: TalkBack would read "edit box" only (A11y #2285).
-            .semantics { contentDescription = composerHint }
-            .focusRequester(focus)
-            // Pasted pictures and what the keyboard inserts (GIFs, stickers) become attachments (#2053).
-            .contentReceiver { content ->
-              val uris = mutableListOf<Uri>()
-              val rest = content.consume { item -> item.uri?.also { uris += it } != null }
-              if (uris.isNotEmpty()) onPasteFiles(uris)
-              rest
+        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.Bottom) {
+          IconButton(onClick = onAttach, modifier = Modifier.padding(vertical = 4.dp)) {
+            Icon(painterResource(R.drawable.ic_attach_file), contentDescription = stringResource(R.string.attach))
+          }
+          val composerHint = stringResource(R.string.composer_hint)
+          TextField(
+            value = value,
+            // Enter and Backspace at a block carry on or leave it, unless the keyboard is composing.
+            onValueChange = { next -> update(interceptKey(value, next) ?: next) },
+            visualTransformation = styleTransformation,
+            placeholder = { Text(composerHint, style = MaterialTheme.typography.bodyLarge) },
+            textStyle = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier
+              .weight(1f)
+              // The placeholder is not a name: TalkBack would read "edit box" only (A11y #2285).
+              .semantics { contentDescription = composerHint }
+              .focusRequester(focus)
+              // Pasted pictures and what the keyboard inserts (GIFs, stickers) become attachments (#2053).
+              .contentReceiver { content ->
+                val uris = mutableListOf<Uri>()
+                val rest = content.consume { item -> item.uri?.also { uris += it } != null }
+                if (uris.isNotEmpty()) onPasteFiles(uris)
+                rest
+              }
+              .onPreviewKeyEvent { event ->
+                // Hardware keyboards: Enter sends when the user chose so, Ctrl+Enter always; Shift+Enter
+                // is a new line; Up in an empty field edits the last message (#2075).
+                val isSendKey = isSendShortcut(event, isSendWithEnter)
+                if (isSendKey && canSend) onSend()
+                val isEditLast = isEditLastShortcut(event, text.isEmpty())
+                if (isEditLast) ChatShortcuts.editLast.tryEmit(Unit)
+                isSendKey || isEditLast
+              },
+            maxLines = 6,
+            colors = TextFieldDefaults.colors(
+              focusedContainerColor = Color.Transparent,
+              unfocusedContainerColor = Color.Transparent,
+              disabledContainerColor = Color.Transparent,
+              focusedIndicatorColor = Color.Transparent,
+              unfocusedIndicatorColor = Color.Transparent,
+              disabledIndicatorColor = Color.Transparent,
+            ),
+            keyboardOptions = textKeyboard(imeAction = if (isSendWithEnter) ImeAction.Send else ImeAction.Default),
+            keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+          )
+          val formatLabel = stringResource(if (isFormatBarOpen) R.string.composer_format_hide else R.string.composer_format_show)
+          IconToggleButton(
+            checked = isFormatBarOpen,
+            onCheckedChange = { onFormatBarToggle() },
+            modifier = Modifier.padding(vertical = 4.dp).semantics { contentDescription = formatLabel },
+          ) {
+            Text("Aa", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+          }
+          // While typing the field needs the room; stickers and the camera come back when it is empty.
+          if (text.isEmpty() && maybeOnStickers != null) {
+            IconButton(onClick = maybeOnStickers, modifier = Modifier.padding(vertical = 4.dp)) {
+              Icon(painterResource(R.drawable.ic_sticky_note), contentDescription = stringResource(R.string.stickers))
             }
-            .onPreviewKeyEvent { event ->
-              // Hardware keyboards: Enter sends when the user chose so, Ctrl+Enter always; Shift+Enter
-              // is a new line; Up in an empty field edits the last message (#2075).
-              val isSendKey = isSendShortcut(event, isSendWithEnter)
-              if (isSendKey && canSend) onSend()
-              val isEditLast = isEditLastShortcut(event, text.isEmpty())
-              if (isEditLast) ChatShortcuts.editLast.tryEmit(Unit)
-              isSendKey || isEditLast
-            },
-          maxLines = 6,
-          colors = TextFieldDefaults.colors(
-            focusedContainerColor = Color.Transparent,
-            unfocusedContainerColor = Color.Transparent,
-            disabledContainerColor = Color.Transparent,
-            focusedIndicatorColor = Color.Transparent,
-            unfocusedIndicatorColor = Color.Transparent,
-            disabledIndicatorColor = Color.Transparent,
-          ),
-          keyboardOptions = textKeyboard(imeAction = if (isSendWithEnter) ImeAction.Send else ImeAction.Default),
-          keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
-        )
-        val formatLabel = stringResource(if (isFormatBarOpen) R.string.composer_format_hide else R.string.composer_format_show)
-        IconToggleButton(
-          checked = isFormatBarOpen,
-          onCheckedChange = { onFormatBarToggle() },
-          modifier = Modifier.padding(vertical = 4.dp).semantics { contentDescription = formatLabel },
-        ) {
-          Text("Aa", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        }
-        // While typing the field needs the room; stickers and the camera come back when it is empty.
-        if (text.isEmpty() && maybeOnStickers != null) {
-          IconButton(onClick = maybeOnStickers, modifier = Modifier.padding(vertical = 4.dp)) {
-            Icon(painterResource(R.drawable.ic_sticky_note), contentDescription = stringResource(R.string.stickers))
           }
-        }
-        if (text.isEmpty()) {
-          IconButton(onClick = onCamera, modifier = Modifier.padding(vertical = 4.dp)) {
-            Icon(painterResource(R.drawable.ic_photo_camera), contentDescription = stringResource(R.string.attach_camera))
+          if (text.isEmpty()) {
+            IconButton(onClick = onCamera, modifier = Modifier.padding(vertical = 4.dp)) {
+              Icon(painterResource(R.drawable.ic_photo_camera), contentDescription = stringResource(R.string.attach_camera))
+            }
           }
         }
       }
+      if (maybeTrailing != null) {
+        maybeTrailing(Modifier.padding(start = 6.dp, bottom = 4.dp))
+        return@Row
+      }
+      SendButton(canSend, isSending, onSend, onSendOptions)
     }
-    if (maybeTrailing != null) {
-      maybeTrailing(Modifier.padding(start = 6.dp, bottom = 4.dp))
-      return@Row
-    }
-    SendButton(canSend, isSending, onSend, onSendOptions)
-  }
   }
 }
 
