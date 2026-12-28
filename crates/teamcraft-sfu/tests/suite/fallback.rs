@@ -24,15 +24,10 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use futures_util::{SinkExt, StreamExt};
-use rand_core::OsRng;
-use teamcraft_crypto::{
-  identity::{DeviceKeyPair, IdentityKeyPair},
-  ids::{DeviceId as CryptoDeviceId, UserId as CryptoUserId},
-};
 use teamcraft_media::{
   audio_io::{AudioSink, AudioSource},
   bwe::BweConfig,
-  call_auth::{CallKeyAuthenticator, DeviceCallKeyAuthenticator},
+  call_auth::CallKeyAuthenticator,
   call_engine::{CallEngineConfig, CallEngineEvent},
   call_native::{NativeCall, NativeCallConfig},
   call_resilience::{CallTransport, ResilienceConfig},
@@ -42,7 +37,7 @@ use teamcraft_media::{
 };
 use teamcraft_proto::{
   AudioCodec, CALL_FALLBACK_PATH, CALL_FALLBACK_PROTOCOL, CallClientMessage, CallServerMessage,
-  DaveTransitionMode, DeviceId, ErrorCode, FallbackFrame, MediaCapabilities, VideoCodec, VideoLayerInfo,
+  DaveTransitionMode, ErrorCode, FallbackFrame, MediaCapabilities, VideoCodec, VideoLayerInfo,
   VideoTrackKind,
 };
 use teamcraft_sfu::{
@@ -53,6 +48,9 @@ use teamcraft_sfu::{
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Bytes, Message};
 use wtransport::Identity;
+
+use crate::common::client::id_of;
+use crate::common::devices::{authenticators, one_per_user};
 
 const CALL_ID: u64 = 21;
 const ALICE: u64 = 1;
@@ -134,7 +132,7 @@ mod transport_choice {
     let tap = WireTap::start(sfu.fallback_addr).await;
     let black_hole = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
     let quic_url = format!("https://{}{CALL_PATH}", black_hole.local_addr().unwrap());
-    let mut authenticators = authenticators();
+    let mut authenticators = authenticators(one_per_user([ALICE, BOB]));
     let alice = sfu
       .native_client_via(&quic_url, tap.addr, ALICE, 440.0, authenticators.remove(&ALICE))
       .await;
@@ -984,7 +982,7 @@ mod behind_a_reverse_proxy {
     let sfu = start_sfu_on(config, SocketAddr::new(Ipv6Addr::LOCALHOST.into(), 18082)).await;
     let black_hole = UdpSocket::bind((Ipv6Addr::LOCALHOST, 0)).unwrap();
     let quic_url = format!("https://{}{CALL_PATH}", black_hole.local_addr().unwrap());
-    let mut authenticators = authenticators();
+    let mut authenticators = authenticators(one_per_user([ALICE, BOB]));
     let mut alice = sfu
       .native_client_via(&quic_url, proxy, ALICE, 440.0, authenticators.remove(&ALICE))
       .await;
@@ -1144,7 +1142,7 @@ mod switch_back {
       max_quic_retry_interval: Duration::from_secs(1),
       ..ResilienceConfig::default()
     };
-    let mut authenticators = authenticators();
+    let mut authenticators = authenticators(one_per_user([ALICE, BOB]));
     let (gated_url, quic_url) = (gate.quic_url(), sfu.quic_url());
     let (mut alice, mut bob) = tokio::join!(
       sfu.native_client_with(
@@ -1767,7 +1765,7 @@ async fn start_sfu_until(
 }
 
 async fn two_clients(sfu: &RunningSfu, quic_url: &str) -> (NativeCall, NativeCall) {
-  let mut authenticators = authenticators();
+  let mut authenticators = authenticators(one_per_user([ALICE, BOB]));
   tokio::join!(
     sfu.native_client(quic_url, ALICE, 440.0, authenticators.remove(&ALICE)),
     sfu.native_client(quic_url, BOB, 550.0, authenticators.remove(&BOB)),
@@ -1978,40 +1976,6 @@ async fn wait_for_signal(socket: &mut Socket, is_wanted: impl Fn(&CallServerMess
 
 fn token(device: u64) -> String {
   format!("dev:{CALL_ID}:{device}:{device}")
-}
-
-fn id_of<T: std::str::FromStr>(raw: u64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
-}
-
-/// One identity per device; each client trusts both devices' certificates, as in a real call.
-fn authenticators() -> HashMap<u64, Arc<dyn CallKeyAuthenticator>> {
-  let mut key_pairs = Vec::new();
-  let mut verified = HashMap::new();
-  for device in [ALICE, BOB] {
-    let identity = IdentityKeyPair::generate(&mut OsRng);
-    let user = CryptoUserId::new(1000 + device);
-    let key_pair = DeviceKeyPair::generate(user, CryptoDeviceId::new(device), &mut OsRng);
-    let certificate = identity.certify_device(user, &key_pair.public_keys()).unwrap();
-    verified.insert(
-      id_of::<DeviceId>(device),
-      certificate.verify(&identity.public_key()).unwrap(),
-    );
-    key_pairs.push((device, key_pair));
-  }
-  key_pairs
-    .into_iter()
-    .map(|(device, key_pair)| {
-      let authenticator: Arc<dyn CallKeyAuthenticator> = Arc::new(DeviceCallKeyAuthenticator::new(
-        Arc::new(key_pair),
-        verified.clone(),
-      ));
-      (device, authenticator)
-    })
-    .collect()
 }
 
 /// The next message that isn't a ping or a pong: the SFU pings a few times a second to measure the

@@ -15,7 +15,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::net::{Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use teamcraft_media::audio_frame::opus_packet_samples;
@@ -26,9 +25,11 @@ use teamcraft_media::video::simulcast_layers;
 use teamcraft_media::video_pipeline::{VideoSendConfig, software_encoders};
 use teamcraft_proto::{DeviceId, VideoTrack, VideoTrackKind};
 
-use crate::bandwidth_limits::{join, start_sfu, wait_until_secured};
 use crate::common::busy_camera::{BusyCamera, FRAMERATE, HD};
+use crate::common::client::join_with_voice;
 use crate::common::relay::{Impairment, MAX_QUEUE_DELAY, Relay};
+use crate::common::secured::wait_until_secured;
+use crate::common::sfu::{RunningSfu, start_sfu};
 
 const GOOD_BPS: u64 = 5_000_000;
 const COLLAPSED_BPS: u64 = 120_000;
@@ -61,8 +62,11 @@ async fn measure_voice_through_upload_collapses() {
 
 /// Three collapses behind a bottleneck that holds `queue`: the report.
 async fn run(queue: Duration) -> String {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let start = Instant::now();
   let relay = Relay::start(sfu, start);
   relay.to_sfu.set_limit(Some(GOOD_BPS));
@@ -77,8 +81,8 @@ async fn run(queue: Duration) -> String {
       spared_below_bytes: 0,
     }));
   }
-  let mut presenter = join(relay.address, certificate_hash, PRESENTER, &[VIEWER]).await;
-  let mut viewer = join(sfu, certificate_hash, VIEWER, &[PRESENTER]).await;
+  let mut presenter = join_with_voice(relay.address, certificate_hash, PRESENTER, &[VIEWER]).await;
+  let mut viewer = join_with_voice(sfu, certificate_hash, VIEWER, &[PRESENTER]).await;
   wait_until_secured(&mut presenter).await;
   wait_until_secured(&mut viewer).await;
   viewer

@@ -18,27 +18,20 @@
 // clippy.toml only relaxes these lints inside #[test] functions; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::net::{Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::net::SocketAddr;
 use std::time::Duration;
 
-use teamcraft_media::bwe::BweConfig;
-use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent};
-use teamcraft_media::call_native::{NativeCall, NativeCallConfig};
+use teamcraft_media::call_engine::CallEngineEvent;
+use teamcraft_media::call_native::NativeCall;
 use teamcraft_media::video::{TOP_LAYER, VideoResolution, camera_layers, camera_limit};
 use teamcraft_media::video_pipeline::{VideoSendConfig, software_encoders};
-use teamcraft_proto::{
-  AudioCodec, DeviceId, MAX_SIMULCAST_LAYERS, MediaCapabilities, MediaStreamId, VideoCodec, VideoLayerInfo,
-  VideoTrackKind,
-};
-use teamcraft_sfu::auth::DevTokenVerifier;
-use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
+use teamcraft_proto::{MAX_SIMULCAST_LAYERS, MediaStreamId, VideoLayerInfo, VideoTrackKind};
 use tokio::time::Instant;
-use wtransport::Identity;
 
 use crate::common::busy_camera::{BusyCamera, FRAMERATE};
+use crate::common::client::h264_client;
 use crate::common::relay::Relay;
+use crate::common::sfu::{RunningSfu, start_sfu};
 
 const FULL_HD: VideoResolution = VideoResolution {
   width: 1920,
@@ -65,8 +58,11 @@ const MAX_GAP: Duration = Duration::from_millis(1500);
 /// #978: the viewer limited below 360p gets the 1080p camera's 180p layer, and keeps getting it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_viewer_limited_below_360p_gets_the_180p_layer() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let relay = Relay::start(sfu, std::time::Instant::now());
   relay.to_client.set_limit(Some(LIMIT_BPS));
   let presenter = join(sfu, certificate_hash, 1, 2).await;
@@ -219,43 +215,7 @@ fn camera_config() -> VideoSendConfig {
 }
 
 async fn join(sfu: SocketAddr, certificate_hash: [u8; 32], device: i64, other: i64) -> NativeCall {
-  let engine = CallEngineConfig {
-    user_id: id(device),
-    device_id: id(device),
-    capabilities: MediaCapabilities {
-      audio_codecs: vec![AudioCodec::Opus],
-      video_encoders: vec![VideoCodec::H264],
-      video_decoders: vec![VideoCodec::H264],
-      max_simulcast_layers: MAX_SIMULCAST_LAYERS,
-      max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-      video_features: Vec::new(),
-      audio_features: Vec::new(),
-    },
-    bwe: BweConfig::default(),
-  };
-  let sfu_url = format!("https://{sfu}{CALL_PATH}");
-  let mut config = NativeCallConfig::new(sfu_url, format!("dev:14:{device}:{device}"), engine);
-  config.maybe_certificate_hash = Some(certificate_hash);
-  config.maybe_trusted_roster = Some(vec![id::<DeviceId>(other)]);
+  let mut config = h264_client(sfu, certificate_hash, device, &[other]);
+  config.engine.capabilities.max_simulcast_layers = MAX_SIMULCAST_LAYERS;
   NativeCall::join(config).await.unwrap()
-}
-
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn id<T: std::str::FromStr>(raw: i64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

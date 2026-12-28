@@ -23,13 +23,15 @@ use teamcraft_proto::{MediaCapabilities, SfuRosterReport};
 use teamcraft_sfu::auth::{DevTokenVerifier, JoinGrant};
 use teamcraft_sfu::config::SfuConfig;
 use teamcraft_sfu::reporting::ParticipantReporter;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
+use teamcraft_sfu::server::Sfu;
 use tokio::net::UdpSocket;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use wtransport::Identity;
 
+use crate::common::client::id_of;
 use crate::common::secured::wait_for_same_epoch;
+use crate::common::sfu::sfu_url;
 
 const CALL_ID: u64 = 43;
 const CONVERSATION_ID: u64 = 44;
@@ -427,18 +429,4 @@ fn backend(port: u16) -> SocketAddr {
 
 fn token(device: u64) -> String {
   format!("dev:{CALL_ID}:{device}:{device}:{CONVERSATION_ID}")
-}
-
-fn sfu_url(port: u16) -> String {
-  format!(
-    "https://{}{CALL_PATH}",
-    SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-  )
-}
-
-fn id_of<T: std::str::FromStr>(raw: u64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

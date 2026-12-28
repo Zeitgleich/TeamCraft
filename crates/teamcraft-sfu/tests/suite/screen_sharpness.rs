@@ -16,35 +16,32 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use teamcraft_media::audio_io::AudioSource;
-use teamcraft_media::bwe::BweConfig;
-use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent};
-use teamcraft_media::call_native::{NativeCall, NativeCallConfig};
+use teamcraft_media::call_engine::CallEngineEvent;
+use teamcraft_media::call_native::NativeCall;
 use teamcraft_media::capture_convert::{PixelFormat, RawPicture};
 use teamcraft_media::video::{VideoFrame, VideoResolution, screen_layers, screen_limits};
 use teamcraft_media::video_capture::{CaptureError, CaptureFormat, FrameSender, VideoCapture};
 use teamcraft_media::video_codec::{EncodedPicture, VideoCodecError, VideoEncoder};
 use teamcraft_media::video_pipeline::{EncoderFactory, VideoSendConfig, preferred_encoders};
-use teamcraft_proto::{
-  AudioCodec, DeviceId, MediaCapabilities, ScreenContentMode, ScreenShareResolution, VideoCodec,
-  VideoTrackKind,
-};
-use teamcraft_sfu::auth::DevTokenVerifier;
+use teamcraft_proto::{ScreenContentMode, ScreenShareResolution, VideoCodec, VideoTrackKind};
 use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
-use wtransport::Identity;
 
+use crate::common::client::join_with_voice;
 use crate::common::relay::{
   ClientMappings, bind_socket, dropped_by_kernel, dropped_by_kernel_everywhere, paced_on_thread,
   receive_buffer_cap_bytes, receive_on_thread,
 };
+use crate::common::sfu::{RunningSfu, start_sfu};
+
+// What `screen_uplink_bursts.rs` takes from here, until it uses the shared helpers itself (#2218).
+pub(crate) use crate::common::{client::join_with_voice as join_with, secured::wait_until_secured};
 
 /// A 14" Retina display (3024×1964) fitted into the detail mode's 1440p, as ScreenCaptureKit
 /// captures it.
@@ -72,8 +69,6 @@ const MIN_SHARP_PSNR_DB: f64 = 30.0;
 /// The rate of the links the relays play: far above the share's bitrate, so they limit nothing,
 /// but not loopback's, which no network has.
 const LINK_BPS: u64 = 100_000_000;
-/// Bounds the steps before the share starts (securing, the lossy moment).
-const STEP_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The viewer gets the top layer of a text-heavy share within seconds, sharp enough to read,
 /// although the call carried only sound before and a lossy moment cut the SFU's estimate of the
@@ -202,12 +197,15 @@ struct Encoded {
 
 /// Runs `scenario` and records `duration` from the share's start.
 async fn run(scenario: Scenario, duration: Duration) -> Timeline {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let presenter_relay = Relay::start(sfu);
   let viewer_relay = Relay::start(sfu);
-  let mut presenter = join(presenter_relay.address, certificate_hash, 1, 2).await;
-  let mut viewer = join(viewer_relay.address, certificate_hash, 2, 1).await;
+  let mut presenter = join_with_voice(presenter_relay.address, certificate_hash, 1, &[2]).await;
+  let mut viewer = join_with_voice(viewer_relay.address, certificate_hash, 2, &[1]).await;
   wait_until_secured(&mut presenter).await;
   wait_until_secured(&mut viewer).await;
 
@@ -739,79 +737,8 @@ impl Relay {
   }
 }
 
-pub(crate) async fn wait_until_secured(call: &mut NativeCall) {
-  let deadline = tokio::time::Instant::now() + STEP_DEADLINE;
-  loop {
-    assert!(
-      tokio::time::Instant::now() < deadline,
-      "the call was never secured"
-    );
-    if let Ok(Some(CallEngineEvent::Secured { .. })) =
-      tokio::time::timeout(Duration::from_millis(50), call.next_event()).await
-    {
-      return;
-    }
-  }
-}
-
-pub(crate) async fn join(sfu: SocketAddr, certificate_hash: [u8; 32], device: i64, other: i64) -> NativeCall {
-  join_with(sfu, certificate_hash, device, &[other]).await
-}
-
-/// [`join`] with several others in the call.
-pub(crate) async fn join_with(
-  sfu: SocketAddr,
-  certificate_hash: [u8; 32],
-  device: i64,
-  others: &[i64],
-) -> NativeCall {
-  let engine = CallEngineConfig {
-    user_id: id(device),
-    device_id: id(device),
-    capabilities: MediaCapabilities {
-      audio_codecs: vec![AudioCodec::Opus],
-      video_encoders: vec![VideoCodec::H264],
-      video_decoders: vec![VideoCodec::H264],
-      max_simulcast_layers: 3,
-      max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-      video_features: Vec::new(),
-      audio_features: Vec::new(),
-    },
-    bwe: BweConfig::default(),
-  };
-  let sfu_url = format!("https://{sfu}{CALL_PATH}");
-  let mut config = NativeCallConfig::new(sfu_url, format!("dev:14:{device}:{device}"), engine);
-  config.maybe_certificate_hash = Some(certificate_hash);
-  config.maybe_trusted_roster = Some(others.iter().map(|other| id::<DeviceId>(*other)).collect());
-  // The call's sound: what both estimates measure before the share.
-  config.source = AudioSource::Tone {
-    frequency_hz: 440.0,
-    amplitude: 0.3,
-  };
-  NativeCall::join(config).await.unwrap()
-}
-
-pub(crate) async fn start_sfu() -> (u16, [u8; 32]) {
-  start_sfu_with(SfuConfig::default()).await
-}
-
-/// [`start_sfu`] with `config`, on any free port.
+/// The shared one, as `screen_uplink_bursts.rs` calls it (#2218).
 pub(crate) async fn start_sfu_with(config: SfuConfig) -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..config
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn id<T: std::str::FromStr>(raw: i64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
+  let sfu = crate::common::sfu::start_sfu_with(config);
+  (sfu.port, sfu.certificate_hash)
 }

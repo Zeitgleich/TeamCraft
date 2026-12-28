@@ -5,27 +5,29 @@
 // clippy.toml only relaxes these lints inside #[test] functions; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::net::{Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use teamcraft_media::datagram::{DatagramHeader, TransportSeq, padding_datagram};
 use teamcraft_proto::{
   CallClientMessage, CallEvent, CallServerMessage, MediaCapabilities, TransportFeedback,
 };
-use teamcraft_sfu::auth::DevTokenVerifier;
-use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
 use teamcraft_sfu::signaling::{read_message, write_message};
+use wtransport::Connection;
 use wtransport::stream::{RecvStream, SendStream};
-use wtransport::{ClientConfig, Connection, Endpoint, Identity};
+
+use crate::common::sfu::{RunningSfu, connect, start_sfu};
 
 const DEADLINE: Duration = Duration::from_secs(10);
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_ticket_measures_both_ways_once() {
-  let (address, hash) = start_sfu();
+  let RunningSfu {
+    address,
+    certificate_hash: hash,
+    ..
+  } = start_sfu();
   let (connection, mut send, mut recv) = open(address, hash).await;
   let probe = CallClientMessage::Probe {
     ticket: "dev-probe:3:42:t1".into(),
@@ -83,7 +85,11 @@ async fn a_ticket_measures_both_ways_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn join_tokens_and_probe_tickets_dont_stand_in_for_each_other() {
-  let (address, hash) = start_sfu();
+  let RunningSfu {
+    address,
+    certificate_hash: hash,
+    ..
+  } = start_sfu();
   let (_probe, mut send, mut recv) = open(address, hash).await;
   let join_token_as_ticket = CallClientMessage::Probe {
     ticket: "dev:7:3:42".into(),
@@ -113,28 +119,7 @@ async fn join_tokens_and_probe_tickets_dont_stand_in_for_each_other() {
 }
 
 async fn open(address: SocketAddr, hash: [u8; 32]) -> (Connection, SendStream, RecvStream) {
-  let config = ClientConfig::builder()
-    .with_bind_default()
-    .with_server_certificate_hashes([hash.into()])
-    .build();
-  let connection = Endpoint::client(config)
-    .unwrap()
-    .connect(format!("https://{address}{CALL_PATH}"))
-    .await
-    .unwrap();
+  let connection = connect(address, hash).await;
   let (send, recv) = connection.open_bi().await.unwrap().await.unwrap();
   (connection, send, recv)
-}
-
-fn start_sfu() -> (SocketAddr, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let address = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), sfu.local_addr().unwrap().port());
-  let hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (address, hash)
 }

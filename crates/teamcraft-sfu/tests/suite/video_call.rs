@@ -6,7 +6,6 @@
 
 use std::{
   net::{Ipv6Addr, SocketAddr},
-  sync::Arc,
   time::Duration,
 };
 
@@ -19,13 +18,10 @@ use teamcraft_proto::{
   CallClientMessage, CallEvent, CallServerMessage, DaveTransitionMode, MediaCapabilities, MediaStreamId,
   TransportFeedback, VideoCodec, VideoLayerInfo, VideoPublicationId, VideoTrackKind,
 };
-use teamcraft_sfu::{
-  auth::DevTokenVerifier,
-  config::SfuConfig,
-  server::{CALL_PATH, Sfu},
-  signaling::{read_message, write_message},
-};
-use wtransport::{ClientConfig, Connection, Endpoint, Identity, RecvStream, SendStream, tls::Sha256Digest};
+use teamcraft_sfu::signaling::{read_message, write_message};
+use wtransport::{Connection, RecvStream, SendStream};
+
+use crate::common::sfu::{RunningSfu, connect, start_sfu};
 
 const CALL_ID: u64 = 7;
 const MAX_SIGNALING_BYTES: usize = 1024 * 1024;
@@ -33,8 +29,12 @@ const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscriber_receives_the_allocated_layer_after_a_keyframe() {
-  let (port, certificate_hash) = start_sfu().await;
-  let mut publisher = Client::join(port, certificate_hash.clone(), 1).await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut publisher = Client::join(port, certificate_hash, 1).await;
   let mut subscriber = Client::join(port, certificate_hash, 2).await;
 
   publisher
@@ -122,8 +122,12 @@ async fn subscriber_receives_the_allocated_layer_after_a_keyframe() {
 /// without subscribing anew.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_share_with_new_layers_goes_on_for_its_viewer() {
-  let (port, certificate_hash) = start_sfu().await;
-  let mut publisher = Client::join(port, certificate_hash.clone(), 1).await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut publisher = Client::join(port, certificate_hash, 1).await;
   let mut viewer = Client::join(port, certificate_hash, 2).await;
   publisher
     .send(CallClientMessage::PublishVideo {
@@ -190,8 +194,12 @@ async fn a_share_with_new_layers_goes_on_for_its_viewer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscribing_to_an_undecodable_codec_is_rejected() {
-  let (port, certificate_hash) = start_sfu().await;
-  let mut publisher = Client::join(port, certificate_hash.clone(), 1).await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut publisher = Client::join(port, certificate_hash, 1).await;
   let mut audio_only = Client::join_with(port, certificate_hash, 2, MediaCapabilities::default()).await;
   publisher
     .send(CallClientMessage::PublishVideo {
@@ -229,7 +237,7 @@ struct Client {
 }
 
 impl Client {
-  async fn join(port: u16, certificate_hash: Sha256Digest, device: u64) -> Self {
+  async fn join(port: u16, certificate_hash: [u8; 32], device: u64) -> Self {
     let capabilities = MediaCapabilities {
       video_encoders: vec![VideoCodec::Av1],
       video_decoders: vec![VideoCodec::Av1],
@@ -241,20 +249,15 @@ impl Client {
 
   async fn join_with(
     port: u16,
-    certificate_hash: Sha256Digest,
+    certificate_hash: [u8; 32],
     device: u64,
     capabilities: MediaCapabilities,
   ) -> Self {
-    let config = ClientConfig::builder()
-      .with_bind_default()
-      .with_server_certificate_hashes([certificate_hash])
-      .build();
-    let address = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
-    let connection = Endpoint::client(config)
-      .unwrap()
-      .connect(format!("https://{address}{CALL_PATH}"))
-      .await
-      .unwrap();
+    let connection = connect(
+      SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port),
+      certificate_hash,
+    )
+    .await;
     let (send, recv) = connection.open_bi().await.unwrap().await.unwrap();
     let mut client = Self {
       connection,
@@ -372,19 +375,6 @@ impl Client {
     self.next_transport_seq = self.next_transport_seq.next();
     self.connection.send_datagram(&datagram).unwrap();
   }
-}
-
-async fn start_sfu() -> (u16, Sha256Digest) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = sfu.certificate_hash();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
 }
 
 fn three_layers() -> Vec<VideoLayerInfo> {

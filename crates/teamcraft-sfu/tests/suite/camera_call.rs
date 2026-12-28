@@ -7,28 +7,18 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::{Ipv6Addr, SocketAddr};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
-use teamcraft_media::bwe::BweConfig;
-use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent};
-use teamcraft_media::call_native::{NativeCall, NativeCallConfig};
-use teamcraft_media::video::{VideoFrame, VideoResolution, simulcast_layers};
-use teamcraft_media::video_capture::{CaptureFormat, TestPatternCapture};
-use teamcraft_media::video_pipeline::{VideoSendConfig, software_encoders};
-use teamcraft_proto::{AudioCodec, DeviceId, MediaCapabilities, MediaStreamId, VideoCodec, VideoTrackKind};
-use teamcraft_sfu::auth::DevTokenVerifier;
-use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
-use wtransport::Identity;
+use teamcraft_media::call_engine::CallEngineEvent;
+use teamcraft_media::video::VideoFrame;
+use teamcraft_proto::{DeviceId, MediaStreamId, VideoCodec, VideoTrackKind};
 
-const HD: VideoResolution = VideoResolution {
-  width: 1280,
-  height: 720,
-};
+use crate::common::client::{id_of, join, test_pattern_camera};
+use crate::common::sfu::{RunningSfu, start_sfu};
+
 /// A camera that brings no picture for this long has stopped.
 const STALLED_AFTER: Duration = Duration::from_secs(8);
 
@@ -51,24 +41,28 @@ async fn a_camera_started_before_the_call_is_secured_reaches_the_viewer() {
 /// stream of its own request, not on the other one's (which left a black tile behind).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_camera_restarted_before_the_sfu_confirmed_it_leaves_one_tile_with_pictures() {
-  let (port, certificate_hash) = start_sfu().await;
-  let presenter = join(port, certificate_hash, 1, 2).await;
-  let mut viewer = join(port, certificate_hash, 2, 1).await;
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let mut viewer = join(sfu, certificate_hash, 2, &[1]).await;
 
   // Start, stop and start queued back to back: the call task takes them before the SFU's answer
   // to the first start can be back.
   {
-    let mut first = pin!(presenter.start_video(camera_config()));
+    let mut first = pin!(presenter.start_video(test_pattern_camera()));
     let maybe_first = poll_once(first.as_mut()).await;
     presenter.stop_video(VideoTrackKind::Camera);
-    presenter.start_video(camera_config()).await.unwrap();
+    presenter.start_video(test_pattern_camera()).await.unwrap();
     match maybe_first {
       Some(result) => result.unwrap(),
       None => first.await.unwrap(),
     }
   }
 
-  let presenter_device: DeviceId = id(1);
+  let presenter_device: DeviceId = id_of(1);
   let decoded: Arc<Mutex<HashMap<MediaStreamId, usize>>> = Arc::default();
   let mut live: Vec<MediaStreamId> = Vec::new();
   let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
@@ -120,9 +114,13 @@ enum Start {
 }
 
 async fn camera_reaches_the_viewer(start: Start) {
-  let (port, certificate_hash) = start_sfu().await;
-  let mut presenter = join(port, certificate_hash, 1, 2).await;
-  let mut viewer = join(port, certificate_hash, 2, 1).await;
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let mut viewer = join(sfu, certificate_hash, 2, &[1]).await;
 
   let decoded: Arc<Mutex<Vec<VideoFrame>>> = Arc::default();
   let mut is_presenter_secured = false;
@@ -138,7 +136,7 @@ async fn camera_reaches_the_viewer(start: Start) {
       is_presenter_secured = true;
     }
     if (is_presenter_secured || start == Start::AtOnce) && !has_started {
-      presenter.start_video(camera_config()).await.unwrap();
+      presenter.start_video(test_pattern_camera()).await.unwrap();
       has_started = true;
     }
     if let Ok(Some(CallEngineEvent::VideoPublished(track))) =
@@ -172,24 +170,6 @@ async fn camera_reaches_the_viewer(start: Start) {
   assert!([320, 640, 1280].contains(&resolution.width), "{resolution:?}");
 }
 
-/// An HD test pattern in three simulcast layers.
-fn camera_config() -> VideoSendConfig {
-  VideoSendConfig {
-    maybe_layer_plan: None,
-    kind: VideoTrackKind::Camera,
-    capture: Box::new(TestPatternCapture::new(CaptureFormat {
-      resolution: HD,
-      framerate: 30,
-    })),
-    layers: simulcast_layers(HD, 30, 1_500_000, 3),
-    encoders: software_encoders(),
-    maybe_filter: None,
-    maybe_picture_tap: None,
-    maybe_idle_refresh: None,
-    maybe_screen_profile: None,
-  }
-}
-
 /// Polls `future` once, which sends the command it starts with; its output if that was all.
 async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> Option<F::Output> {
   std::future::poll_fn(|context| match future.as_mut().poll(context) {
@@ -197,49 +177,4 @@ async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> Option<F::Output> {
     Poll::Pending => Poll::Ready(None),
   })
   .await
-}
-
-async fn join(port: u16, certificate_hash: [u8; 32], device: i64, other: i64) -> NativeCall {
-  let engine = CallEngineConfig {
-    user_id: id(device),
-    device_id: id(device),
-    capabilities: MediaCapabilities {
-      audio_codecs: vec![AudioCodec::Opus],
-      video_encoders: vec![VideoCodec::H264],
-      video_decoders: vec![VideoCodec::H264],
-      max_simulcast_layers: 3,
-      max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-      video_features: Vec::new(),
-      audio_features: Vec::new(),
-    },
-    bwe: BweConfig::default(),
-  };
-  let sfu_url = format!(
-    "https://{}{CALL_PATH}",
-    SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-  );
-  let mut config = NativeCallConfig::new(sfu_url, format!("dev:14:{device}:{device}"), engine);
-  config.maybe_certificate_hash = Some(certificate_hash);
-  config.maybe_trusted_roster = Some(vec![id::<DeviceId>(other)]);
-  NativeCall::join(config).await.unwrap()
-}
-
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn id<T: std::str::FromStr>(raw: i64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

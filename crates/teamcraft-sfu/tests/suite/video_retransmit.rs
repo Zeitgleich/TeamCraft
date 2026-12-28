@@ -16,21 +16,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use teamcraft_media::bwe::BweConfig;
-use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent};
-use teamcraft_media::call_native::{NativeCall, NativeCallConfig};
+use teamcraft_media::call_engine::CallEngineEvent;
 use teamcraft_media::video::simulcast_layers;
 use teamcraft_media::video_pipeline::{VideoSendConfig, software_encoders};
-use teamcraft_proto::{AudioCodec, DeviceId, MediaCapabilities, VideoCodec, VideoTrackKind};
-use teamcraft_sfu::auth::DevTokenVerifier;
-use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
+use teamcraft_proto::VideoTrackKind;
 use tokio::net::UdpSocket;
 use tokio::time::Instant;
-use wtransport::Identity;
 
 use crate::common::busy_camera::{BusyCamera, FRAMERATE, HD};
+use crate::common::client::join;
 use crate::common::relay::relay_per_client;
+use crate::common::sfu::{RunningSfu, start_sfu};
 
 /// The share's bitrate: a 720p busy picture's keyframes take a few dozen packets, as in #1762.
 const SHARE_BPS: u32 = 2_500_000;
@@ -46,11 +42,14 @@ const WATCH: Duration = Duration::from_secs(6);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn video_keeps_going_through_a_lossy_downlink() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let relay = LossyRelay::start(sfu).await;
-  let presenter = join(sfu, certificate_hash, 1, 2).await;
-  let mut viewer = join(relay.address, certificate_hash, 2, 1).await;
+  let presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let mut viewer = join(relay.address, certificate_hash, 2, &[1]).await;
   let config = VideoSendConfig {
     maybe_layer_plan: None,
     kind: VideoTrackKind::Screen,
@@ -182,46 +181,4 @@ fn counter(stats: &serde_json::Value, name: &str) -> u64 {
     serde_json::Value::Array(values) => values.iter().map(|value| counter(value, name)).sum(),
     _ => 0,
   }
-}
-
-async fn join(sfu: SocketAddr, certificate_hash: [u8; 32], device: i64, other: i64) -> NativeCall {
-  let engine = CallEngineConfig {
-    user_id: id(device),
-    device_id: id(device),
-    capabilities: MediaCapabilities {
-      audio_codecs: vec![AudioCodec::Opus],
-      video_encoders: vec![VideoCodec::H264],
-      video_decoders: vec![VideoCodec::H264],
-      max_simulcast_layers: 3,
-      max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-      video_features: Vec::new(),
-      audio_features: Vec::new(),
-    },
-    bwe: BweConfig::default(),
-  };
-  let sfu_url = format!("https://{sfu}{CALL_PATH}");
-  let mut config = NativeCallConfig::new(sfu_url, format!("dev:14:{device}:{device}"), engine);
-  config.maybe_certificate_hash = Some(certificate_hash);
-  config.maybe_trusted_roster = Some(vec![id::<DeviceId>(other)]);
-  NativeCall::join(config).await.unwrap()
-}
-
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn id<T: std::str::FromStr>(raw: i64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

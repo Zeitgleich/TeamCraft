@@ -12,22 +12,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use teamcraft_media::audio_io::{AudioSink, AudioSource};
-use teamcraft_media::bwe::BweConfig;
-use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent, OwnVideoEnd};
-use teamcraft_media::call_native::{NativeCall, NativeCallConfig};
+use teamcraft_media::call_engine::{CallEngineEvent, OwnVideoEnd};
 use teamcraft_media::video::{VideoFrame, VideoResolution, simulcast_layers};
 use teamcraft_media::video_capture::{
   CaptureError, CaptureFormat, FrameSender, TestPatternCapture, VideoCapture, test_pattern,
 };
 use teamcraft_media::video_pipeline::{VideoSendConfig, software_encoders};
-use teamcraft_proto::{AudioCodec, DeviceId, MediaCapabilities, VideoCodec, VideoTrackKind};
-use teamcraft_sfu::auth::DevTokenVerifier;
-use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
+use teamcraft_proto::VideoTrackKind;
 use tokio::net::UdpSocket;
-use wtransport::Identity;
 
+use crate::common::client::join;
 use crate::common::relay::relay_per_client;
+use crate::common::secured::wait_until_secured;
+use crate::common::sfu::{RunningSfu, start_sfu};
 
 const VGA: VideoResolution = VideoResolution {
   width: 640,
@@ -53,10 +50,13 @@ const RESPONSIVE: Duration = Duration::from_millis(500);
 /// presenter answers with the screen's last picture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_late_viewer_of_a_still_screen_gets_its_picture() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
-  let mut presenter = join(sfu, certificate_hash, 1, 2).await;
-  let mut viewer = join(sfu, certificate_hash, 2, 1).await;
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let mut viewer = join(sfu, certificate_hash, 2, &[1]).await;
   wait_until_secured(&mut presenter).await;
   wait_until_secured(&mut viewer).await;
 
@@ -109,11 +109,14 @@ async fn a_late_viewer_of_a_still_screen_gets_its_picture() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_viewer_that_lost_the_first_keyframe_asks_for_another() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let relay = LossyRelay::start(sfu).await;
-  let presenter = join(sfu, certificate_hash, 1, 2).await;
-  let mut viewer = join(relay.address, certificate_hash, 2, 1).await;
+  let presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let mut viewer = join(relay.address, certificate_hash, 2, &[1]).await;
 
   // Once the viewer is secured, the keyframes the start of its subscription brings are lost;
   // the deltas after them (smaller than a fragment) arrive and can't be decoded.
@@ -170,10 +173,13 @@ async fn a_viewer_that_lost_the_first_keyframe_asks_for_another() {
 /// the audio task stays free meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_capture_that_never_stops_does_not_freeze_the_call() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
-  let presenter = join(sfu, certificate_hash, 1, 2).await;
-  let _viewer = join(sfu, certificate_hash, 2, 1).await;
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let _viewer = join(sfu, certificate_hash, 2, &[1]).await;
   let config = VideoSendConfig {
     maybe_layer_plan: None,
     kind: VideoTrackKind::Camera,
@@ -199,10 +205,13 @@ async fn a_capture_that_never_stops_does_not_freeze_the_call() {
 /// ends after the camera's stall limit, and the app hears that it ended while sending.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_camera_that_stops_delivering_ends_its_track() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
-  let mut presenter = join(sfu, certificate_hash, 1, 2).await;
-  let _viewer = join(sfu, certificate_hash, 2, 1).await;
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let _viewer = join(sfu, certificate_hash, 2, &[1]).await;
   let config = VideoSendConfig {
     maybe_layer_plan: None,
     kind: VideoTrackKind::Camera,
@@ -244,10 +253,13 @@ async fn a_camera_that_stops_delivering_ends_its_track() {
 /// answers once the camera opened.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_camera_that_is_slow_to_open_leaves_the_call_free() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
-  let presenter = join(sfu, certificate_hash, 1, 2).await;
-  let _viewer = join(sfu, certificate_hash, 2, 1).await;
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let _viewer = join(sfu, certificate_hash, 2, &[1]).await;
   let (camera, mut gates) = GatedCamera::new(Gate::Open);
   let config = VideoSendConfig {
     maybe_layer_plan: None,
@@ -291,10 +303,13 @@ async fn a_camera_that_is_slow_to_open_leaves_the_call_free() {
 /// the call's task, which used to wait up to a second and a half for it (#922).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_camera_that_is_slow_to_stop_leaves_the_call_free() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
-  let presenter = join(sfu, certificate_hash, 1, 2).await;
-  let _viewer = join(sfu, certificate_hash, 2, 1).await;
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let _viewer = join(sfu, certificate_hash, 2, &[1]).await;
   let (camera, mut gates) = GatedCamera::new(Gate::Stop);
   let config = VideoSendConfig {
     maybe_layer_plan: None,
@@ -595,61 +610,4 @@ impl Loss {
       },
     }
   }
-}
-
-async fn wait_until_secured(call: &mut NativeCall) {
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-  loop {
-    assert!(
-      tokio::time::Instant::now() < deadline,
-      "the call was never secured"
-    );
-    if let Ok(Some(CallEngineEvent::Secured { .. })) =
-      tokio::time::timeout(Duration::from_millis(50), call.next_event()).await
-    {
-      return;
-    }
-  }
-}
-
-async fn join(sfu: SocketAddr, certificate_hash: [u8; 32], device: i64, other: i64) -> NativeCall {
-  let engine = CallEngineConfig {
-    user_id: id(device),
-    device_id: id(device),
-    capabilities: MediaCapabilities {
-      audio_codecs: vec![AudioCodec::Opus],
-      video_encoders: vec![VideoCodec::H264],
-      video_decoders: vec![VideoCodec::H264],
-      max_simulcast_layers: 3,
-      max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-      video_features: Vec::new(),
-      audio_features: Vec::new(),
-    },
-    bwe: BweConfig::default(),
-  };
-  let sfu_url = format!("https://{sfu}{CALL_PATH}");
-  let mut config = NativeCallConfig::new(sfu_url, format!("dev:14:{device}:{device}"), engine);
-  config.maybe_certificate_hash = Some(certificate_hash);
-  config.maybe_trusted_roster = Some(vec![id::<DeviceId>(other)]);
-  NativeCall::join(config).await.unwrap()
-}
-
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn id<T: std::str::FromStr>(raw: i64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

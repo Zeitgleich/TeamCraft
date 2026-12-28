@@ -19,13 +19,12 @@ use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent};
 use teamcraft_media::call_native::{JoinTicketSource, NativeCall, NativeCallConfig, TicketFuture};
 use teamcraft_media::call_resilience::{JoinTicket, ResilienceConfig};
 use teamcraft_proto::{DeviceId, MediaCapabilities};
-use teamcraft_sfu::auth::DevTokenVerifier;
 use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
 use tokio::net::UdpSocket;
-use wtransport::Identity;
 
+use crate::common::client::id_of;
 use crate::common::secured::wait_for_same_epoch;
+use crate::common::sfu::{RunningSfu, sfu_url, start_sfu_with};
 
 const CALL_ID: u64 = 41;
 const ALICE: u64 = 1;
@@ -33,7 +32,11 @@ const BOB: u64 = 2;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn new_address_migrates_the_connection_without_rejoining() {
-  let (sfu_port, hash) = start_sfu().await;
+  let RunningSfu {
+    port: sfu_port,
+    certificate_hash: hash,
+    ..
+  } = start_sfu();
   let relay = Relay::start(sfu_port).await;
   let mut alice = join(relay.port(), hash, ALICE, None).await;
   let mut bob = join(sfu_port, hash, BOB, None).await;
@@ -72,7 +75,11 @@ async fn new_address_migrates_the_connection_without_rejoining() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn old_socket_unusable_after_a_change_moves_to_a_new_socket_without_rejoining() {
-  let (sfu_port, hash) = start_sfu().await;
+  let RunningSfu {
+    port: sfu_port,
+    certificate_hash: hash,
+    ..
+  } = start_sfu();
   let relay = Relay::start(sfu_port).await;
   let mut alice = join(relay.port(), hash, ALICE, None).await;
   let mut bob = join(sfu_port, hash, BOB, None).await;
@@ -109,7 +116,11 @@ async fn old_socket_unusable_after_a_change_moves_to_a_new_socket_without_rejoin
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn network_gone_after_a_change_rejoins_on_a_fresh_ticket() {
-  let (sfu_port, hash) = start_sfu().await;
+  let RunningSfu {
+    port: sfu_port,
+    certificate_hash: hash,
+    ..
+  } = start_sfu();
   let relay = Relay::start(sfu_port).await;
   let tickets = Arc::new(DirectTickets {
     sfu_port,
@@ -149,7 +160,11 @@ async fn network_gone_after_a_change_rejoins_on_a_fresh_ticket() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn silent_path_is_noticed_without_a_network_change_report() {
-  let (sfu_port, hash) = start_sfu().await;
+  let RunningSfu {
+    port: sfu_port,
+    certificate_hash: hash,
+    ..
+  } = start_sfu();
   let relay = Relay::start(sfu_port).await;
   let tickets = Arc::new(DirectTickets {
     sfu_port,
@@ -370,31 +385,11 @@ async fn collect(call: &mut NativeCall, duration: Duration) -> Vec<CallEngineEve
   events
 }
 
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+/// An SFU that notices a lost client soon and keeps its place for the rejoin.
+fn start_sfu() -> RunningSfu {
+  start_sfu_with(SfuConfig {
     idle_timeout: Duration::from_secs(2),
     reconnect_grace: Duration::from_secs(10),
     ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn sfu_url(port: u16) -> String {
-  format!(
-    "https://{}{CALL_PATH}",
-    SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-  )
-}
-
-fn id_of<T: std::str::FromStr>(raw: u64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
+  })
 }

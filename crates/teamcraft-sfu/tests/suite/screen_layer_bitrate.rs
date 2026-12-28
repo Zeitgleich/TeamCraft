@@ -14,36 +14,29 @@
 // clippy.toml only relaxes these lints inside #[test] functions; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc as std_mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use teamcraft_media::bwe::BweConfig;
-use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent};
-use teamcraft_media::call_native::{NativeCall, NativeCallConfig};
+use teamcraft_media::call_engine::CallEngineEvent;
+use teamcraft_media::call_native::NativeCall;
 use teamcraft_media::video::{ScreenProfile, TOP_LAYER, VideoFrame, VideoResolution, screen_layers};
 use teamcraft_media::video_capture::{CaptureError, CaptureFormat, FrameSender, VideoCapture};
 use teamcraft_media::video_codec::{EncodedPicture, VideoCodecError, VideoEncoder};
 use teamcraft_media::video_pipeline::{EncoderFactory, VideoSendConfig, preferred_encoders};
 use teamcraft_proto::{
-  AudioCodec, DeviceId, MediaCapabilities, MediaStreamId, ScreenContentMode, ScreenShareResolution,
-  VideoCodec, VideoLayerInfo, VideoTrackKind,
+  MediaStreamId, ScreenContentMode, ScreenShareResolution, VideoLayerInfo, VideoTrackKind,
 };
-use teamcraft_sfu::auth::DevTokenVerifier;
-use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
 use tokio::time::Instant;
-use wtransport::Identity;
+
+use crate::common::busy_camera::HD;
+use crate::common::client::join;
+use crate::common::sfu::{RunningSfu, start_sfu};
 
 /// A 720p screen: two layers, 720p at 2 Mbit/s and 360p at 0.5 (small enough for OpenH264 in a
 /// debug build on CI).
-const HD: VideoResolution = VideoResolution {
-  width: 1280,
-  height: 720,
-};
 /// A 1440p screen: 1440p at 6.6 Mbit/s and 720p at 1.7, the layers of #979.
 const QHD: VideoResolution = VideoResolution {
   width: 2560,
@@ -180,9 +173,13 @@ async fn measure(
   size: VideoResolution,
   rows_per_frame: usize,
 ) -> (Vec<Measured>, std::collections::BTreeMap<u16, Counts>) {
-  let (port, certificate_hash) = start_sfu().await;
-  let presenter = join(port, certificate_hash, 1, 2).await;
-  let mut viewer = join(port, certificate_hash, 2, 1).await;
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let mut viewer = join(sfu, certificate_hash, 2, &[1]).await;
   let log = EncoderLog::default();
   let layers = screen_layers(
     size,
@@ -388,51 +385,6 @@ impl VideoCapture for ScrollingText {
       thread.join().unwrap();
     }
   }
-}
-
-async fn join(port: u16, certificate_hash: [u8; 32], device: i64, other: i64) -> NativeCall {
-  let engine = CallEngineConfig {
-    user_id: id(device),
-    device_id: id(device),
-    capabilities: MediaCapabilities {
-      audio_codecs: vec![AudioCodec::Opus],
-      video_encoders: vec![VideoCodec::H264],
-      video_decoders: vec![VideoCodec::H264],
-      max_simulcast_layers: 3,
-      max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-      video_features: Vec::new(),
-      audio_features: Vec::new(),
-    },
-    bwe: BweConfig::default(),
-  };
-  let sfu_url = format!(
-    "https://{}{CALL_PATH}",
-    SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-  );
-  let mut config = NativeCallConfig::new(sfu_url, format!("dev:14:{device}:{device}"), engine);
-  config.maybe_certificate_hash = Some(certificate_hash);
-  config.maybe_trusted_roster = Some(vec![id::<DeviceId>(other)]);
-  NativeCall::join(config).await.unwrap()
-}
-
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn id<T: std::str::FromStr>(raw: i64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }
 
 /// What the presenter's encoders did, per layer width: pictures, keyframes by cause, encoders

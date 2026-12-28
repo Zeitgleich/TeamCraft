@@ -4,24 +4,13 @@
 // clippy.toml only relaxes these lints inside #[test] functions; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::{
-  collections::HashMap,
-  net::{Ipv6Addr, SocketAddr},
-  sync::Arc,
-  time::Duration,
-};
+use std::{collections::HashMap, net::Ipv6Addr, sync::Arc, time::Duration};
 
 use axum::{Json, Router, extract::State, http::HeaderMap, routing::post};
-use rand_core::OsRng;
 use serde_json::Value;
-use teamcraft_crypto::{
-  identity::{DeviceKeyPair, IdentityKeyPair},
-  ids::{DeviceId as CryptoDeviceId, UserId as CryptoUserId},
-};
 use teamcraft_media::{
   audio_io::{AudioSink, AudioSource},
   bwe::BweConfig,
-  call_auth::{CallKeyAuthenticator, DeviceCallKeyAuthenticator},
   call_engine::{CallEngineConfig, CallEngineEvent, RecordingConsentRule},
   call_native::{NativeCall, NativeCallConfig},
   call_recording::CallRecorder,
@@ -31,14 +20,17 @@ use teamcraft_proto::{
   SfuRecordingState, SfuRosterReport,
 };
 use teamcraft_sfu::{
-  auth::{DevTokenVerifier, JoinGrant},
+  auth::JoinGrant,
   config::SfuConfig,
   reporting::{HttpReporter, ParticipantReporter},
-  server::{CALL_PATH, Sfu},
 };
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use wtransport::Identity;
+
+use crate::common::{
+  devices::{TestDevice, authenticators},
+  sfu::{RunningSfu, bind_sfu, sfu_url},
+};
 
 const REGISTRATION_TOKEN: &str = "sfu-registration-test-token";
 
@@ -50,7 +42,11 @@ type Reports = mpsc::UnboundedReceiver<Recorded>;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn joins_and_leaves_are_reported_with_the_registration_token() {
   let (server_url, mut reports) = start_fake_server().await;
-  let (port, certificate_hash) = start_sfu(&server_url).await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu(&server_url);
 
   let engine = CallEngineConfig {
     user_id: "7".parse().unwrap(),
@@ -58,10 +54,7 @@ async fn joins_and_leaves_are_reported_with_the_registration_token() {
     capabilities: MediaCapabilities::default(),
     bwe: BweConfig::default(),
   };
-  let sfu_url = format!(
-    "https://{}{CALL_PATH}",
-    SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-  );
+  let sfu_url = sfu_url(port);
   let mut config = NativeCallConfig::new(sfu_url, "dev:5:7:70".into(), engine);
   config.maybe_certificate_hash = Some(certificate_hash);
   let mut call = NativeCall::join(config).await.unwrap();
@@ -102,7 +95,7 @@ async fn joins_and_leaves_are_reported_with_the_registration_token() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_sfu_reports_its_roster_when_it_starts() {
   let (server_url, mut reports) = start_fake_server().await;
-  start_sfu(&server_url).await;
+  start_sfu(&server_url);
 
   let (kind, authorization, body) = next(&mut reports).await;
 
@@ -172,8 +165,13 @@ async fn a_signed_recording_notice_is_reported_as_a_start_and_a_stop() {
   const RECORDER: u64 = 1;
   const LISTENER: u64 = 2;
   let (server_url, mut reports) = start_fake_server().await;
-  let (port, certificate_hash) = start_sfu(&server_url).await;
-  let mut authenticators = authenticators(&[RECORDER, LISTENER]);
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu(&server_url);
+  let mut authenticators =
+    authenticators([RECORDER, LISTENER].map(|device| TestDevice::generate(device, device)));
   let mut calls = HashMap::new();
   for (device, other) in [(RECORDER, LISTENER), (LISTENER, RECORDER)] {
     let engine = CallEngineConfig {
@@ -182,10 +180,7 @@ async fn a_signed_recording_notice_is_reported_as_a_start_and_a_stop() {
       capabilities: MediaCapabilities::default(),
       bwe: BweConfig::default(),
     };
-    let sfu_url = format!(
-      "https://{}{CALL_PATH}",
-      SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-    );
+    let sfu_url = sfu_url(port);
     let mut config = NativeCallConfig::new(sfu_url, format!("dev:{CALL}:{device}:{device}"), engine);
     config.maybe_certificate_hash = Some(certificate_hash);
     config.source = AudioSource::Silence;
@@ -232,8 +227,13 @@ async fn a_recording_that_asks_starts_once_everybody_allowed_it() {
   const RECORDER: u64 = 3;
   const LISTENER: u64 = 4;
   let (server_url, mut reports) = start_fake_server().await;
-  let (port, certificate_hash) = start_sfu(&server_url).await;
-  let mut authenticators = authenticators(&[RECORDER, LISTENER]);
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu(&server_url);
+  let mut authenticators =
+    authenticators([RECORDER, LISTENER].map(|device| TestDevice::generate(device, device)));
   let mut calls = HashMap::new();
   for (device, other) in [(RECORDER, LISTENER), (LISTENER, RECORDER)] {
     let engine = CallEngineConfig {
@@ -242,10 +242,7 @@ async fn a_recording_that_asks_starts_once_everybody_allowed_it() {
       capabilities: MediaCapabilities::default(),
       bwe: BweConfig::default(),
     };
-    let sfu_url = format!(
-      "https://{}{CALL_PATH}",
-      SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-    );
+    let sfu_url = sfu_url(port);
     let mut config = NativeCallConfig::new(sfu_url, format!("dev:{CALL}:{device}:{device}"), engine);
     config.maybe_certificate_hash = Some(certificate_hash);
     config.source = AudioSource::Silence;
@@ -324,33 +321,6 @@ async fn next_recording(reports: &mut Reports) -> SfuRecordingReport {
   }
 }
 
-/// Device-bound DAVE keys of every device, each verifying the others' certificates.
-fn authenticators(devices: &[u64]) -> HashMap<u64, Arc<dyn CallKeyAuthenticator>> {
-  let mut key_pairs = Vec::new();
-  let mut verified = HashMap::new();
-  for &device in devices {
-    let identity = IdentityKeyPair::generate(&mut OsRng);
-    let user = CryptoUserId::new(device);
-    let key_pair = DeviceKeyPair::generate(user, CryptoDeviceId::new(device), &mut OsRng);
-    let certificate = identity.certify_device(user, &key_pair.public_keys()).unwrap();
-    verified.insert(
-      device.to_string().parse::<DeviceId>().unwrap(),
-      certificate.verify(&identity.public_key()).unwrap(),
-    );
-    key_pairs.push((device, key_pair));
-  }
-  key_pairs
-    .into_iter()
-    .map(|(device, key_pair)| {
-      let authenticator: Arc<dyn CallKeyAuthenticator> = Arc::new(DeviceCallKeyAuthenticator::new(
-        Arc::new(key_pair),
-        verified.clone(),
-      ));
-      (device, authenticator)
-    })
-    .collect()
-}
-
 /// The next report the fake server received, within five seconds.
 async fn next(reports: &mut Reports) -> Recorded {
   tokio::time::timeout(Duration::from_secs(5), reports.recv())
@@ -399,21 +369,14 @@ async fn start_fake_server() -> (String, Reports) {
   (format!("http://{address}"), receiver)
 }
 
-async fn start_sfu(server_url: &str) -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+/// An SFU that reports to `server_url`.
+fn start_sfu(server_url: &str) -> RunningSfu {
+  let sfu = bind_sfu(SfuConfig {
     // Only the roster at start: the tests don't wait for a second one.
     roster_interval: Duration::from_secs(3600),
     ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier))
-    .unwrap()
-    .with_reporter(Arc::new(HttpReporter::new(server_url, REGISTRATION_TOKEN)));
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
+  });
+  RunningSfu::run(sfu.with_reporter(Arc::new(HttpReporter::new(server_url, REGISTRATION_TOKEN))))
 }
 
 fn grant(device: i64) -> JoinGrant {
