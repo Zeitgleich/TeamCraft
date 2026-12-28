@@ -534,6 +534,23 @@
   place-items: center;
 }
 
+/* On a phone the question is taller than the tile's 16:10. An empty box keeps that shape in the same
+   grid cell, so the tile is as high as the taller of the two instead of cutting its buttons. */
+.prejoin-preview .prejoin-access {
+  aspect-ratio: auto;
+}
+
+.prejoin-access::before {
+  content: "";
+  grid-area: 1 / 1;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+}
+
+.prejoin-access > * {
+  grid-area: 1 / 1;
+}
+
 .prejoin-access-body {
   display: flex;
   flex-direction: column;

@@ -95,7 +95,9 @@ async fn a_guest_in_firefox_joins_a_meeting_by_its_link_and_shares_the_call() {
     // One screen (#1928): the name under the preview, the devices turned on, "Join now" knocks.
     firefox.wait_for_element("#guest-name", WAIT).await;
     firefox.fill("#guest-name", "Gus (Firefox)").await;
-    firefox.click_text("Turn on camera and microphone").await;
+    firefox
+      .click_selector(".prejoin-access-actions .btn-primary")
+      .await;
     firefox.wait_for_element(".prejoin .meter", WAIT).await;
     firefox.click_text("Join now").await;
     firefox
