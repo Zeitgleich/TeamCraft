@@ -36,7 +36,7 @@ use crate::reactive::SetIfAlive;
 use crate::state::{AppState, Overlay, use_app_state};
 use crate::unread_divider::{DividerEvent, DwellClock, ReadMarkerGate};
 
-use position::{JumpProgress, ScrollEvent};
+use position::{JumpProgress, ListPosition, ScrollEvent};
 use scroller::{Scroller, exact_scroll_top};
 
 /// Extra pixels rendered above and below the viewport.
@@ -311,7 +311,7 @@ pub fn MessageList(
         .with_value(|anchors| anchors.get(&conversation).copied())
     })
     .flatten();
-  let stick_to_bottom = RwSignal::new(position::opens_following(maybe_marker, maybe_saved_anchor));
+  let position = RwSignal::new(ListPosition::before_opening(maybe_marker, maybe_saved_anchor));
   // Scrollbar drags and scrolling keys; wheel and touch leave the bottom on their own.
   let intent = StoredValue::new(ScrollIntent::default());
   // A jump to a message (`message_jump.rs`) says where the list goes until it arrived there.
@@ -351,7 +351,7 @@ pub fn MessageList(
   // Puts row `index` near the top, with a little context above, as far as the heights are known.
   let go_to_row = move |index: usize| {
     let top = heights.with_value(|heights| position::top_showing(heights, index));
-    stick_to_bottom.set(false);
+    position.set(ListPosition::GoingToMessage);
     // The heights are free again: settling the drift computes the window, which may write them.
     scroller.go_to(top);
     layout_rev.update(|rev| *rev += 1);
@@ -360,7 +360,7 @@ pub fn MessageList(
   // reader may have taken it elsewhere meanwhile (#2829).
   let follow_bottom = move || {
     defer_while_alive(list_id, move || {
-      if stick_to_bottom.get_untracked() {
+      if position.get_untracked().is_following() {
         scroller.to_bottom();
       }
     });
@@ -411,7 +411,7 @@ pub fn MessageList(
       return false;
     }
     toolbar.reposition();
-    if stick_to_bottom.get_untracked() {
+    if position.get_untracked().is_following() {
       layout_rev.update(|rev| *rev += 1);
       follow_bottom();
     } else {
@@ -463,7 +463,7 @@ pub fn MessageList(
         state.end_jump(conversation);
         let bottom_gap =
           f64::from(list.scroll_height()) - exact_scroll_top(&list) - f64::from(list.client_height());
-        stick_to_bottom.set(position::follows_after_arrival(bottom_gap));
+        position.set(ListPosition::arrived(bottom_gap));
       },
     }
   };
@@ -524,7 +524,7 @@ pub fn MessageList(
       return;
     }
     let first_visible = window.get().first_visible;
-    if asks_for_older(first_visible, stick_to_bottom.get(), fits_on_screen()) {
+    if asks_for_older(first_visible, position.get().is_following(), fits_on_screen()) {
       // A request, not a change: the page tells the UI once its rows are here. Telling it now too
       // re-read everything shown while the reader scrolls, a stall per page (#1595).
       untrack(|| state.read(|backend| backend.load_older_history(conversation)));
@@ -534,7 +534,7 @@ pub fn MessageList(
     let first_visible = window.get().first_visible;
     shown_older_status(
       first_visible,
-      stick_to_bottom.get(),
+      position.get().is_following(),
       fits_on_screen(),
       older_history.get(),
     )
@@ -556,7 +556,7 @@ pub fn MessageList(
     let fits = heights.with_value(|heights| f64::from(heights.iter().sum::<f32>())) <= viewport.get();
     // A hole the reader already sees is read at once, also at the bottom (a catch-up's backlog
     // right above the newest page, issue #1951): no scroll would ever ask for it.
-    let is_wanted = !stick_to_bottom.get() || fits || is_on_screen(&gap, &window);
+    let is_wanted = !position.get().is_following() || fits || is_on_screen(&gap, &window);
     if gap.status == OlderHistory::Available && is_wanted {
       // A request, not a change, like older history above.
       untrack(|| state.read(|backend| backend.fill_history_gap(conversation, gap, edge)));
@@ -590,13 +590,13 @@ pub fn MessageList(
   // New content while following: stay at the bottom.
   Effect::new(move |_| {
     count.track();
-    if stick_to_bottom.get_untracked() {
+    if position.get_untracked().is_following() {
       follow_bottom();
     }
   });
   let go_to_latest = move || {
     state.end_jump(conversation);
-    stick_to_bottom.set(true);
+    position.set(ListPosition::FollowingNewest);
   };
   // The composer asks for the latest message after sending.
   Effect::new(move |previous: Option<u64>| {
@@ -609,7 +609,7 @@ pub fn MessageList(
   });
   // The jump bar takes space from the feed, so the viewport size changes when it appears.
   Effect::new(move |_| {
-    stick_to_bottom.track();
+    position.track();
     defer_while_alive(list_id, move || {
       if let Some(element) = container.get_untracked() {
         viewport.set(f64::from(element.client_height()));
@@ -627,7 +627,7 @@ pub fn MessageList(
       match maybe_top {
         Some(top) => scroller.open_at(top),
         None => {
-          stick_to_bottom.set(true);
+          position.set(ListPosition::FollowingNewest);
           follow_bottom();
         },
       }
@@ -638,9 +638,16 @@ pub fn MessageList(
   // painted.
   Effect::new(move |_| state.advance_jump(conversation));
   Effect::new(move |_| {
-    if container.get().is_some()
-      && let Some(index) = jump_row.get()
-    {
+    if container.get().is_none() {
+      return;
+    }
+    let maybe_row = jump_row.get();
+    let before = position.get_untracked();
+    let now = before.after_jump_row(maybe_row);
+    if now != before {
+      position.set(now);
+    }
+    if let Some(index) = maybe_row {
       untrack(|| go_to_row(index));
     }
   });
@@ -656,20 +663,18 @@ pub fn MessageList(
   });
   // Remember where the reader left the bottom; back at the bottom, everything counts as seen.
   Effect::new(move |_| {
-    if stick_to_bottom.get() {
+    if position.get().is_following() {
       away_from.set(None);
     } else if away_from.get_untracked().is_none() {
       away_from.set(Some(count.get_untracked()));
     }
   });
   on_cleanup(move || {
-    let (Some(is_following), Some(window)) =
-      (stick_to_bottom.try_get_untracked(), window.try_get_untracked())
-    else {
+    let (Some(position), Some(window)) = (position.try_get_untracked(), window.try_get_untracked()) else {
       return;
     };
     state.scroll_anchors.update_value(|anchors| {
-      if is_following {
+      if position.is_following() {
         anchors.remove(&conversation);
       } else {
         anchors.insert(conversation, window.first_visible);
@@ -688,7 +693,7 @@ pub fn MessageList(
   });
   let pill_height = RwSignal::new(ESTIMATED_PILL_HEIGHT_PX);
   let pinned = Memo::new(move |_| {
-    if stick_to_bottom.get() {
+    if position.get().is_following() {
       return None;
     }
     days.with(|days| pinned_day(days, scroll_top.get(), pill_height.get()))
@@ -728,7 +733,7 @@ pub fn MessageList(
     if let Some(element) = container.get_untracked() {
       viewport.set(f64::from(element.client_height()));
     }
-    if stick_to_bottom.get_untracked() {
+    if position.get_untracked().is_following() {
       scroller.to_bottom();
     }
     measure_and_approach();
@@ -771,7 +776,7 @@ pub fn MessageList(
         if scroll_generation.try_get_value() == generation {
           is_scrolling.set_if_alive(false);
           scroll_back.try_with_value(|watch| watch.rested(height));
-          remember_reading(state, conversation, stick_to_bottom, window);
+          remember_reading(state, conversation, position, window);
         }
       },
       FLOATING_DAY_LINGER,
@@ -782,12 +787,10 @@ pub fn MessageList(
       bottom_gap,
       is_user_scrolling: intent.with_value(|intent| intent.is_user_scrolling(now_ms())),
     };
-    let was_following = stick_to_bottom.get_untracked();
-    let is_following = position::follows_after_scroll(was_following, event, || {
-      untrack(|| state.has_feed_jump(conversation))
-    });
-    if is_following != was_following {
-      stick_to_bottom.set(is_following);
+    let before = position.get_untracked();
+    let now = before.after_scroll(event, || untrack(|| state.has_feed_jump(conversation)));
+    if now != before {
+      position.set(now);
     }
     scroller.note_top(top);
   };
@@ -795,14 +798,14 @@ pub fn MessageList(
   // Scrolling either way ends a jump: the user took over.
   let on_user_scroll = move |direction: ScrollDirection| {
     state.end_jump(conversation);
-    let was_following = stick_to_bottom.get_untracked();
-    let is_following = position::follows_after_user_scroll(was_following, direction, || {
+    let before = position.get_untracked();
+    let now = before.after_user_scroll(direction, || {
       container
         .get_untracked()
         .is_some_and(|element| exact_scroll_top(&element) > 0.0)
     });
-    if is_following != was_following {
-      stick_to_bottom.set(is_following);
+    if now != before {
+      position.set(now);
     }
   };
   listen_to_user_scrolls(list_id, container, intent, on_user_scroll);
@@ -817,7 +820,7 @@ pub fn MessageList(
       .collect::<Vec<i64>>()
   };
 
-  let is_watched = track_unread_divider(conversation, count, prepended, stick_to_bottom);
+  let is_watched = track_unread_divider(conversation, count, prepended, position);
   let visible = Memo::new(move |_| {
     let window = window.get();
     heights.with_value(|heights| visible_rows(heights, &window, scroll_top.get(), viewport.get()))
@@ -988,7 +991,7 @@ pub fn MessageList(
       <div class="visually-hidden" role="status">{move || arrival.get()}</div>
       <div class="jump-stack">
       <ReactionJump conversation=conversation visible=visible is_watched=is_watched />
-      <Show when=move || !stick_to_bottom.get() fallback=|| ()>
+      <Show when=move || !position.get().is_following() fallback=|| ()>
         <button
           class="jump-latest"
           aria-label=move || jump_latest_label(i18n, new_below())
@@ -1077,17 +1080,16 @@ fn jump_latest_label(i18n: I18n, new_below: usize) -> String {
 fn remember_reading(
   state: AppState,
   conversation: ConversationId,
-  stick_to_bottom: RwSignal<bool>,
+  position: RwSignal<ListPosition>,
   window: Memo<Window>,
 ) {
   if !crate::auth::tauri::is_available() {
     return;
   }
-  let (Some(is_following), Some(window)) = (stick_to_bottom.try_get_untracked(), window.try_get_untracked())
-  else {
+  let (Some(position), Some(window)) = (position.try_get_untracked(), window.try_get_untracked()) else {
     return;
   };
-  let maybe_message = match is_following {
+  let maybe_message = match position.is_following() {
     true => None,
     // async-ok: the app state outlives every feed.
     false => state
@@ -1105,20 +1107,24 @@ fn track_unread_divider(
   conversation: ConversationId,
   count: Memo<usize>,
   prepended: Memo<usize>,
-  is_at_bottom: RwSignal<bool>,
+  position: RwSignal<ListPosition>,
 ) -> Signal<bool> {
   let state = use_app_state();
   let is_focused = RwSignal::new(is_window_focused());
   // A call screen over the app hides the feed below it; the feed next to the call stays in sight.
   let is_beside_call = use_context::<BesideCall>().is_some();
   let is_watched = Signal::derive(move || is_focused.get() && (is_beside_call || !state.call.covers_app()));
-  mark_read_while_watched(conversation, is_at_bottom, is_watched);
+  mark_read_while_watched(conversation, position, is_watched);
   // Whether the user was at the bottom (had seen the divider) when they looked away.
   let was_at_bottom_when_away = StoredValue::new(false);
   let on_focus_change = move || {
     let focused = is_window_focused();
     if !focused && is_focused.try_get_untracked() == Some(true) {
-      was_at_bottom_when_away.try_set_value(is_at_bottom.try_get_untracked().unwrap_or(false));
+      was_at_bottom_when_away.try_set_value(
+        position
+          .try_get_untracked()
+          .is_some_and(ListPosition::is_following),
+      );
     }
     is_focused.try_set(focused);
   };
@@ -1178,7 +1184,7 @@ fn track_unread_divider(
       .unread_marker
       .get()
       .is_some_and(|marker| marker.conversation == conversation);
-    let is_reading = has_divider && is_at_bottom.get() && is_watched.get();
+    let is_reading = has_divider && position.get().is_following() && is_watched.get();
     let maybe_dwell = maybe_dwell.get();
     cancel_timer();
     let now = now_ms();
@@ -1213,7 +1219,7 @@ fn track_unread_divider(
 /// and that must not queue another read position for the same message. A new message does.
 fn mark_read_while_watched(
   conversation: ConversationId,
-  is_at_bottom: RwSignal<bool>,
+  position: RwSignal<ListPosition>,
   is_watched: Signal<bool>,
 ) {
   let state = use_app_state();
@@ -1233,8 +1239,11 @@ fn mark_read_while_watched(
   });
   let gate = StoredValue::new(ReadMarkerGate::default());
   Effect::new(move |_| {
-    let (maybe_through, at_bottom, focused) =
-      (maybe_unread_through.get(), is_at_bottom.get(), is_watched.get());
+    let (maybe_through, at_bottom, focused) = (
+      maybe_unread_through.get(),
+      position.get().is_following(),
+      is_watched.get(),
+    );
     let should_mark = gate
       .try_update_value(|gate| gate.should_mark(maybe_through, at_bottom, focused))
       .unwrap_or(false);

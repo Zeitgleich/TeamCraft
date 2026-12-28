@@ -6,9 +6,80 @@ use super::super::scroll_input::{STICK_THRESHOLD_PX, ScrollDirection, follow_aft
 /// Space kept above the row a list opens at or jumps to.
 pub(super) const ROW_CONTEXT_PX: f64 = 48.0;
 
-/// Whether a list follows the newest message before it took its opening position.
-pub(super) fn opens_following(maybe_marker: Option<usize>, maybe_saved: Option<usize>) -> bool {
-  maybe_marker.is_none() && maybe_saved.is_none()
+/// Where the list stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ListPosition {
+  /// At the bottom, and it stays there when messages arrive or rows grow.
+  FollowingNewest,
+  /// Where the reader is: rows on screen stay in place, whatever changes around them.
+  ReadingAtRow,
+  /// On its way to the row of a jump (`message_jump.rs`) until it arrived there. A jump whose row
+  /// is not known yet leaves the list where it stands.
+  GoingToMessage,
+}
+
+impl ListPosition {
+  /// Before the list took its opening position ([`opening_top`]).
+  pub(super) fn before_opening(maybe_marker: Option<usize>, maybe_saved: Option<usize>) -> Self {
+    if maybe_marker.is_none() && maybe_saved.is_none() {
+      Self::FollowingNewest
+    } else {
+      Self::ReadingAtRow
+    }
+  }
+
+  /// Once a jump arrived `bottom_gap` above the end.
+  pub(super) fn arrived(bottom_gap: f64) -> Self {
+    if bottom_gap <= STICK_THRESHOLD_PX {
+      Self::FollowingNewest
+    } else {
+      Self::ReadingAtRow
+    }
+  }
+
+  pub(super) fn is_following(self) -> bool {
+    self == Self::FollowingNewest
+  }
+
+  /// The row of the jump is known, or no longer: the jump ended, or rows are on their way and it
+  /// is known again in a moment. Until then the list stays where it is.
+  pub(super) fn after_jump_row(self, maybe_row: Option<usize>) -> Self {
+    match (maybe_row, self) {
+      (Some(_), _) => Self::GoingToMessage,
+      (None, Self::GoingToMessage) => Self::ReadingAtRow,
+      (None, _) => self,
+    }
+  }
+
+  /// After a scroll event. On its way to a message the list may touch the bottom; that is not the
+  /// reader's doing.
+  pub(super) fn after_scroll(self, event: ScrollEvent, has_jump: impl FnOnce() -> bool) -> Self {
+    match follow_after_scroll(
+      event.bottom_gap,
+      event.top,
+      event.last_top,
+      event.is_user_scrolling,
+    ) {
+      Some(true) if !has_jump() => Self::FollowingNewest,
+      Some(false) => Self::ReadingAtRow,
+      Some(true) | None => self,
+    }
+  }
+
+  /// After the user's wheel or finger, which end a jump: scrolling up leaves the bottom at once,
+  /// before the scroll event, unless there is nowhere to go. A row that grows meanwhile must not
+  /// pin the list back down against them (#642).
+  pub(super) fn after_user_scroll(
+    self,
+    direction: ScrollDirection,
+    can_scroll_up: impl FnOnce() -> bool,
+  ) -> Self {
+    if self.is_following() && !(direction == ScrollDirection::Up && can_scroll_up()) {
+      Self::FollowingNewest
+    } else {
+      Self::ReadingAtRow
+    }
+  }
 }
 
 /// Where a list opens: at the unread divider when the unread messages don't fit, else where the
@@ -30,41 +101,6 @@ pub(super) fn opening_top(
 /// The scroll position that shows row `index` with a little context above.
 pub(super) fn top_showing(heights: &[f32], index: usize) -> f64 {
   (row_start(heights, index) - ROW_CONTEXT_PX).max(0.0)
-}
-
-/// Whether the list follows the newest message after a scroll event. On its way to a message it
-/// may touch the bottom; that is not the reader's doing.
-pub(super) fn follows_after_scroll(
-  is_following: bool,
-  event: ScrollEvent,
-  has_jump: impl FnOnce() -> bool,
-) -> bool {
-  match follow_after_scroll(
-    event.bottom_gap,
-    event.top,
-    event.last_top,
-    event.is_user_scrolling,
-  ) {
-    Some(true) if has_jump() => is_following,
-    Some(follows) => follows,
-    None => is_following,
-  }
-}
-
-/// Whether the list follows the newest message after the user's wheel or finger: scrolling up
-/// leaves the bottom at once, before the scroll event, unless there is nowhere to go. A row that
-/// grows meanwhile must not pin the list back down against them (#642).
-pub(super) fn follows_after_user_scroll(
-  is_following: bool,
-  direction: ScrollDirection,
-  can_scroll_up: impl FnOnce() -> bool,
-) -> bool {
-  is_following && !(direction == ScrollDirection::Up && can_scroll_up())
-}
-
-/// Whether the list follows the newest message once a jump arrived `bottom_gap` above the end.
-pub(super) fn follows_after_arrival(bottom_gap: f64) -> bool {
-  bottom_gap <= STICK_THRESHOLD_PX
 }
 
 /// What a scroll event says.
@@ -140,7 +176,12 @@ fn row_start(heights: &[f32], index: usize) -> f64 {
 
 #[cfg(test)]
 mod tests {
+  use super::ListPosition::{FollowingNewest, GoingToMessage, ReadingAtRow};
   use super::*;
+  use leptos::prelude::*;
+  use leptos::reactive::effect::ImmediateEffect;
+
+  const ALL: [ListPosition; 3] = [FollowingNewest, ReadingAtRow, GoingToMessage];
 
   mod opening {
     use super::*;
@@ -153,7 +194,7 @@ mod tests {
         Some(0.0),
         "no context above the first row"
       );
-      assert!(!opens_following(Some(5), None));
+      assert_eq!(ListPosition::before_opening(Some(5), None), ReadingAtRow);
     }
 
     #[test]
@@ -170,14 +211,14 @@ mod tests {
         Some(1_900.0),
         "also near the end"
       );
-      assert!(!opens_following(None, Some(3)));
+      assert_eq!(ListPosition::before_opening(None, Some(3)), ReadingAtRow);
     }
 
     #[test]
     fn at_the_newest_message_otherwise() {
       assert_eq!(opening_top(&rows(20), 500.0, None, None), None);
       assert_eq!(opening_top(&[], 500.0, None, None), None);
-      assert!(opens_following(None, None));
+      assert_eq!(ListPosition::before_opening(None, None), FollowingNewest);
     }
   }
 
@@ -187,58 +228,49 @@ mod tests {
     #[test]
     fn a_scroll_event_at_the_bottom_follows_unless_a_jump_passes_it() {
       let event = scroll(900.0, 800.0, 0.0, false);
-      assert!(follows_after_scroll(false, event, || false));
-      assert!(!follows_after_scroll(false, event, || true));
-      assert!(follows_after_scroll(true, event, || true), "nothing changes");
+      for position in ALL {
+        assert_eq!(position.after_scroll(event, || false), FollowingNewest);
+        assert_eq!(position.after_scroll(event, || true), position);
+      }
     }
 
     /// #640: late scroll events and rows that settle move the list too.
     #[test]
     fn only_the_user_scrolling_up_stops_following() {
-      assert!(follows_after_scroll(
-        true,
-        scroll(700.0, 800.0, 200.0, false),
-        || false
-      ));
-      assert!(!follows_after_scroll(
-        true,
-        scroll(700.0, 800.0, 200.0, true),
-        || false
-      ));
-      assert!(!follows_after_scroll(
-        true,
-        scroll(700.0, 800.0, 200.0, true),
-        || true
-      ));
-      assert!(follows_after_scroll(
-        true,
-        scroll(800.0, 700.0, 200.0, true),
-        || false
-      ));
-      assert!(!follows_after_scroll(
-        false,
-        scroll(800.0, 700.0, 200.0, true),
-        || false
-      ));
+      let late = scroll(700.0, 800.0, 200.0, false);
+      let up = scroll(700.0, 800.0, 200.0, true);
+      let down = scroll(800.0, 700.0, 200.0, true);
+      for has_jump in [false, true] {
+        for position in ALL {
+          assert_eq!(position.after_scroll(late, || has_jump), position);
+          assert_eq!(position.after_scroll(up, || has_jump), ReadingAtRow);
+          assert_eq!(position.after_scroll(down, || has_jump), position);
+        }
+      }
     }
 
     /// #642
     #[test]
     fn wheel_and_finger_leave_the_bottom_at_once() {
-      assert!(!follows_after_user_scroll(true, ScrollDirection::Up, || true));
-      assert!(
-        follows_after_user_scroll(true, ScrollDirection::Up, || false),
+      use ScrollDirection::{Down, Up};
+      assert_eq!(FollowingNewest.after_user_scroll(Up, || true), ReadingAtRow);
+      assert_eq!(
+        FollowingNewest.after_user_scroll(Up, || false),
+        FollowingNewest,
         "a list that doesn't scroll stays"
       );
-      assert!(follows_after_user_scroll(true, ScrollDirection::Down, || true));
-      assert!(!follows_after_user_scroll(false, ScrollDirection::Down, || true));
-      assert!(!follows_after_user_scroll(false, ScrollDirection::Up, || true));
+      assert_eq!(FollowingNewest.after_user_scroll(Down, || true), FollowingNewest);
+      for position in [ReadingAtRow, GoingToMessage] {
+        for direction in [Up, Down] {
+          assert_eq!(position.after_user_scroll(direction, || true), ReadingAtRow);
+        }
+      }
     }
 
     #[test]
     fn a_jump_that_ends_at_the_bottom_follows() {
-      assert!(follows_after_arrival(STICK_THRESHOLD_PX));
-      assert!(!follows_after_arrival(STICK_THRESHOLD_PX + 0.1));
+      assert_eq!(ListPosition::arrived(STICK_THRESHOLD_PX), FollowingNewest);
+      assert_eq!(ListPosition::arrived(STICK_THRESHOLD_PX + 0.1), ReadingAtRow);
     }
   }
 
@@ -250,6 +282,18 @@ mod tests {
       assert_eq!(top_showing(&rows(20), 5), 452.0);
       assert_eq!(top_showing(&rows(20), 0), 0.0);
       assert_eq!(top_showing(&rows(20), 99), 1_952.0, "past the end: the end");
+    }
+
+    /// #2829: rows that arrive can hide the row's place for a moment. The list must not follow the
+    /// newest message meanwhile.
+    #[test]
+    fn a_row_unknown_for_a_moment_does_not_bring_the_bottom_back() {
+      let going = FollowingNewest.after_jump_row(Some(7));
+      assert_eq!(going, GoingToMessage);
+      assert_eq!(going.after_jump_row(None), ReadingAtRow);
+      assert_eq!(going.after_jump_row(None).after_jump_row(Some(8)), GoingToMessage);
+      assert_eq!(FollowingNewest.after_jump_row(None), FollowingNewest);
+      assert_eq!(ReadingAtRow.after_jump_row(None), ReadingAtRow);
     }
 
     #[test]
@@ -286,6 +330,22 @@ mod tests {
       assert!(Drift(-300.0).is_due(1_099.0, 800.0, 0.0), "the feed starts");
       assert!(!Drift(0.0).is_due(0.0, 800.0, 0.0));
     }
+  }
+
+  /// The list sets its position at every step of a jump and at every "Jump to latest", changed or
+  /// not, and what reads it runs again each time: the size of the feed is read again there.
+  #[test]
+  fn a_position_set_again_is_told_again() {
+    Owner::new().with(|| {
+      let position = RwSignal::new(GoingToMessage);
+      let runs = StoredValue::new(0);
+      let _reader = ImmediateEffect::new_isomorphic(move || {
+        position.track();
+        runs.update_value(|runs| *runs += 1);
+      });
+      position.set(GoingToMessage);
+      assert_eq!(runs.get_value(), 2);
+    });
   }
 
   fn rows(count: usize) -> Vec<f32> {
