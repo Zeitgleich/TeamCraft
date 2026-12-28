@@ -52,6 +52,7 @@ pub mod meeting_invitees;
 pub mod meeting_links;
 pub mod meeting_rows;
 pub mod meeting_schedule;
+pub mod message_blocks;
 pub mod message_sound;
 pub mod mobile_settings;
 pub mod model;

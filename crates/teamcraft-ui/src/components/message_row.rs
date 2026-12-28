@@ -7,8 +7,9 @@ use teamcraft_client_api::actions::{
 use teamcraft_client_api::custom_emoji::jumbo_custom_count;
 use teamcraft_client_api::emoji::jumbo_emoji_count;
 use teamcraft_client_api::log::{LogEntry, log_entries};
+use teamcraft_client_api::message_blocks::BlockRow;
 use teamcraft_client_api::model::{ConversationId, MessageSource};
-use teamcraft_client_api::send_state::{MESSAGE_BLOCK_WINDOW_MS, SendState, SendWait, SendWaitReason};
+use teamcraft_client_api::send_state::{SendState, SendWait, SendWaitReason};
 use teamcraft_client_api::upload_pill::UploadPill;
 use teamcraft_proto::HistoryPolicy;
 
@@ -1322,18 +1323,13 @@ fn by_or_server(
   }
 }
 
-/// Whether `message` goes under the header of the one before: only a message people wrote has
-/// one (not a line of a change, [`MessageKind::Change`]).
+/// Whether `message` goes under the header of the one before (`teamcraft_client_api::message_blocks`).
 fn is_grouped(message: &Message, maybe_prev: Option<&Message>) -> bool {
-  let Some(prev) = maybe_prev else { return false };
-  matches!(prev.kind, MessageKind::User)
-    && prev.author == message.author
-    // Sources of one bot and imported messages of different people without an account share an
-    // account's ID.
-    && prev.maybe_source == message.maybe_source
-    && prev.maybe_imported.as_ref().map(|mark| &mark.author) == message.maybe_imported.as_ref().map(|mark| &mark.author)
-    && message.sent_at - prev.sent_at < MESSAGE_BLOCK_WINDOW_MS
-    && local_day(prev.sent_at) == local_day(message.sent_at)
+  maybe_prev.is_some_and(|prev| block_row(message).continues(&block_row(prev)))
+}
+
+fn block_row(message: &Message) -> BlockRow<'_> {
+  BlockRow::of(message, local_day(message.sent_at))
 }
 
 /// A date divider is drawn before the first message and whenever the local day changes.
@@ -1465,23 +1461,6 @@ mod tests {
   use crate::model::{ConversationId, MessageId, UserId, id_from_raw};
 
   #[test]
-  fn sources_of_one_bot_group_apart() {
-    let of = |id, name: Option<&str>| Message {
-      maybe_source: name.map(|name| {
-        Box::new(MessageSource {
-          name: name.into(),
-          maybe_picture_sha256: None,
-        })
-      }),
-      ..message(id, 1, 0)
-    };
-    let hotline = of(1, Some("Hotline"));
-    assert!(is_grouped(&of(2, Some("Hotline")), Some(&hotline)));
-    assert!(!is_grouped(&of(3, Some("CI")), Some(&hotline)));
-    assert!(!is_grouped(&of(4, None), Some(&hotline)));
-  }
-
-  #[test]
   fn a_source_shows_on_the_bots_account() {
     let bot = imported_stand_in("Webhooks".into(), true);
     let source = MessageSource {
@@ -1493,15 +1472,6 @@ mod tests {
     assert_eq!(shown.id, bot.id, "the profile behind the name stays the bot's");
     assert!(shown.is_bot);
     assert_eq!(as_source(bot.clone(), None), bot);
-  }
-
-  #[test]
-  fn grouping_needs_same_author_and_short_gap() {
-    let first = message(1, 1, 0);
-    assert!(is_grouped(&message(2, 1, 60_000), Some(&first)));
-    assert!(!is_grouped(&message(3, 2, 60_000), Some(&first)));
-    assert!(!is_grouped(&message(4, 1, MESSAGE_BLOCK_WINDOW_MS), Some(&first)));
-    assert!(!is_grouped(&first, None));
   }
 
   /// The line of a change (archived, an admin who joined) has no header to go under; a message
