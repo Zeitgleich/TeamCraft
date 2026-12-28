@@ -1,6 +1,8 @@
 //! Virtualized message feed. Only the rows near the viewport are in the DOM; the rest is represented
 //! by two spacer heights. Row heights are estimated first and corrected by measuring rendered rows.
 
+mod position;
+
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -22,10 +24,7 @@ use crate::components::message_row::MessageRow;
 use crate::components::message_toolbar::{MessageToolbar, ToolbarHost};
 use crate::components::reaction_jump::ReactionJump;
 use crate::components::rich_text::place_sticky_table_headers;
-use crate::components::scroll_input::{
-  STICK_THRESHOLD_PX, ScrollDirection, ScrollIntent, follow_after_scroll, is_scroll_key,
-  listen_to_user_scrolls,
-};
+use crate::components::scroll_input::{ScrollDirection, ScrollIntent, is_scroll_key, listen_to_user_scrolls};
 use crate::components::skeleton::MessageSkeleton;
 use crate::feed_motion::{FeedMotion, Shown, newest_confirmed};
 use crate::i18n::{I18n, use_i18n};
@@ -36,6 +35,8 @@ use crate::reactive::SetIfAlive;
 use crate::scroll_perf::ScrollBackWatch;
 use crate::state::{AppState, Overlay, use_app_state};
 use crate::unread_divider::{DividerEvent, DwellClock, ReadMarkerGate};
+
+use position::{Drift, JumpProgress, ROW_CONTEXT_PX, ScrollEvent};
 
 /// Extra pixels rendered above and below the viewport.
 const OVERSCAN_PX: f64 = 700.0;
@@ -55,8 +56,6 @@ const PINNED_DAY_TOP_PX: f64 = 8.0;
 const DIVIDER_PILL_TOP_PX: f64 = 14.0;
 /// The pinned pill's height until it was measured.
 const ESTIMATED_PILL_HEIGHT_PX: f64 = 22.0;
-/// Space kept above the "New messages" divider when a conversation opens there.
-const DIVIDER_CONTEXT_PX: f64 = 48.0;
 /// Heights differing by less than this are treated as equal, which ends the measure loop.
 const MEASURE_EPSILON: f32 = 0.5;
 /// How long after the last scroll event the list counts as resting: a wheel's smooth scrolling
@@ -314,7 +313,7 @@ pub fn MessageList(
         .with_value(|anchors| anchors.get(&conversation).copied())
     })
     .flatten();
-  let stick_to_bottom = RwSignal::new(maybe_marker.is_none() && maybe_saved_anchor.is_none());
+  let stick_to_bottom = RwSignal::new(position::opens_following(maybe_marker, maybe_saved_anchor));
   let last_top = StoredValue::new(0.0_f64);
   // Scrollbar drags and scrolling keys; wheel and touch leave the bottom on their own.
   let intent = StoredValue::new(ScrollIntent::default());
@@ -333,12 +332,8 @@ pub fn MessageList(
   let prepended_in_heights = StoredValue::new(prepended.get_untracked());
   // What the top spacer grew by and the scroll position has not followed yet.
   let unfollowed_px = StoredValue::new(0.0_f64);
-  // How far the feed's position (`scroll_top`, from the row heights) is ahead of the element's
-  // scroll position. While the reader scrolls, rows above them that arrive or change height are
-  // made up for in the top spacer, not in the scroll position: setting that ends the smooth
-  // scrolling of a mouse wheel in WebKit, so scrolling up stuttered and jumped wherever rows were
-  // new (#1595). Settled into the scroll position once scrolling rests, or near the top.
-  let drift_px = StoredValue::new(0.0_f64);
+  // Settled into the scroll position once scrolling rests, or near the top.
+  let drift = StoredValue::new(Drift::default());
   let settle_generation = StoredValue::new(0_u32);
   // Scrolling back as a performance measure: smooth or not, and what the list corrected meanwhile.
   let scroll_back = StoredValue::new_local(ScrollBackWatch::default());
@@ -362,7 +357,7 @@ pub fn MessageList(
   // After a programmatic scroll: the window follows, and the next scroll event compares against it.
   let note_position = move |element: &web_sys::Element| {
     let top = exact_scroll_top(element);
-    scroll_top.set(top + drift_px.get_value());
+    scroll_top.set(top + drift.get_value().px());
     last_top.set_value(top);
   };
   // The top spacer as the window and the drift say, before anything can be painted.
@@ -370,7 +365,7 @@ pub fn MessageList(
     if let Some(spacer) = top_spacer.get_untracked() {
       let height = format!(
         "{}px",
-        (window.get_untracked().pad_top - drift_px.get_value()).max(0.0)
+        drift.get_value().spacer_height(window.get_untracked().pad_top)
       );
       // Refused only for a malformed property; the spacer's effect sets it anyway.
       let _ = web_sys::HtmlElement::style(&spacer).set_property("height", &height);
@@ -379,16 +374,16 @@ pub fn MessageList(
   // Moves the drift into the scroll position: the spacer grows by it and the position follows, in
   // one go, so nothing on screen moves.
   let settle_drift = move || {
-    let drift = drift_px.get_value();
+    let shift = drift.get_value().px();
     let Some(element) = container.get_untracked() else {
       return;
     };
-    if drift == 0.0 {
+    if shift == 0.0 {
       return;
     }
-    drift_px.set_value(0.0);
+    drift.set_value(Drift::default());
     set_top_spacer();
-    element.scroll_by_with_x_and_y(0.0, drift);
+    element.scroll_by_with_x_and_y(0.0, shift);
     note_position(&element);
   };
   // Settles the drift once scrolling rests; every scroll event postpones it.
@@ -409,11 +404,10 @@ pub fn MessageList(
   // Rows above the reader changed the feed by `shift`: made up for in the spacer, or, when it is
   // too short for that, in the scroll position.
   let follow_above = move |shift: f64| {
-    let drift = drift_px.get_value() + shift;
-    let is_spacer_long_enough = window.get_untracked().pad_top - drift >= 0.0;
-    scroll_back.with_value(|watch| watch.corrected(!is_spacer_long_enough));
-    if is_spacer_long_enough {
-      drift_px.set_value(drift);
+    let maybe_drift = drift.get_value().with(shift, window.get_untracked().pad_top);
+    scroll_back.with_value(|watch| watch.corrected(maybe_drift.is_none()));
+    if let Some(longer) = maybe_drift {
+      drift.set_value(longer);
       set_top_spacer();
     } else {
       settle_drift();
@@ -429,10 +423,10 @@ pub fn MessageList(
     let Some(element) = container.get_untracked() else {
       return;
     };
-    let top: f32 = heights.with_value(|heights| heights.iter().take(index).sum());
+    let top = heights.with_value(|heights| position::top_showing(heights, index));
     settle_drift();
     stick_to_bottom.set(false);
-    element.set_scroll_top((f64::from(top) - DIVIDER_CONTEXT_PX).max(0.0) as i32);
+    element.set_scroll_top(top as i32);
     note_position(&element);
     layout_rev.update(|rev| *rev += 1);
   };
@@ -539,25 +533,25 @@ pub fn MessageList(
     settle_drift();
     let offset = row.get_bounding_client_rect().top() - list.get_bounding_client_rect().top();
     let before = exact_scroll_top(&list);
-    if (offset - DIVIDER_CONTEXT_PX).abs() > 1.0 {
-      list.scroll_by_with_x_and_y(0.0, offset - DIVIDER_CONTEXT_PX);
+    if (offset - ROW_CONTEXT_PX).abs() > 1.0 {
+      list.scroll_by_with_x_and_y(0.0, offset - ROW_CONTEXT_PX);
       note_position(&list);
     }
     let has_moved = (exact_scroll_top(&list) - before).abs() > f64::from(MEASURE_EPSILON);
-    if has_moved || has_height_changed {
-      jump_step.update(|step| *step += 1);
-      return;
-    }
-    let shown = window.get_untracked();
-    let is_loaded =
+    let are_rows_loaded = || {
+      let shown = window.get_untracked();
       !untrack(|| state.read(|backend| backend.messages(conversation, shown.first, shown.end - shown.first)))
-        .is_empty();
-    // Else the rows come with a backend change, which takes the next step.
-    if is_loaded {
-      state.end_jump(conversation);
-      let bottom_gap =
-        f64::from(list.scroll_height()) - exact_scroll_top(&list) - f64::from(list.client_height());
-      stick_to_bottom.set(bottom_gap <= STICK_THRESHOLD_PX);
+        .is_empty()
+    };
+    match position::jump_progress(has_moved, has_height_changed, are_rows_loaded) {
+      JumpProgress::Again => jump_step.update(|step| *step += 1),
+      JumpProgress::WaitForRows => {},
+      JumpProgress::Arrived => {
+        state.end_jump(conversation);
+        let bottom_gap =
+          f64::from(list.scroll_height()) - exact_scroll_top(&list) - f64::from(list.client_height());
+        stick_to_bottom.set(position::follows_after_arrival(bottom_gap));
+      },
     }
   };
   let measure_and_approach = move || approach_jump(measure());
@@ -715,20 +709,10 @@ pub fn MessageList(
     if let Some(element) = container.get() {
       let height = f64::from(element.client_height());
       viewport.set(height);
-      let maybe_divider_top = maybe_marker.and_then(|index| {
-        let (top, total) = heights.with_value(|heights| {
-          let top: f32 = heights.iter().take(index).sum();
-          (f64::from(top), f64::from(heights.iter().sum::<f32>()))
-        });
-        (total - top > height).then_some(top)
-      });
-      let maybe_saved_top = maybe_saved_anchor.map(|index| {
-        let top: f32 = heights.with_value(|heights| heights.iter().take(index).sum());
-        f64::from(top) + DIVIDER_CONTEXT_PX
-      });
-      match maybe_divider_top.or(maybe_saved_top) {
+      let maybe_top = heights
+        .with_value(|heights| position::opening_top(heights, height, maybe_marker, maybe_saved_anchor));
+      match maybe_top {
         Some(top) => {
-          let top = (top - DIVIDER_CONTEXT_PX).max(0.0);
           element.set_scroll_top(top as i32);
           note_position(&element);
         },
@@ -856,15 +840,14 @@ pub fn MessageList(
     let bottom_gap = f64::from(element.scroll_height()) - top - f64::from(element.client_height());
     place_sticky_table_headers(&element);
     let height = f64::from(element.client_height());
-    scroll_top.set(top + drift_px.get_value());
+    scroll_top.set(top + drift.get_value().px());
     viewport.set(height);
     // Near the top the spacer runs out (or the feed starts) before the element's top: settled now.
-    let drift = drift_px.get_value();
-    let spacer = window.get_untracked().pad_top - drift;
-    if (drift > 0.0 && spacer < height) || (drift < 0.0 && top + drift < height) {
+    let held = drift.get_value();
+    if held.is_due(top, height, window.get_untracked().pad_top) {
       scroll_back.with_value(|watch| watch.corrected(true));
       settle_drift();
-    } else if drift != 0.0 {
+    } else if held.px() != 0.0 {
       settle_when_resting();
     }
     // Fades the floating day out 1 s after the last scroll event (opacity only). A position the
@@ -888,32 +871,33 @@ pub fn MessageList(
       },
       FLOATING_DAY_LINGER,
     );
-    let is_user_scrolling = intent.with_value(|intent| intent.is_user_scrolling(now_ms()));
-    let maybe_follow = follow_after_scroll(bottom_gap, top, last_top.get_value(), is_user_scrolling);
-    // On its way to a message the list may touch the bottom; that is not the reader's doing.
-    let is_passing = maybe_follow == Some(true) && untrack(|| state.has_feed_jump(conversation));
-    if let Some(is_following) = maybe_follow
-      && !is_passing
-      && stick_to_bottom.get_untracked() != is_following
-    {
+    let event = ScrollEvent {
+      top,
+      last_top: last_top.get_value(),
+      bottom_gap,
+      is_user_scrolling: intent.with_value(|intent| intent.is_user_scrolling(now_ms())),
+    };
+    let was_following = stick_to_bottom.get_untracked();
+    let is_following = position::follows_after_scroll(was_following, event, || {
+      untrack(|| state.has_feed_jump(conversation))
+    });
+    if is_following != was_following {
       stick_to_bottom.set(is_following);
     }
     last_top.set_value(top);
   };
 
-  // The user's own scrolling up leaves the bottom at once, before the scroll event: a row that
-  // grows meanwhile must not pin the list back down against them (#642). Scrolling either way ends
-  // a jump: the user took over.
+  // Scrolling either way ends a jump: the user took over.
   let on_user_scroll = move |direction: ScrollDirection| {
     state.end_jump(conversation);
-    if direction == ScrollDirection::Down {
-      return;
-    }
-    let can_scroll_up = container
-      .get_untracked()
-      .is_some_and(|element| exact_scroll_top(&element) > 0.0);
-    if can_scroll_up && stick_to_bottom.get_untracked() {
-      stick_to_bottom.set(false);
+    let was_following = stick_to_bottom.get_untracked();
+    let is_following = position::follows_after_user_scroll(was_following, direction, || {
+      container
+        .get_untracked()
+        .is_some_and(|element| exact_scroll_top(&element) > 0.0)
+    });
+    if is_following != was_following {
+      stick_to_bottom.set(is_following);
     }
   };
   listen_to_user_scrolls(list_id, container, intent, on_user_scroll);
@@ -1087,7 +1071,7 @@ pub fn MessageList(
             view! { <EmptyState icon=icon title_key=title_key body_key=body_key maybe_action=maybe_action /> }.into_any()
           }}
         </Show>
-        <div class="spacer" node_ref=top_spacer style:height=move || format!("{}px", (window.get().pad_top - drift_px.get_value()).max(0.0))></div>
+        <div class="spacer" node_ref=top_spacer style:height=move || format!("{}px", drift.get_value().spacer_height(window.get().pad_top))></div>
         <div class="rows" node_ref=rows>
           <For each=positions key=|position| *position let:position>
             <RowSlot conversation=conversation position=position prepended=prepended is_chat=is_chat motion=motion />
@@ -1740,6 +1724,7 @@ pub(crate) fn handle_list_keys(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::components::scroll_input::follow_after_scroll;
 
   #[test]
   fn older_history_is_asked_for_near_the_oldest_row_once_the_reader_left_the_bottom() {
