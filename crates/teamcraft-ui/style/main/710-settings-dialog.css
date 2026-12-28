@@ -811,6 +811,17 @@
   display: none;
 }
 
+/* A name with one action (a contact, a passkey): both fit on one line at every width. */
+.set-device.is-short {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  padding-block: var(--space-3);
+}
+
+.set-device.is-short > .set-device-actions {
+  grid-column: 3;
+}
+
 /* `.modal form` is `display: contents`; this one is a row of its own. */
 .set-device > .set-device-rename {
   display: flex;

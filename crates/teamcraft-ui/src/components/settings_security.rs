@@ -12,6 +12,7 @@ use teamcraft_proto::{PushProvider, TestPushOutcome};
 
 use crate::auth::tauri;
 use crate::clock::{format_relative, now_ms};
+use crate::components::avatar::Avatar;
 use crate::components::icons::{Icon, IconName};
 use crate::components::pending_button::PendingButton;
 use crate::components::recovery_kit_setup::RecoveryKitSetup;
@@ -468,17 +469,19 @@ pub fn SecuritySection() -> impl IntoView {
             let (user, is_verified) = entry;
             let user_id: UserId = user.id;
             view! {
-              <li class="set-device">
-                <span class="set-device-icon" aria-hidden="true"><Icon name=IconName::User /></span>
+              <li class="set-device is-short">
+                <Avatar user=user.clone() />
                 <div class="set-device-text">
                   <span class="set-device-name" translate="no">{user.display_name.clone()}</span>
                   <span class="set-row-hint" class:ok-text=is_verified>
                     {move || if is_verified { i18n.t("contact-verified-short") } else { i18n.t("contact-not-verified") }}
                   </span>
                 </div>
-                <button type="button" class="btn btn-small" on:click=move |_| state.overlay.set(Overlay::VerifyContact(user_id))>
-                  {move || i18n.t("security-compare")}
-                </button>
+                <div class="set-device-actions">
+                  <button type="button" class="btn btn-small" on:click=move |_| state.overlay.set(Overlay::VerifyContact(user_id))>
+                    {move || i18n.t("security-compare")}
+                  </button>
+                </div>
               </li>
             }
           }
@@ -673,7 +676,7 @@ fn PasskeyItem(number: usize, credential_id: String) -> impl IntoView {
     });
   };
   view! {
-    <div class="set-device">
+    <div class="set-device is-short">
       <span class="set-device-icon" aria-hidden="true"><Icon name=IconName::Key /></span>
       <div class="set-device-text">
         <span class="set-device-name">{label}</span>
