@@ -11,14 +11,11 @@ use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
-use teamcraft_client_api::actions::{MessagePriority, OutgoingFile, OutgoingLinkPreview, OutgoingMessage};
-use teamcraft_client_api::scheduled::ScheduleCheck;
+use teamcraft_client_api::actions::MessagePriority;
 use teamcraft_client_api::voice::RecordingStop;
-use teamcraft_proto::{ClientMessageId, DEFAULT_MAX_MENTIONS_PER_MESSAGE};
 
 use crate::areas::{Place, lazy_area};
-use crate::clock::format_date_time;
-use crate::components::composer_commands::{self, CommandButton, NoticeEvent, Outcome};
+use crate::components::composer_commands::{CommandButton, NoticeEvent};
 use crate::components::composer_editor;
 use crate::components::composer_toolbar::{
   FormatAction, FormatToolbar, SendOptionsMenu, format_action_for, move_focus_vertical,
@@ -27,38 +24,29 @@ use crate::components::emoji_picker::EmojiPicker;
 use crate::components::file_drop::{DropContent, DroppedFiles, take_drop, transfer_files};
 use crate::components::icons::{Icon, IconName};
 use crate::components::message_actions::QuoteThumbnail;
-use crate::components::scheduled_view::refusal_text;
 use crate::components::sheet::MenuSurface;
 use crate::components::voice_bar::VoiceButton;
 use crate::composer_focus::{self, FocusSituation};
 use crate::editor_doc::BlockFormat;
-use crate::feedback::PendingAction;
 use crate::i18n::use_i18n;
 use crate::keys::{PASTE_PLAIN, Platform, is_enter, t_with_shortcuts};
-use crate::large_files::Handover;
 use crate::markdown;
 use crate::model::{ConversationId, MessageKind, ThreadId};
-use crate::notifier::{
-  GroupMentionReach, group_mention_reach, needs_channel_confirmation, needs_group_confirmation,
-};
 use crate::paste::{
   PasteKind, needs_shell_for_plain_paste, paste_from_shell, paste_plain_from_shell, plain_paste_text,
 };
-use crate::reactive::SetIfAlive;
 use crate::settings::SendMode;
 use crate::share_into::ShareInbox;
 use crate::shell_drop::PageFile;
-use crate::slash::{self, Parsed};
-use crate::state::{AppState, Overlay, SidePanel, use_app_state};
-use crate::unread_divider::DividerEvent;
+use crate::state::{Overlay, SidePanel, use_app_state};
 use crate::viewport::is_touch_primary;
 use crate::voice_recorder::{ComposerKey, VoiceRecorder};
 
 use self::draft::Draft;
-use self::files::{AttachedPictureEditor, AttachmentChips, Attachments, OutgoingFiles};
+use self::files::{AttachedPictureEditor, AttachmentChips, Attachments};
 use self::link_dialog::{LinkDialog, LinkDialogForm};
 use self::notice::{ComposerNotice, NoticeText};
-use self::send::SendOptions;
+use self::send::{LargeMentionQuestion, SendOptions, Sending};
 use self::suggestions::{SuggestionList, Suggestions};
 use self::text::ComposerText;
 
@@ -69,60 +57,6 @@ const ON_SCREEN_ROWS: usize = 3;
 
 /// `keyCode` of a key press the input method handles (all browsers report it while composing).
 const IME_KEY_CODE: u32 = 229;
-
-/// A send that would notify many people and waits for a confirmation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LargeMention {
-  /// `@channel` and friends: how many people are in the conversation.
-  Channel(usize),
-  /// Group mentions: how many people they notify.
-  Groups(usize),
-}
-
-impl LargeMention {
-  fn text(self, i18n: crate::i18n::I18n) -> String {
-    match self {
-      Self::Channel(members) => i18n.t_with("composer-confirm-channel", &[("count", &members.to_string())]),
-      Self::Groups(notified) if notified > DEFAULT_MAX_MENTIONS_PER_MESSAGE => i18n.t_with(
-        "composer-confirm-group-capped",
-        &[
-          ("count", &notified.to_string()),
-          ("cap", &DEFAULT_MAX_MENTIONS_PER_MESSAGE.to_string()),
-        ],
-      ),
-      Self::Groups(notified) => i18n.t_with("composer-confirm-group", &[("count", &notified.to_string())]),
-    }
-  }
-}
-
-/// Who a text's group mentions reach in the conversation.
-fn mention_reach(state: AppState, conversation: ConversationId, text: &str) -> GroupMentionReach {
-  if !text.contains('@') {
-    return GroupMentionReach::default();
-  }
-  group_mention_reach(
-    text,
-    &state.read(|backend| backend.mentionable_groups(conversation)),
-  )
-}
-
-/// Whether sending `text` notifies more people than the user wants to without being asked.
-fn large_mention(state: AppState, conversation: ConversationId, text: &str) -> Option<LargeMention> {
-  let threshold = state
-    .settings
-    .prefs
-    .get_untracked()
-    .notifications
-    .confirm_channel_over;
-  let members = state
-    .read(|backend| backend.conversation(conversation))
-    .map_or(0, |conv| conv.member_ids.len());
-  if needs_channel_confirmation(text, members, threshold) {
-    return Some(LargeMention::Channel(members));
-  }
-  let reach = mention_reach(state, conversation, text);
-  needs_group_confirmation(&reach, threshold).then_some(LargeMention::Groups(reach.notified.len()))
-}
 
 /// Message composer for a channel or, with `maybe_thread`, for a thread reply.
 ///
@@ -173,7 +107,6 @@ pub fn Composer(
   };
   let attach_menu = NodeRef::<html::Div>::new();
   let is_attach_menu_open = RwSignal::new(false);
-  let is_send_menu_open = RwSignal::new(false);
   let editor_id = format!(
     "composer-{conversation}-{}",
     maybe_thread.map_or_else(String::new, |thread| thread.to_string())
@@ -216,216 +149,17 @@ pub fn Composer(
     suggestions,
   );
 
-  // A message with @channel or a group mention notifying many people waits here until the user
-  // confirms.
-  let pending_confirm = RwSignal::new(None::<LargeMention>);
-  let send_checked = move |is_confirmed: bool| {
-    let Some(element) = editor.get_untracked() else {
-      return;
-    };
-    let mut body = composer_editor::markdown(&element);
-    if body.trim().is_empty() && !attachments.has_files_untracked() {
-      return;
-    }
-    // A file the server held too long is gone: the user decides, nothing goes out without it unsaid.
-    if attachments.has_expired_untracked() {
-      attachments
-        .upload_error
-        .set(Some(i18n.t("composer-draft-files-expired")));
-      return;
-    }
-    // Slash commands run on the client; a command that sends something falls through to the send.
-    if !attachments.has_files_untracked() {
-      match slash::parse(&body) {
-        Parsed::Invalid(error) => {
-          notice.say(composer_commands::explain_error(i18n, &error));
-          return;
-        },
-        Parsed::Command(command) => {
-          let outcome = composer_commands::run(state, i18n, conversation, command);
-          let sends = match outcome {
-            Outcome::Send(sent) => {
-              body = sent;
-              notice.clear();
-              true
-            },
-            Outcome::Refused(reason) => {
-              notice.say(reason);
-              return;
-            },
-            Outcome::Notice(shown) => {
-              notice.show(shown);
-              false
-            },
-            Outcome::Done => {
-              notice.clear();
-              false
-            },
-          };
-          if !sends {
-            text.clear();
-            state.write(|backend| backend.update_composer_link(conversation, maybe_thread, ""));
-            return;
-          }
-        },
-        Parsed::Message(message) => body = message,
-      }
-    }
-    if state.settings.prefs.get_untracked().composer.convert_emoticons {
-      body = crate::emoji::convert(&body);
-    }
-    if !is_confirmed && let Some(large) = large_mention(state, conversation, &body) {
-      pending_confirm.set(Some(large));
-      return;
-    }
-    pending_confirm.set(None);
-    let OutgoingFiles { ready: files, large } = attachments.take_for_send();
-    // The core compares the text sent with the one its preview is for: a link changed in the last
-    // pause goes out without a preview, never with one nobody saw (#2073).
-    state.write(|backend| backend.update_composer_link(conversation, maybe_thread, &body));
-    let mut message = OutgoingMessage {
-      files,
-      ..options.message(body)
-    };
-    if large.is_empty() {
-      state.write(|backend| backend.send_message(message));
-    } else {
-      // Large files are handed to the core first (staged or registered), joining the draft's
-      // handover where one runs (#2364). The row shows now, with stand-ins for them; the message
-      // follows once they are handed over.
-      let (stand_ins, handovers): (Vec<OutgoingFile>, Vec<Handover>) = large.into_iter().unzip();
-      message.files.extend(stand_ins);
-      state.write(|backend| backend.show_before_send(&mut message));
-      leptos::task::spawn_local(async move {
-        send_after_handover(state, message, handovers, |file_name| {
-          let error = i18n.t_with("composer-file-unstaged", &[("name", file_name)]);
-          attachments.upload_error.set_if_alive(Some(error));
-        })
-        .await;
-      });
-    }
-    text.clear();
-    notice.close(NoticeEvent::Sent);
-    options.reset();
-    attachments.clear();
-    if maybe_thread.is_none() {
-      state.jump_to_latest.update(|value| *value += 1);
-      // A thread reply reads the thread (thread_panel.rs), not the conversation's feed.
-      state.mark_read_on_send(conversation);
-    }
-    state.divider_event(conversation, DividerEvent::Sent);
-  };
-  let send = move || send_checked(false);
-
-  // "Send later": the same way out of the composer, to the server to hold instead of the outbox
-  // (docs/scheduled-messages.md). `pending_schedule` holds the time while @channel waits for its
-  // confirmation. `schedule_attempt` is this text's message ID until the server took it, so a retry
-  // after a lost answer holds one message (forms.md).
-  let pending_schedule = RwSignal::new(None::<i64>);
-  let schedule_attempt = StoredValue::new(None::<(String, ClientMessageId)>);
-  let scheduling = PendingAction::new();
-  let schedule_checked = move |due_at: i64, is_confirmed: bool| {
-    let Some(element) = editor.get_untracked() else {
-      return;
-    };
-    is_send_menu_open.set(false);
-    let mut body = match slash::parse(&composer_editor::markdown(&element)) {
-      Parsed::Invalid(error) => {
-        notice.say(composer_commands::explain_error(i18n, &error));
-        return;
-      },
-      Parsed::Command(_) => {
-        notice.say(i18n.t("schedule-no-command"));
-        return;
-      },
-      Parsed::Message(message) => message,
-    };
-    if state.settings.prefs.get_untracked().composer.convert_emoticons {
-      body = crate::emoji::convert(&body);
-    }
-    let overview = state.read(|backend| backend.scheduled_overview());
-    let refusals = ScheduleCheck {
-      body: &body,
-      due_at,
-      server_now: overview.server_now,
-      waiting: overview.messages.len(),
-      is_new: true,
-    }
-    .refusals(&overview.policy);
-    if let Some(refusal) = refusals.first() {
-      notice.say(refusal_text(i18n, *refusal, &overview.policy));
-      return;
-    }
-    if !is_confirmed && let Some(large) = large_mention(state, conversation, &body) {
-      pending_schedule.set(Some(due_at));
-      pending_confirm.set(Some(large));
-      return;
-    }
-    pending_confirm.set(None);
-    pending_schedule.set(None);
-    let id = schedule_attempt
-      .get_value()
-      .filter(|(attempted, _)| *attempted == body)
-      .map_or_else(ClientMessageId::random, |(_, id)| id);
-    schedule_attempt.set_value(Some((body.clone(), id)));
-    state.write(|backend| backend.update_composer_link(conversation, maybe_thread, &body));
-    let message = OutgoingMessage {
-      maybe_client_message_id: Some(id),
-      ..options.message(body)
-    };
-    // The server takes it or refuses it: the text stays here until it did.
-    scheduling.run_and_then(
-      || state.write(|backend| backend.schedule_message(message, due_at)),
-      move || {
-        schedule_attempt.set_value(None);
-        text.clear();
-        options.reset();
-        let time = format_date_time(due_at, i18n.locale().tag());
-        notice.say(i18n.t_with("schedule-done", &[("time", &time)]));
-      },
-    );
-  };
-
-  // Voice messages (#204): the take goes out as a message of its own, with the reply and the
-  // send options the composer holds; the text in the input stays.
-  let voice_key = ComposerKey {
+  // Voice messages (#204).
+  let composer_key = ComposerKey {
     conversation,
     maybe_thread,
   };
+  let sending = Sending::new(state, i18n, composer_key, text, attachments, options, notice);
   let voice_policy = state.read(|backend| backend.voice_message_policy());
   let can_record = voice_policy.enabled && VoiceRecorder::is_supported();
   let voice_max_seconds = voice_policy.max_seconds();
   // A thread panel that closes takes its recording's microphone along; the take stays.
-  on_cleanup(move || state.voice.interrupt_for(voice_key, RecordingStop::Left));
-  let send_voice = move || {
-    let mut message = OutgoingMessage {
-      // A voice message has no text, and the draft's preview stays with the draft.
-      link_preview: OutgoingLinkPreview::MadeOnSend,
-      ..options.message(String::new())
-    };
-    leptos::task::spawn_local(async move {
-      match state.voice.take_file().await {
-        Ok(None) => {},
-        Ok(Some(file)) => {
-          message.files.push(file);
-          options.reset();
-          state.try_write(|backend| backend.send_message(message));
-          if maybe_thread.is_none() {
-            state.jump_to_latest.try_update(|value| *value += 1);
-            state.mark_read_on_send(conversation);
-          }
-          state.divider_event(conversation, DividerEvent::Sent);
-        },
-        Err(error) => {
-          tracing::warn!(%error, "a voice message was not handed to the core");
-          attachments
-            .upload_error
-            .set_if_alive(Some(i18n.t("voice-send-failed")));
-        },
-      }
-    });
-  };
-
+  on_cleanup(move || state.voice.interrupt_for(composer_key, RecordingStop::Left));
   // The key press being handled is "paste without formatting"; its `paste` event follows at once.
   let is_plain_paste = StoredValue::new(false);
   let link_dialog = LinkDialog::new(text);
@@ -588,7 +322,7 @@ pub fn Composer(
     };
     // Ctrl/Cmd+Enter in Enter-sends mode would otherwise do nothing; treat it as send as well.
     if should_send || modifier {
-      send();
+      sending.send();
     } else if let Some(element) = editor.get_untracked() {
       composer_editor::new_line(&element);
       text.after_edit();
@@ -603,7 +337,7 @@ pub fn Composer(
       return;
     };
     // Another text is another message, also if the same words come back later.
-    schedule_attempt.set_value(None);
+    sending.forget_schedule_attempt();
     let editor_element = element.clone();
     let settle = move || {
       is_empty.set(composer_editor::is_blank(&element));
@@ -823,27 +557,7 @@ pub fn Composer(
             <p class="composer-group-outside" role="status">{i18n.t_count("composer-group-outside", draft.outside_members.get() as usize)}</p>
           })
         }}
-        {move || {
-          pending_confirm.get().map(|large| {
-            view! {
-              <div class="composer-confirm" role="alertdialog" aria-live="assertive">
-                <span>{large.text(i18n)}</span>
-                <button class="btn btn-small btn-primary" on:click=move |_| match pending_schedule.get_untracked() {
-                  Some(due_at) => schedule_checked(due_at, true),
-                  None => send_checked(true),
-                }>
-                  {move || i18n.t("composer-confirm-send")}
-                </button>
-                <button class="btn btn-small" on:click=move |_| {
-                  pending_schedule.set(None);
-                  pending_confirm.set(None);
-                }>
-                  {move || i18n.t("cancel")}
-                </button>
-              </div>
-            }
-          })
-        }}
+        <LargeMentionQuestion sending=sending />
         {move || {
           state
             .reply_target
@@ -866,11 +580,11 @@ pub fn Composer(
         // In the desktop app's own chunk: a browser can't read other sites, so it never shows one.
         {crate::areas::desktop_only(move || crate::areas::composer_link_card(conversation, maybe_thread))}
         {can_record.then(|| {
-          let on_send = Callback::new(move |()| send_voice());
-          let is_voice_shown = Memo::new(move |_| state.voice.phase_for(voice_key).is_some());
+          let on_send = Callback::new(move |()| sending.send_voice());
+          let is_voice_shown = Memo::new(move |_| state.voice.phase_for(composer_key).is_some());
           move || {
             is_voice_shown.get().then(|| {
-              lazy_area(Place::Inline, move || crate::areas::voice_bar(voice_key, voice_max_seconds, on_send))
+              lazy_area(Place::Inline, move || crate::areas::voice_bar(composer_key, voice_max_seconds, on_send))
             })
           }
         })}
@@ -1091,7 +805,7 @@ pub fn Composer(
             <span class="send-flags" aria-live="polite">
               {move || send_flags().into_iter().map(|flag| view! { <span class="send-flag">{flag}</span> }).collect_view()}
             </span>
-            {can_record.then(|| view! { <VoiceButton key=voice_key max_seconds=voice_max_seconds on_send=Callback::new(move |()| send_voice()) /> })}
+            {can_record.then(|| view! { <VoiceButton key=composer_key max_seconds=voice_max_seconds on_send=Callback::new(move |()| sending.send_voice()) /> })}
             <div class="send-group composer-menu-wrap">
               <button
                 class="send-btn"
@@ -1099,11 +813,11 @@ pub fn Composer(
                 aria-label=move || i18n.t("composer-send")
                 title=move || i18n.t("composer-send")
                 on:click=move |_| {
-                  send();
+                  sending.send();
                   // The click left the focus on the button, which the send disables: the next
                   // message goes on typing. Not on touch, where it would pop the keyboard.
                   if !is_touch_primary()
-                    && pending_confirm.with_untracked(Option::is_none)
+                    && !sending.is_asking_untracked()
                     && let Some(element) = editor.get_untracked()
                   {
                     drop(element.focus());
@@ -1118,12 +832,12 @@ pub fn Composer(
                 aria-label=move || i18n.t("composer-send-options")
                 title=move || i18n.t("composer-send-options")
                 aria-haspopup="menu"
-                aria-expanded=move || is_send_menu_open.get().to_string()
-                on:click=move |_| is_send_menu_open.update(|open| *open = !*open)
+                aria-expanded=move || sending.is_menu_open.get().to_string()
+                on:click=move |_| sending.is_menu_open.update(|open| *open = !*open)
               >
                 <Icon name=IconName::ChevronDown />
               </button>
-              <Show when=move || is_send_menu_open.get() fallback=|| ()>
+              <Show when=move || sending.is_menu_open.get() fallback=|| ()>
                 <SendOptionsMenu
                   priority=options.priority
                   is_silent=options.is_silent
@@ -1138,9 +852,9 @@ pub fn Composer(
                       None
                     }
                   })
-                  on_schedule=Callback::new(move |due_at| schedule_checked(due_at, false))
+                  on_schedule=Callback::new(move |due_at| sending.schedule(due_at))
                   on_close=Callback::new(move |()| {
-                    is_send_menu_open.set(false);
+                    sending.is_menu_open.set(false);
                     if let Some(element) = editor.get_untracked() {
                       text.restore_selection(&element);
                     }
@@ -1174,39 +888,5 @@ fn focus_first_item(menu: NodeRef<html::Div>) {
     .and_then(|item| item.dyn_into::<web_sys::HtmlElement>().ok())
   {
     drop(item.focus());
-  }
-}
-
-/// Sends `message` once its large files are handed over: `handovers` belong to the last of its
-/// files, in order, which are stand-ins until then. A file that can't be handed over is left out
-/// and `report`ed by name; a message left with nothing to send is taken back from the feed.
-async fn send_after_handover(
-  state: AppState,
-  mut message: OutgoingMessage,
-  handovers: Vec<Handover>,
-  report: impl Fn(&str),
-) {
-  let first = message.files.len().saturating_sub(handovers.len());
-  let mut failed = Vec::new();
-  for ((index, file), handover) in message.files.iter_mut().enumerate().skip(first).zip(handovers) {
-    match handover.await {
-      Ok(source) => file.source = source,
-      Err(error) => {
-        tracing::warn!(%error, "a large file could not be handed to the core");
-        report(&file.file_name);
-        failed.push(index);
-      },
-    }
-  }
-  let mut index = 0;
-  message.files.retain(|_| {
-    let is_kept = !failed.contains(&index);
-    index += 1;
-    is_kept
-  });
-  if message.files.is_empty() && message.body.trim().is_empty() {
-    state.try_write(|backend| backend.withdraw_before_send(&message));
-  } else {
-    state.try_write(|backend| backend.send_message(message));
   }
 }
