@@ -10,7 +10,7 @@ conversation-unmute = Unmute this conversation
 
 ## Channel
 channel-region-label = Channel { $name }
-channel-empty = Say hello and get the conversation going.
+channel-empty = Write the first message.
 channel-empty-title = No messages yet
 channel-tabs = Conversation views
 channel-tab-messages = Messages
@@ -97,7 +97,7 @@ bookmarks-add = Add bookmark
 ## Messages
 system-joined = { $name } joined the channel.
 system-left = { $name } left the channel.
-system-topic-changed = { $name } changed the topic to "{ $topic }".
+system-topic-changed = { $name } changed the topic to “{ $topic }”.
 system-renamed = { $name } renamed the channel to { $channel }.
 log-level-debug = DEBUG
 log-level-info = INFO
@@ -463,7 +463,7 @@ channel-sources-kind = Kind
 channel-sources-kind-webhook = Webhook
 channel-sources-kind-log = Log lines
 channel-sources-kind-other = Other
-channel-sources-danger-alert = Attachments marked "danger" mention people
+channel-sources-danger-alert = Attachments marked “danger” mention people
 channel-sources-add = Add source
 channel-sources-hint = Point Grafana, CI or journalctl at the bridge. A new source reaches the bridge as an encrypted message in this channel; there is nothing to configure or restart.
 channel-sources-needs-bot = Add a bot to this channel first: the bridge learns about sources from the channel.

@@ -4,7 +4,7 @@
   <string name="onboarding_step">Schritt %1$d von %2$d</string>
   <string name="onboarding_back">Zurück</string>
   <string name="onboarding_continue">Weiter</string>
-  <string name="onboarding_start">Los geht\'s</string>
+  <string name="onboarding_start">Weiter</string>
   <string name="onboarding_finish">Einrichtung abschließen</string>
   <string name="onboarding_recommended">Empfohlen</string>
   <string name="onboarding_intro_title">Willkommen bei TeamCraft</string>
@@ -12,7 +12,7 @@
   <string name="onboarding_intro_locked">Deine Nachrichten sind verschlossen</string>
   <string name="onboarding_intro_locked_text">Sie sind Ende-zu-Ende-verschlüsselt: Der Server kann sie nicht lesen.</string>
   <string name="onboarding_intro_kit">Du bekommst ein Wiederherstellungs-Kit</string>
-  <string name="onboarding_intro_kit_text">Eine Datei mit deinem persönlichen Schlüssel. Sie ist der Ersatzschlüssel zu deinen Nachrichten, wie der Ersatzschlüssel für deine Wohnung.</string>
+  <string name="onboarding_intro_kit_text">Eine Datei mit deinem persönlichen Schlüssel, dem Ersatzschlüssel zu deinen Nachrichten.</string>
   <string name="onboarding_intro_keep">Bewahre es gut auf, verliere es nicht</string>
   <string name="onboarding_intro_keep_text">Wenn du einmal alle deine Geräte verlierst, ist das Kit der einzige Weg zurück zu deinen Nachrichten. Niemand kann dir ein neues machen.</string>
   <string name="onboarding_save_title">Speichere dein Wiederherstellungs-Kit</string>
@@ -37,7 +37,7 @@
   <string name="kit_check_file_other">Diese Datei enthält einen anderen Wiederherstellungsschlüssel, nicht den gerade erstellten. Wähle das Kit, das du gerade gespeichert hast.</string>
   <string name="kit_file_no_key">In dieser Datei wurde kein Wiederherstellungsschlüssel gefunden. Wähle das Wiederherstellungs-Kit, das TeamCraft für dich gespeichert hat.</string>
   <string name="onboarding_finish_title">Bewahre dein Kit sicher auf</string>
-  <string name="onboarding_finish_lead">Fast geschafft. Merk dir diese drei Dinge, dann schließ die Einrichtung ab.</string>
+  <string name="onboarding_finish_lead">Drei Dinge, die du zu deinem Wiederherstellungs-Kit wissen musst.</string>
   <string name="onboarding_finish_where">Bewahre es sicher auf</string>
   <string name="onboarding_finish_where_text">Bei deinen wichtigen Unterlagen oder in deinem Passwort-Manager. Nicht nur auf diesem Handy.</string>
   <string name="onboarding_finish_share">Verschicke es nie</string>
@@ -47,7 +47,7 @@
   <string name="onboarding_unlock_title">Entsperre deine Nachrichten hier</string>
   <string name="onboarding_unlock_lead">Dein Konto hat schon einen Schlüssel. Damit du deine Nachrichten auf diesem Handy lesen kannst, bring den Schlüssel hierher. Wähle wie:</string>
   <string name="onboarding_way_link">Mit einem anderen Gerät</string>
-  <string name="onboarding_way_link_text">Bestätige dieses Handy auf einem Computer oder Handy, auf dem du angemeldet bist. Der schnellste Weg, und dein Verlauf kommt mit.</string>
+  <string name="onboarding_way_link_text">Bestätige dieses Handy auf einem Computer oder Handy, auf dem du angemeldet bist. Dein Verlauf kommt mit.</string>
   <string name="onboarding_way_kit">Mit meinem Wiederherstellungs-Kit</string>
   <string name="onboarding_way_kit_text">Öffne die Kit-Datei oder gib den Schlüssel daraus ein. Für den Fall, dass kein anderes Gerät zur Hand ist.</string>
   <string name="onboarding_way_admins">Meine IT-Abteilung fragen</string>

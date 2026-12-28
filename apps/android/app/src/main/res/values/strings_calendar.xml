@@ -49,7 +49,7 @@
   <string name="calendar_mark_unsigned">Created externally, not signed</string>
   <string name="calendar_mark_unverifiable">Signature can\'t be verified</string>
   <string name="calendar_mark_suspicious">Signed with a replaced key – check with the author</string>
-  <string name="calendar_mark_read_only">You can’t change this entry</string>
+  <string name="calendar_mark_read_only">You can\'t change this entry</string>
   <string name="calendar_mark_repeats">Repeats</string>
   <string name="calendar_failed_not_allowed">Not saved: you may not change this calendar</string>
   <string name="calendar_failed_gone">Not saved: the calendar is gone</string>
@@ -71,7 +71,7 @@
   <string name="calendar_list_refresh">Refresh</string>
   <string name="calendar_color_change">Change the colour of %1$s</string>
   <string name="calendar_color_number">Colour %1$d</string>
-  <string name="calendar_color_reset">Calendar’s colour</string>
+  <string name="calendar_color_reset">Calendar\'s colour</string>
   <string name="calendar_protection_encrypted">End-to-end encrypted</string>
   <string name="calendar_protection_readable">Usable in other apps</string>
   <string name="calendar_readable_review">Keep sharing</string>
@@ -117,7 +117,7 @@
   <string name="calendar_editor_more_options">More options</string>
   <string name="calendar_editor_fewer_options">Fewer options</string>
   <string name="calendar_editor_color">Colour</string>
-  <string name="calendar_editor_color_calendar">Calendar’s</string>
+  <string name="calendar_editor_color_calendar">Calendar\'s</string>
   <string name="calendar_editor_show_as">Show as</string>
   <string name="calendar_editor_reminders">Reminders</string>
   <string name="calendar_editor_priority">Priority</string>
@@ -160,7 +160,7 @@
   <string name="calendar_error_repeat_work_days">Set your work days in the calendar settings first.</string>
   <string name="calendar_error_missing_time">Pick a start.</string>
   <string name="calendar_error_time">Pick a valid date and time.</string>
-  <string name="calendar_error_unknown">This entry can’t be saved like this.</string>
+  <string name="calendar_error_unknown">This entry can\'t be saved like this.</string>
   <string name="calendar_scope_save_title">Change which events?</string>
   <string name="calendar_scope_delete_title">Delete which events?</string>
   <string name="calendar_scope_this_event">This event</string>
@@ -385,8 +385,8 @@
   <string name="calendar_reminder_email_no_mail_server">This server has no e-mail sending set up. Choose app notification or remove the reminder.</string>
   <string name="calendar_reminder_email_no_address">Your account has no e-mail address. Choose app notification or remove the reminder.</string>
   <string name="calendar_reminder_email_unavailable">E-mail reminders are currently unavailable. Choose app notification or remove the reminder.</string>
-  <string name="calendar_reminder_email_not_sent">%1$s This reminder isn’t sent.</string>
-  <string name="calendar_reminder_email_not_e2ee">For e-mail reminders the server gets this event’s title, time and place.</string>
+  <string name="calendar_reminder_email_not_sent">%1$s This reminder isn\'t sent.</string>
+  <string name="calendar_reminder_email_not_e2ee">For e-mail reminders the server gets this event\'s title, time and place.</string>
   <plurals name="calendar_reminder_unit_minutes">
     <item quantity="one">minute</item>
     <item quantity="other">minutes</item>

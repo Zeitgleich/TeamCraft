@@ -155,7 +155,7 @@
   <string name="notification_content_title">Notification content</string>
   <string name="notification_content_full">Sender and message</string>
   <string name="notification_content_sender">Sender only</string>
-  <string name="notification_content_nothing">Nothing (\"New message\")</string>
+  <string name="notification_content_nothing">Nothing (“New message”)</string>
   <string name="notification_content_limited">Your workspace shows at most: %1$s.</string>
   <string name="notification_content_app_lock">While the app lock is on, notifications show the sender only.</string>
   <string name="diagnostics_preview_full">The last message notification showed the message.</string>

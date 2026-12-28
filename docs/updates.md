@@ -148,7 +148,7 @@ check, and Settings says the package manager decides how often updates are looke
   stays until the app restarts and can't be dismissed: "TeamCraft 1.0.1 is ready — restart to
   update", with "Restart" and "What's new" (#729). It is the one banner meant to be seen; the
   connection state, by contrast, is a quiet hint along the top bar. The same banner follows a
-  package-manager update (§4.5): "TeamCraft 1.0.1 is installed — restart to use the new version".
+  package-manager update (§4.5): "TeamCraft 1.0.1 is installed. Restart to use the new version".
 - During a call nothing is downloaded and nothing restarts: the banner stays, its button is
   disabled and reads "Restart after the call", and an update that is ready is not installed when
   the app quits mid-call.

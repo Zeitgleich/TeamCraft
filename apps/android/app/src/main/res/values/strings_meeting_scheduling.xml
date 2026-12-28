@@ -64,7 +64,7 @@
   <string name="meeting_error_count">Enter how many meetings, from 1 to 1000.</string>
   <string name="meeting_error_until">Pick the date of the last meeting.</string>
   <string name="meeting_error_until_before">The last date is before the first meeting.</string>
-  <string name="meeting_error_email">\"%1$s\" is not a valid email address.</string>
+  <string name="meeting_error_email">“%1$s” is not a valid email address.</string>
   <string name="meetings_tab_upcoming">Upcoming</string>
   <string name="meetings_tab_past">Past</string>
   <string name="meetings_past_empty">Meetings of the last 30 days show up here once they have ended.</string>
@@ -83,7 +83,7 @@
   <string name="meeting_created_hint">Send the link to the people you want to meet.</string>
   <!-- Invitations from the organizer's own mail (docs/meetings.md) -->
   <string name="meeting_send_myself">I send the invitations from my own mail program</string>
-  <string name="meeting_send_myself_hint">TeamCraft then sends people invited by email nothing. Send them the invitation with \"Send by email\" on the meeting, so their replies come to your mailbox.</string>
+  <string name="meeting_send_myself_hint">TeamCraft then sends people invited by email nothing. Send them the invitation with “Send by email” on the meeting, so their replies come to your mailbox.</string>
   <string name="meeting_send_by_email">Send by email…</string>
   <string name="meeting_send_cancellation">Send cancellation by email…</string>
   <string name="meeting_own_mail_to">Send to</string>
