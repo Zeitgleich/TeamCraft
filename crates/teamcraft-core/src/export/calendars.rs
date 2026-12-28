@@ -8,8 +8,9 @@ use teamcraft_client_api::calendar::ical::{Component, ParseLimits, Property, esc
 use teamcraft_client_api::calendar::mapping::{CalendarObject, entry_to_component};
 use teamcraft_proto::{CalendarId, CalendarKind};
 
-use super::format::{ROOT, safe_file_name};
+use super::format::{MAX_NAME_BYTES, ROOT};
 use crate::calendar_store::{StoredCalendar, StoredObject};
+use crate::file_name::safe_file_name;
 
 /// Where the calendar goes: `calendars/<id>-<name>.ics`, the ID first so two calendars of one
 /// name stay apart.
@@ -17,7 +18,10 @@ pub fn calendar_path(calendar: CalendarId, name: &str) -> String {
   if name.trim().is_empty() {
     return format!("{ROOT}/calendars/{calendar}.ics");
   }
-  format!("{ROOT}/calendars/{calendar}-{}.ics", safe_file_name(name))
+  format!(
+    "{ROOT}/calendars/{calendar}-{}.ics",
+    safe_file_name(name, MAX_NAME_BYTES)
+  )
 }
 
 /// Whether the export takes the calendar: every personal calendar of the user, and team calendars

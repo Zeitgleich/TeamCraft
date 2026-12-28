@@ -8,12 +8,12 @@ use crate::client::attachments::BlobDownload;
 use crate::client::disk_downloads::DownloadTarget;
 use crate::client::{Client, disk_downloads};
 use crate::error::CoreError;
+#[cfg(target_arch = "wasm32")]
+use crate::file_name::{MAX_SAVED_NAME_BYTES, safe_file_name};
 use crate::store::{AttachmentRef, LocalStore, Table};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::saving::create_unique;
-#[cfg(target_arch = "wasm32")]
-use super::saving::sanitize_file_name;
 #[cfg(target_arch = "wasm32")]
 use super::saving::save_in_browser;
 use super::{TransferState, find_attachment, set_transfer};
@@ -64,7 +64,7 @@ impl DiskDownload {
   /// temporary `<a download>` link, which saves it into the browser's download folder.
   #[cfg(target_arch = "wasm32")]
   pub async fn save(self) -> Result<String, CoreError> {
-    let file_name = sanitize_file_name(&self.download.reference().file_name);
+    let file_name = safe_file_name(&self.download.reference().file_name, MAX_SAVED_NAME_BYTES);
     let plaintext = self.download.open().await?;
     save_in_browser(plaintext.expose_secret(), &file_name)?;
     Ok(file_name)

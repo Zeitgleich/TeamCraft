@@ -1,9 +1,8 @@
 //! Saving a file under a name that is safe and free.
 
 use crate::error::CoreError;
-
-/// Longest saved file name in bytes; common file systems allow 255 and the copy suffix needs room.
-const MAX_FILE_NAME_BYTES: usize = 200;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::file_name::{MAX_SAVED_NAME_BYTES, safe_file_name};
 
 /// Numbered names tried for a saved file whose name is taken (`name (2)` … `name (N)`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -12,65 +11,6 @@ const MAX_NAME_ATTEMPTS: usize = 10_000;
 /// How long the browser gets to start reading a download before its object URL is revoked.
 #[cfg(target_arch = "wasm32")]
 const REVOKE_DELAY_MS: i32 = 1000;
-
-/// Makes a sender-chosen file name safe to save: path separators and control characters become `_`
-/// and leading dots are dropped, so a file can't land outside the download folder or hide. So do
-/// the characters that reverse text ("invoice\u{202e}fdp.exe" reads as a PDF) and on Windows those
-/// a name can't have (`a.txt:b` would write a hidden stream of `a.txt`).
-pub(super) fn sanitize_file_name(file_name: &str) -> String {
-  let safe: String = file_name
-    .chars()
-    .map(|character| {
-      if matches!(character, '/' | '\\')
-        || character.is_control()
-        || is_text_direction_control(character)
-        || (cfg!(windows) && matches!(character, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-      {
-        '_'
-      } else {
-        character
-      }
-    })
-    .collect();
-  let trimmed = safe.trim_start_matches('.').trim();
-  let limited = truncate_utf8(trimmed, MAX_FILE_NAME_BYTES);
-  if limited.is_empty() {
-    return "file".to_string();
-  }
-  if is_reserved_windows_name(limited) {
-    return format!("_{limited}");
-  }
-  limited.to_string()
-}
-
-/// Unicode's embeddings, overrides and isolates, which change the order the text around them is
-/// shown in.
-fn is_text_direction_control(character: char) -> bool {
-  matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
-/// Longest part of `text` that fits `max_bytes` without splitting a character.
-fn truncate_utf8(text: &str, max_bytes: usize) -> &str {
-  let mut end = max_bytes.min(text.len());
-  while !text.is_char_boundary(end) {
-    end -= 1;
-  }
-  &text[..end]
-}
-
-/// `CON`, `NUL`, `COM1`, ... (with or without an extension) can't be created on Windows.
-fn is_reserved_windows_name(file_name: &str) -> bool {
-  let stem = file_name
-    .split('.')
-    .next()
-    .unwrap_or_default()
-    .trim_end()
-    .to_ascii_uppercase();
-  matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-    || (stem.len() == 4
-      && (stem.starts_with("COM") || stem.starts_with("LPT"))
-      && stem.ends_with(|digit: char| ('1'..='9').contains(&digit)))
-}
 
 /// Offers `bytes` to the browser as a download: Blob, object URL, a clicked `<a download>`, and the
 /// URL is revoked right after.
@@ -146,7 +86,7 @@ pub(super) fn create_unique(
   directory: &std::path::Path,
   file_name: &str,
 ) -> Result<(std::fs::File, std::path::PathBuf), CoreError> {
-  let safe = sanitize_file_name(file_name);
+  let safe = safe_file_name(file_name, MAX_SAVED_NAME_BYTES);
   let (stem, extension) = match safe.rsplit_once('.') {
     Some((stem, extension)) => (stem.to_string(), format!(".{extension}")),
     None => (safe.clone(), String::new()),
@@ -171,27 +111,6 @@ pub(super) fn create_unique(
 mod tests {
   use super::*;
   use rand_core::OsRng;
-
-  #[test]
-  fn sanitized_names_have_no_separators_or_control_characters() {
-    assert_eq!(sanitize_file_name("../../etc/passwd"), "_.._etc_passwd");
-    assert_eq!(sanitize_file_name("a\\b/c.txt"), "a_b_c.txt");
-    assert_eq!(sanitize_file_name("tab\there\u{7}\0.txt"), "tab_here__.txt");
-    assert_eq!(sanitize_file_name("invoice\u{202e}fdp.exe"), "invoice_fdp.exe");
-    assert_eq!(sanitize_file_name("...hidden"), "hidden");
-    assert_eq!(sanitize_file_name(".."), "file");
-    assert_eq!(sanitize_file_name(""), "file");
-    assert_eq!(sanitize_file_name("CON"), "_CON");
-    assert_eq!(sanitize_file_name("nul.txt"), "_nul.txt");
-    assert_eq!(sanitize_file_name("com1.tar.gz"), "_com1.tar.gz");
-    assert_eq!(sanitize_file_name("LPT9"), "_LPT9");
-    assert_eq!(sanitize_file_name("console.txt"), "console.txt");
-    assert_eq!(sanitize_file_name("COM0"), "COM0");
-    assert_eq!(sanitize_file_name(&"a".repeat(500)).len(), MAX_FILE_NAME_BYTES);
-    // 200 is not a boundary of the 3-byte characters: the cut stays valid UTF-8.
-    assert_eq!(sanitize_file_name(&"€".repeat(100)).len(), 198);
-    assert_eq!(sanitize_file_name("report (final).pdf"), "report (final).pdf");
-  }
 
   #[test]
   fn downloaded_names_stay_in_the_directory_and_do_not_overwrite() {
