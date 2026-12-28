@@ -4,7 +4,7 @@
   <string name="onboarding_step">Step %1$d of %2$d</string>
   <string name="onboarding_back">Back</string>
   <string name="onboarding_continue">Continue</string>
-  <string name="onboarding_start">Let\'s start</string>
+  <string name="onboarding_start">Continue</string>
   <string name="onboarding_finish">Finish setup</string>
   <string name="onboarding_recommended">Recommended</string>
   <string name="onboarding_intro_title">Welcome to TeamCraft</string>
@@ -12,7 +12,7 @@
   <string name="onboarding_intro_locked">Your messages are locked</string>
   <string name="onboarding_intro_locked_text">They are end-to-end encrypted: the server can\'t read them.</string>
   <string name="onboarding_intro_kit">You get a recovery kit</string>
-  <string name="onboarding_intro_kit_text">A file with your personal key. It is the spare key to your messages, like the spare key to your home.</string>
+  <string name="onboarding_intro_kit_text">A file with your personal key, the spare key to your messages.</string>
   <string name="onboarding_intro_keep">Keep it safe, don\'t lose it</string>
   <string name="onboarding_intro_keep_text">If you ever lose all your devices, the kit is the only way back to your messages. Nobody can make you a new one.</string>
   <string name="onboarding_save_title">Save your recovery kit</string>
@@ -37,7 +37,7 @@
   <string name="kit_check_file_other">This file holds another recovery key, not the one just made. Pick the kit you just saved.</string>
   <string name="kit_file_no_key">No recovery key was found in this file. Pick the recovery kit TeamCraft saved for you.</string>
   <string name="onboarding_finish_title">Keep your kit safe</string>
-  <string name="onboarding_finish_lead">Almost done. Remember these three things, then finish the setup.</string>
+  <string name="onboarding_finish_lead">Three things to remember about your recovery kit.</string>
   <string name="onboarding_finish_where">Keep it somewhere safe</string>
   <string name="onboarding_finish_where_text">With your important papers, or in your password manager. Not only on this phone.</string>
   <string name="onboarding_finish_share">Never send it</string>
@@ -47,7 +47,7 @@
   <string name="onboarding_unlock_title">Unlock your messages here</string>
   <string name="onboarding_unlock_lead">Your account already has a key. To read your messages on this phone, bring the key here. Choose how:</string>
   <string name="onboarding_way_link">Use another device</string>
-  <string name="onboarding_way_link_text">Approve this phone on a computer or phone where you\'re signed in. The quickest way, and your history comes along.</string>
+  <string name="onboarding_way_link_text">Approve this phone on a computer or phone where you\'re signed in. Your history comes along.</string>
   <string name="onboarding_way_kit">Use my recovery kit</string>
   <string name="onboarding_way_kit_text">Open the kit file or type the key from it. For when no other device is at hand.</string>
   <string name="onboarding_way_admins">Ask my IT department</string>

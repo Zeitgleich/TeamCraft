@@ -23,7 +23,7 @@
   <string name="reminder_message_no_access">No access to this conversation</string>
   <string name="reminder_message_not_loaded">Message not on this device</string>
   <string name="reminders_tab">Reminders</string>
-  <string name="reminders_empty">No reminders. Use \"Remind me\" in a message\'s menu.</string>
+  <string name="reminders_empty">No reminders. Use “Remind me” in a message\'s menu.</string>
   <string name="reminder_error_text">Enter a text.</string>
   <string name="reminder_error_text_long">Use at most 500 characters.</string>
   <string name="reminder_error_far">Pick a time within the next year.</string>

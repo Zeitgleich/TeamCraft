@@ -10,7 +10,7 @@ conversation-unmute = Stummschaltung aufheben
 
 ## Kanal
 channel-region-label = Kanal { $name }
-channel-empty = Sag Hallo und bring die Unterhaltung in Gang.
+channel-empty = Schreib die erste Nachricht.
 channel-empty-title = Noch keine Nachrichten
 channel-tabs = Ansichten der Unterhaltung
 channel-tab-messages = Nachrichten

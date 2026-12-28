@@ -646,7 +646,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Make someone else channel admin in the channel’s settings first, or delete the channel."
+            "value": "Make someone else channel admin in the channel's settings first, or delete the channel."
           }
         },
         "de": {
@@ -678,7 +678,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This space holds private channels you aren’t in. Ask a workspace admin to delete it."
+            "value": "This space holds private channels you aren't in. Ask a workspace admin to delete it."
           }
         },
         "de": {
@@ -694,7 +694,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You don’t have permission for this. Ask an admin of the space or workspace."
+            "value": "You don't have permission for this. Ask an admin of the space or workspace."
           }
         },
         "de": {
@@ -742,7 +742,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This doesn’t exist any more. It may have been deleted or moved."
+            "value": "This doesn't exist any more. It may have been deleted or moved."
           }
         },
         "de": {
@@ -1414,7 +1414,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your colleagues can’t confirm your security code"
+            "value": "Your colleagues can't confirm your security code"
           }
         },
         "de": {
@@ -1478,7 +1478,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your keys aren’t backed up yet"
+            "value": "Your keys aren't backed up yet"
           }
         },
         "de": {
@@ -1494,7 +1494,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Recovery isn’t set up"
+            "value": "Recovery isn't set up"
           }
         },
         "de": {
@@ -1510,7 +1510,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Without a backup, a new device can’t read your earlier messages. Set a recovery passphrase on the desktop or web app to create one."
+            "value": "Without a backup, a new device can't read your earlier messages. Set a recovery passphrase on the desktop or web app to create one."
           }
         },
         "de": {
@@ -1526,7 +1526,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "If you lose all your devices, you can’t read your messages again. Set a recovery passphrase on the desktop or web app."
+            "value": "If you lose all your devices, you can't read your messages again. Set a recovery passphrase on the desktop or web app."
           }
         },
         "de": {
@@ -2086,7 +2086,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device can’t join the call yet: it is still being let into the conversation’s encryption. Try again shortly. Keeping TeamCraft open on another of your devices helps."
+            "value": "This device can't join the call yet: it is still being let into the conversation's encryption. Try again shortly. Keeping TeamCraft open on another of your devices helps."
           }
         },
         "de": {
@@ -12630,7 +12630,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Other members wouldn’t accept an admin you let in: this device can’t confirm your owner role in this channel. Another channel owner or a workspace admin can approve, or set your role again. Until then you can only decline."
+            "value": "Other members wouldn't accept an admin you let in: this device can't confirm your owner role in this channel. Another channel owner or a workspace admin can approve, or set your role again. Until then you can only decline."
           }
         },
         "de": {
@@ -12646,7 +12646,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The signed roster on this device doesn’t list them as a workspace admin, so you can only decline."
+            "value": "The signed roster on this device doesn't list them as a workspace admin, so you can only decline."
           }
         },
         "de": {
@@ -12710,7 +12710,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device doesn’t have a current signed roster that lists you as a workspace admin yet. Try again in a moment."
+            "value": "This device doesn't have a current signed roster that lists you as a workspace admin yet. Try again in a moment."
           }
         },
         "de": {
@@ -12726,7 +12726,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your decision didn’t go through. Try again, or open TeamCraft."
+            "value": "Your decision didn't go through. Try again, or open TeamCraft."
           }
         },
         "de": {
@@ -12806,7 +12806,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The channel’s owners decide. The request expires if nobody does."
+            "value": "The channel's owners decide. The request expires if nobody does."
           }
         },
         "de": {
@@ -13030,7 +13030,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This device can’t approve this request: the signed policy no longer asks for an owner’s approval, or it isn’t a private channel you are in."
+            "value": "This device can't approve this request: the signed policy no longer asks for an owner's approval, or it isn't a private channel you are in."
           }
         },
         "de": {
@@ -13574,7 +13574,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "That didn’t work"
+            "value": "That didn't work"
           }
         },
         "de": {
@@ -14974,7 +14974,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nothing scheduled. Use \"Send later\" behind the paperclip in the composer."
+            "value": "Nothing scheduled. Use “Send later” behind the paperclip in the composer."
           }
         },
         "de": {
@@ -21486,13 +21486,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Let's start"
+            "value": "Continue"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Los geht's"
+            "value": "Weiter"
           }
         }
       }
@@ -21614,13 +21614,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "A file with your personal key. It is the spare key to your messages, like the spare key to your home."
+            "value": "A file with your personal key, the spare key to your messages."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eine Datei mit deinem persönlichen Schlüssel. Sie ist der Ersatzschlüssel zu deinen Nachrichten, wie der Ersatzschlüssel für deine Wohnung."
+            "value": "Eine Datei mit deinem persönlichen Schlüssel, dem Ersatzschlüssel zu deinen Nachrichten."
           }
         }
       }
@@ -22014,13 +22014,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Almost done. Remember these three things, then finish the setup."
+            "value": "Three things to remember about your recovery kit."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fast geschafft. Merk dir diese drei Dinge, dann schließ die Einrichtung ab."
+            "value": "Drei Dinge, die du zu deinem Wiederherstellungs-Kit wissen musst."
           }
         }
       }
@@ -22174,13 +22174,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Approve this device on a computer or phone where you're signed in. The quickest way, and your history comes along."
+            "value": "Approve this device on a computer or phone where you're signed in. Your history comes along."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bestätige dieses Gerät auf einem Computer oder Handy, auf dem du angemeldet bist. Der schnellste Weg, und dein Verlauf kommt mit."
+            "value": "Bestätige dieses Gerät auf einem Computer oder Handy, auf dem du angemeldet bist. Dein Verlauf kommt mit."
           }
         }
       }
@@ -23902,7 +23902,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "\"%@\" is not a valid email address."
+            "value": "“%@” is not a valid email address."
           }
         },
         "de": {
@@ -27866,7 +27866,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This iPhone can’t recognize its language on the device, so captions are off."
+            "value": "This iPhone can't recognize its language on the device, so captions are off."
           }
         },
         "de": {
@@ -29378,7 +29378,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "You can’t change this entry"
+            "value": "You can't change this entry"
           }
         },
         "de": {
@@ -29666,7 +29666,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Calendar’s colour"
+            "value": "Calendar's colour"
           }
         },
         "de": {
@@ -30242,7 +30242,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Calendar’s"
+            "value": "Calendar's"
           }
         },
         "de": {
@@ -30898,7 +30898,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This entry can’t be saved like this."
+            "value": "This entry can't be saved like this."
           }
         },
         "de": {
@@ -32634,7 +32634,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "From then on TeamCraft mails these people nothing. Send changes and a cancellation the same way. Everybody uses the meeting’s one link and waits in the lobby until you let them in."
+            "value": "From then on TeamCraft mails these people nothing. Send changes and a cancellation the same way. Everybody uses the meeting's one link and waits in the lobby until you let them in."
           }
         },
         "de": {
@@ -33962,7 +33962,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open a colleague’s calendar…"
+            "value": "Open a colleague's calendar…"
           }
         },
         "de": {
@@ -33978,7 +33978,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Open a colleague’s calendar"
+            "value": "Open a colleague's calendar"
           }
         },
         "de": {
@@ -34098,7 +34098,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Remove %@’s calendar"
+            "value": "Remove %@'s calendar"
           }
         },
         "de": {
@@ -35002,7 +35002,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "E-mail reminders are turned off for your workspace. This reminder isn’t sent."
+            "value": "E-mail reminders are turned off for your workspace. This reminder isn't sent."
           }
         },
         "de": {
@@ -35018,7 +35018,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This server can’t send e-mail reminders. This reminder isn’t sent."
+            "value": "This server can't send e-mail reminders. This reminder isn't sent."
           }
         },
         "de": {
@@ -35034,7 +35034,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your account has no e-mail address. This reminder isn’t sent."
+            "value": "Your account has no e-mail address. This reminder isn't sent."
           }
         },
         "de": {
@@ -35050,7 +35050,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "E-mail reminders aren’t available right now. This reminder isn’t sent."
+            "value": "E-mail reminders aren't available right now. This reminder isn't sent."
           }
         },
         "de": {
@@ -35066,7 +35066,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "For e-mail reminders the server gets this event’s title, time and place."
+            "value": "For e-mail reminders the server gets this event's title, time and place."
           }
         },
         "de": {
@@ -35306,7 +35306,7 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No reminders. Use \"Remind me\" in a message's menu."
+            "value": "No reminders. Use “Remind me” in a message's menu."
           }
         },
         "de": {

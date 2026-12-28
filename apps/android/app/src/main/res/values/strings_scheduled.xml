@@ -14,7 +14,7 @@
   <string name="schedule_error_far">That is further ahead than your workspace allows.</string>
   <string name="scheduled_title">Scheduled messages</string>
   <string name="scheduled_note">The server keeps these, encrypted, and sends them on time, even with your devices off. If the group changes (someone joins or leaves), this phone updates the encryption in the background; only if that fails and all your devices stay off does a message wait for one to come back. Android can delay this.</string>
-  <string name="scheduled_empty">Nothing scheduled. Use \"Send later\" behind the + in the composer.</string>
+  <string name="scheduled_empty">Nothing scheduled. Use “Send later” behind the + in the composer.</string>
   <string name="scheduled_unknown_conversation">Unknown conversation</string>
   <string name="scheduled_status_waiting">Waiting for its time.</string>
   <string name="scheduled_status_needs_sealing">The group changed. One of your devices updates the encryption by itself; it goes out on time if one does in time.</string>

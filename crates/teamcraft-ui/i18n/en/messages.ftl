@@ -188,7 +188,7 @@ composer-flag-ack = Read confirmation
 slash-missing-argument = Usage: { $usage }
 slash-bad-reminder = Say when: "in 10m", "in 2h", "in 1d" or "at 14:30", then the text.
 slash-help-title = Commands (type // to send a message that starts with a slash):
-slash-not-found = Nothing found for "{ $name }".
+slash-not-found = Nothing found for “{ $name }”.
 slash-leave-last-member = You are the only one in this channel: leaving deletes it. Use the channel's menu to confirm.
 slash-status-set = Status set.
 slash-status-cleared = Status cleared.
@@ -232,7 +232,7 @@ reminder-message-deleted = Message deleted
 reminder-message-no-access = No access to this conversation
 reminder-message-not-loaded = Message not on this device
 reminders-empty-title = No reminders
-reminders-empty = Use "Remind me" in a message's menu or /remind.
+reminders-empty = Use “Remind me” in a message's menu or /remind.
 reminders-due-count = { $count ->
     [one] 1 reminder due
    *[other] { $count } reminders due
@@ -310,8 +310,8 @@ action-running = Working…
 action-with-shortcut = { $action } ({ $shortcut })
 action-copy-text = Copy text
 action-copied = Copied
-action-copy-failed = Couldn’t copy to the clipboard
-action-copy-link-unready = The link isn’t ready yet. Try again in a moment.
+action-copy-failed = Couldn't copy to the clipboard
+action-copy-link-unready = The link isn't ready yet. Try again in a moment.
 message-action-sheet = Actions for this message
 
 ## Previews of linked messages (#319)
@@ -320,7 +320,7 @@ linked-message-from-thread = From a thread in { $conversation }
 linked-message-open = Open message
 linked-message-deleted = This message was deleted
 linked-message-not-loaded = Message not loaded yet
-linked-message-unavailable = Message from a conversation you can’t see
+linked-message-unavailable = Message from a conversation you can't see
 
 ## Settings: sections, search and rows (#327)
 # Files view and setup checklist (issue #301)
@@ -358,9 +358,9 @@ scheduled-count = { $count ->
     [one] 1 message waiting
    *[other] { $count } messages waiting
 }
-scheduled-note = The server keeps these, encrypted, and sends them on time, even with your devices off. Only if the group changes (someone joins or leaves) and all your devices stay off does a message wait for one of them to come back.
+scheduled-note = Stored encrypted on the server and sent on time, even with your devices off. If someone joins or leaves the conversation, one of your devices has to come online first.
 scheduled-empty-title = Nothing scheduled
-scheduled-empty = Use "Send later" in the send menu next to the send button.
+scheduled-empty = Use “Send later” in the send menu next to the send button.
 scheduled-unknown-conversation = Unknown conversation
 scheduled-status-waiting = Goes out on time.
 scheduled-status-needs-sealing = The group changed. One of your devices updates the encryption by itself; it goes out on time if one does in time.

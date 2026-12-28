@@ -11,7 +11,7 @@ files-saving = { $count ->
     [one] Saving { $count } file…
    *[other] Saving { $count } files…
   }
-files-save-failed = The files couldn’t be saved.
+files-save-failed = The files couldn't be saved.
 
 ## First-run key setup
 # ---- Meetings ----
@@ -38,7 +38,7 @@ attachment-menu-label = File
 attachment-menu-open = Open
 attachment-menu-save = Save…
 attachment-menu-copy-image = Copy image
-file-save-failed = The file couldn’t be saved.
+file-save-failed = The file couldn't be saved.
 
 # Files and link previews
 files-empty = Files and images shared here show up in this tab.
@@ -57,10 +57,10 @@ file-saved = Saved on this device
 file-download-network = Download failed. Check your connection and try again.
 file-download-storage-unavailable = The file storage is unavailable right now. Try again in a moment.
 file-download-missing = This file is no longer on the server.
-file-download-intercepted = The network blocked the download: a sign-in page answered, or a certificate isn’t trusted.
-file-download-corrupted = The file arrived damaged and wasn’t saved.
-file-save-unwritable = The file couldn’t be written there. Pick another folder, or check that TeamCraft may write to it.
-file-drag-failed = The file couldn’t be dragged. Save it instead.
+file-download-intercepted = The network blocked the download: a sign-in page answered, or a certificate isn't trusted.
+file-download-corrupted = The file arrived damaged and wasn't saved.
+file-save-unwritable = The file couldn't be written there. Pick another folder, or check that TeamCraft may write to it.
+file-drag-failed = The file couldn't be dragged. Save it instead.
 file-drag-ready = “{ $name }” is ready. Drag it again.
 file-too-large = File is too large
 file-too-large-limit = File is too large. The limit is { $limit }.
@@ -84,7 +84,7 @@ preview-links = { $count ->
    *[other] { $count } links in this file
   }
 preview-pdf-unreadable = This PDF could not be opened. Download it to view it elsewhere.
-preview-pdf-not-drawn = This PDF can’t be shown here. Download it to open it with another app.
+preview-pdf-not-drawn = This PDF can't be shown here. Download it to open it with another app.
 preview-pdf-timed-out = This PDF is taking too long to open. Download it to open it with another app.
 preview-zoom-in = Zoom in
 preview-zoom-out = Zoom out
@@ -95,7 +95,7 @@ preview-too-large-title = Too large to preview
 preview-too-large = This file is { $size }, more than the { $limit } a preview opens. Download it to open it, or raise the limit in Settings under Preferences.
 preview-download-to-open = Download to open
 text-preview-preparing = Preparing the preview…
-text-preview-binary = This file doesn’t look like text, so it can’t be previewed. Download it to open it with another app.
+text-preview-binary = This file doesn't look like text, so it can't be previewed. Download it to open it with another app.
 text-preview-tools = Text tools
 text-preview-content = Content of { $name }
 text-preview-empty = This file is empty.
@@ -189,15 +189,15 @@ crop-uploading = Saving…
 
 ## Daily-use improvements (docs/ux-backlog.md)
 drop-files-here = Drop to attach
-drop-files-unreadable = The dropped files couldn’t be read. Attach them with the + button instead.
+drop-files-unreadable = The dropped files couldn't be read. Attach them with the + button instead.
 drop-files-left-out = { $count ->
     [one] { $count } file was left out: one drop takes up to 100 files. Drop it separately.
    *[other] { $count } files were left out: one drop takes up to 100 files. Drop them separately.
   }
-paste-picture-failed = The picture on the clipboard couldn’t be pasted.
+paste-picture-failed = The picture on the clipboard couldn't be pasted.
 paste-files-unreadable = { $count ->
-    [one] A copied file couldn’t be read. Attach it with the + button instead.
-   *[other] { $count } copied files couldn’t be read. Attach them with the + button instead.
+    [one] A copied file couldn't be read. Attach it with the + button instead.
+   *[other] { $count } copied files couldn't be read. Attach them with the + button instead.
 }
 paste-text-failed = The clipboard could not be read
 
@@ -374,7 +374,7 @@ downloads-failed-network = Failed: network error
 downloads-failed-storage = Failed: file storage unavailable
 downloads-failed-missing = Failed: no longer on the server
 downloads-failed-corrupted = Failed: the file arrived damaged
-downloads-failed-disk = Failed: couldn’t be written
+downloads-failed-disk = Failed: couldn't be written
 downloads-failed-too-large = Failed: file too large
 
 share-into-title = Share to…

@@ -358,7 +358,7 @@ scheduled-count = { $count ->
     [one] 1 Nachricht wartet
    *[other] { $count } Nachrichten warten
 }
-scheduled-note = Der Server hebt sie verschlüsselt auf und sendet sie pünktlich, auch wenn deine Geräte aus sind. Nur wenn sich die Gruppe ändert (jemand kommt dazu oder geht) und alle deine Geräte aus bleiben, wartet eine Nachricht, bis eines zurück ist.
+scheduled-note = Verschlüsselt auf dem Server gespeichert und pünktlich gesendet, auch wenn deine Geräte aus sind. Kommt jemand dazu oder geht, muss erst eines deiner Geräte online sein.
 scheduled-empty-title = Nichts geplant
 scheduled-empty = Nutze „Später senden“ im Sendemenü neben dem Senden-Knopf.
 scheduled-unknown-conversation = Unbekannte Unterhaltung

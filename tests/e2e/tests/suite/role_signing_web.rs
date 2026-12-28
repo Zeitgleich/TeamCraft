@@ -517,8 +517,8 @@ async fn first_sign_in(page: &Page, username: &str) {
 pub(crate) async fn first_sign_in_with(page: &Page, username: &str, password: &str) {
   keycloak_sign_in(page, username, password).await;
   // A short introduction, then the recovery kit, a check that it was kept, and what to remember.
-  wait_for_text(page, "Let's start").await;
-  click_text(page, "Let's start").await;
+  wait_for_text(page, "You get a recovery kit").await;
+  click_text(page, "Continue").await;
   wait_for_text(page, "I wrote the key down on paper").await;
   shot(
     page,
