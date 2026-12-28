@@ -1,30 +1,28 @@
 mod draft_files;
 mod send;
+mod suggestions;
 
 use std::rc::Rc;
 use std::sync::Arc;
 
+use futures_util::FutureExt;
 use leptos::html;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
 
-use futures_util::FutureExt;
 use teamcraft_client_api::actions::{
   FileSource, MessagePriority, OutgoingFile, OutgoingLinkPreview, OutgoingMessage,
 };
 use teamcraft_client_api::admin::format_bytes;
-use teamcraft_client_api::custom_emoji::CustomEmojiSet;
 use teamcraft_client_api::drafts::{DraftFileItem, DraftFileState, DraftFileTravel};
-use teamcraft_client_api::model::{MentionableGroup, MentionableGroupKind};
 use teamcraft_client_api::scheduled::ScheduleCheck;
 use teamcraft_client_api::voice::RecordingStop;
 use teamcraft_proto::{ClientMessageId, DEFAULT_MAX_MENTIONS_PER_MESSAGE};
-use wasm_bindgen_futures::JsFuture;
 
 use crate::areas::{Place, lazy_area};
 use crate::audio::AudioFormat;
 use crate::clock::{format_date_time, now_ms};
-use crate::components::avatar::{Avatar, AvatarSize};
 use crate::components::composer_commands::{self, CommandButton, Notice, NoticeEvent, Outcome};
 use crate::components::composer_editor;
 use crate::components::composer_toolbar::{
@@ -40,10 +38,7 @@ use crate::components::sheet::MenuSurface;
 use crate::components::typing_indicator::should_notify_typing;
 use crate::components::voice_bar::VoiceButton;
 use crate::composer_focus::{self, FocusSituation};
-use crate::custom_emoji::CustomEmojiGlyph;
 use crate::editor_doc::{BlockFormat, InlineStyle};
-use crate::emoji_catalog::{self, SkinTone};
-use crate::emoji_support;
 use crate::feedback::PendingAction;
 use crate::i18n::use_i18n;
 use crate::keys::{PASTE_PLAIN, Platform, is_enter, t_with_shortcuts};
@@ -51,9 +46,7 @@ use crate::large_files::{self, Handover, Handovers, LargeFile};
 use crate::markdown;
 use crate::media_formats::{displayable_type, essence, media_type_for, needs_app_thumbnail};
 use crate::media_layout::{APP_THUMBNAIL_SIDE, thumbnail_type};
-use crate::mention::{self, TriggerKind};
-use crate::model::{Conversation, ConversationId, ConversationKind, ThreadId};
-use crate::model::{MessageKind, User};
+use crate::model::{ConversationId, MessageKind, ThreadId};
 use crate::notifier::{
   GroupMentionReach, group_mention_reach, needs_channel_confirmation, needs_group_confirmation,
 };
@@ -74,6 +67,7 @@ use crate::voice_recorder::{ComposerKey, VoiceRecorder};
 
 use self::draft_files::{DraftListing, draft_upload, from_draft, is_sendable, new_draft_id, status_key};
 use self::send::SendOptions;
+use self::suggestions::{SuggestionList, Suggestions};
 
 /// How long typing pauses before the draft is stored.
 const DRAFT_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
@@ -164,188 +158,6 @@ thread_local! {
   /// Held while an attached file is read and its thumbnail made: one file at a time, so a drop of
   /// 22 photos doesn't copy 35 MB into the page at once (#2659). The chips show at once anyway.
   static READ_TURN: Rc<futures_util::lock::Mutex<()>> = Rc::new(futures_util::lock::Mutex::new(()));
-}
-
-/// One line in the picker under the input.
-#[derive(Clone, Debug, PartialEq)]
-struct Suggestion {
-  /// What replaces the typed word: after the `@` or `/`, or the whole `:word` for an emoji.
-  insert: String,
-  label: String,
-  detail: String,
-  person: Option<User>,
-  /// A workspace emoji (issue #207): its picture leads the line.
-  maybe_custom: Option<teamcraft_proto::CustomEmojiRef>,
-  /// The typed word already is this suggestion (`/shrug`): Enter sends instead of completing.
-  is_exact: bool,
-}
-
-const MAX_SUGGESTIONS: usize = 8;
-
-/// Whether `list` shows the same entries as `shown`, so the selected one stays selected.
-fn is_same_list(shown: &[Suggestion], list: &[Suggestion]) -> bool {
-  shown.len() == list.len() && shown.iter().zip(list).all(|(a, b)| a.label == b.label)
-}
-
-/// The workspace's emoji whose shortcode contains what was typed after `:` (issue #207), prefix
-/// matches first; they come before the built-in ones. Picking one types its `:shortcode:`.
-fn custom_emoji_suggestions(query: &str, set: &CustomEmojiSet) -> Vec<Suggestion> {
-  set
-    .search(query)
-    .into_iter()
-    .take(MAX_SUGGESTIONS)
-    .map(|emoji| Suggestion {
-      insert: emoji.text(),
-      label: emoji.text(),
-      detail: String::new(),
-      person: None,
-      maybe_custom: Some(emoji.reference()),
-      is_exact: false,
-    })
-    .collect()
-}
-
-/// Emoji whose shortcode or name starts with what was typed after `:`, in the user's skin tone;
-/// only those the device's font draws. The ones used recently (`recent`, newest first, as the
-/// pickers keep them) come first, then the catalog's order (#2063).
-fn emoji_suggestions(query: &str, tone: SkinTone, recent: &[String]) -> Vec<Suggestion> {
-  let maybe_newest = emoji_support::newest_drawable();
-  let mut drawn: Vec<(&emoji_catalog::CatalogEmoji, &'static str)> = emoji_catalog::search(query)
-    .into_iter()
-    .filter(|entry| emoji_support::can_draw(entry, maybe_newest))
-    .map(|entry| {
-      let emoji = if emoji_support::can_draw_skin_tones(entry, maybe_newest) {
-        entry.with_skin_tone(tone)
-      } else {
-        entry.emoji
-      };
-      (entry, emoji)
-    })
-    .collect();
-  // Stable: what was not used recently keeps the catalog's relevance order.
-  drawn.sort_by_key(|(entry, emoji)| {
-    recent
-      .iter()
-      .position(|used| used == emoji || used == entry.emoji)
-      .unwrap_or(usize::MAX)
-  });
-  drawn
-    .into_iter()
-    .take(MAX_SUGGESTIONS)
-    .map(|(entry, emoji)| Suggestion {
-      insert: emoji.to_owned(),
-      label: entry
-        .shortcode()
-        .map_or_else(|| emoji.to_owned(), |code| format!("{emoji} :{code}:")),
-      detail: String::new(),
-      person: None,
-      maybe_custom: None,
-      is_exact: false,
-    })
-    .collect()
-}
-
-/// What the picker shows for the built-in mentions, translated.
-struct BuiltInLabels {
-  channel: String,
-  admins: String,
-}
-
-/// People and groups whose name starts with, or contains, what was typed after `@`.
-fn mention_suggestions(
-  query: &str,
-  people: Vec<User>,
-  groups: &[MentionableGroup],
-  labels: &BuiltInLabels,
-) -> Vec<Suggestion> {
-  let mut ranked: Vec<(u8, Suggestion)> = Vec::new();
-  if "channel".starts_with(&query.to_lowercase()) {
-    ranked.push((
-      0,
-      Suggestion {
-        insert: "channel".to_owned(),
-        label: "@channel".to_owned(),
-        detail: labels.channel.clone(),
-        person: None,
-        maybe_custom: None,
-        is_exact: false,
-      },
-    ));
-  }
-  for (score, user) in mention::matching_people(query, people) {
-    ranked.push((
-      score,
-      Suggestion {
-        insert: user.username.clone(),
-        label: user.display_name.clone(),
-        detail: match &user.maybe_organization {
-          Some(organization) => format!("@{} · {organization}", user.username),
-          None => format!("@{}", user.username),
-        },
-        person: Some(user),
-        maybe_custom: None,
-        is_exact: false,
-      },
-    ));
-  }
-  for group in groups {
-    let name = match group.kind {
-      MentionableGroupKind::Custom => &group.name,
-      MentionableGroupKind::Admins => &labels.admins,
-    };
-    if let Some(score) = mention::name_rank(query, &[&group.handle, name]) {
-      ranked.push((
-        score,
-        Suggestion {
-          insert: group.handle.clone(),
-          label: name.clone(),
-          detail: format!("@{}", group.handle),
-          person: None,
-          maybe_custom: None,
-          is_exact: false,
-        },
-      ));
-    }
-  }
-  ranked.sort_by_key(|(score, suggestion)| (*score, suggestion.label.to_lowercase()));
-  ranked
-    .into_iter()
-    .map(|(_, suggestion)| suggestion)
-    .take(MAX_SUGGESTIONS)
-    .collect()
-}
-
-/// Channels the user can see whose name starts with, or else contains, what was typed after `#`.
-/// Picking one inserts a link to it ([`teamcraft_client_api::markdown::PERMALINK_PREFIX`]).
-fn channel_suggestions(query: &str, channels: &[Conversation]) -> Vec<Suggestion> {
-  let needle = query.to_lowercase();
-  let mut ranked: Vec<(u8, &Conversation)> = channels
-    .iter()
-    .filter(|channel| {
-      matches!(channel.kind, ConversationKind::Public | ConversationKind::Private) && !channel.is_archived
-    })
-    .filter_map(|channel| {
-      let name = channel.name.to_lowercase();
-      if name.starts_with(&needle) {
-        Some((0, channel))
-      } else {
-        name.contains(&needle).then_some((1, channel))
-      }
-    })
-    .collect();
-  ranked.sort_by_key(|(score, channel)| (*score, channel.name.to_lowercase()));
-  ranked
-    .into_iter()
-    .take(MAX_SUGGESTIONS)
-    .map(|(_, channel)| Suggestion {
-      insert: format!("{}{}", markdown::PERMALINK_PREFIX, channel.id),
-      label: format!("#{}", channel.name),
-      detail: String::new(),
-      person: None,
-      maybe_custom: None,
-      is_exact: false,
-    })
-    .collect()
 }
 
 /// A send that would notify many people and waits for a confirmation.
@@ -447,15 +259,6 @@ pub fn Composer(
   };
   // People in the mentioned groups the message won't reach because they aren't in the conversation.
   let outside_members = RwSignal::new(0_u32);
-  let suggestions = RwSignal::new(Vec::<Suggestion>::new());
-  let selected_suggestion = RwSignal::new(0_usize);
-  let indexed_suggestions = Memo::new(move |_| {
-    suggestions
-      .get()
-      .into_iter()
-      .enumerate()
-      .collect::<Vec<(usize, Suggestion)>>()
-  });
   let has_just_composed = StoredValue::new(false);
   let on_composition_end = move |_| {
     has_just_composed.set_value(true);
@@ -485,7 +288,7 @@ pub fn Composer(
     "composer-{conversation}-{}",
     maybe_thread.map_or_else(String::new, |thread| thread.to_string())
   );
-  let suggestions_id = StoredValue::new(format!("{editor_id}-suggestions"));
+  let suggestions = Suggestions::new(state, i18n, conversation, editor, &editor_id);
   let editor_id = StoredValue::new(editor_id);
 
   // The picture being edited before it is sent (#1354), by its place in the list.
@@ -762,7 +565,7 @@ pub fn Composer(
     if let Some(element) = editor.get_untracked() {
       composer_editor::clear(&element);
     }
-    suggestions.set(Vec::new());
+    suggestions.close();
     outside_members.set(0);
     is_empty.set(true);
     active_formats.set(ActiveFormats::default());
@@ -1024,78 +827,6 @@ pub fn Composer(
     });
   };
 
-  // The picker under the input: people and user groups after `@`, commands after a leading `/`. It
-  // looks at the text node at the caret only.
-  let refresh_suggestions = move || {
-    let Some(element) = editor.get_untracked() else {
-      return;
-    };
-    let Some(caret) = composer_editor::caret_text(&element) else {
-      suggestions.set(Vec::new());
-      return;
-    };
-    // A command only at the very start of the message.
-    let found = mention::trigger(&caret.before, caret.before.encode_utf16().count()).filter(|found| {
-      found.kind != TriggerKind::Command
-        || (caret.window_start == 0 && composer_editor::is_first_text(&element, &caret.node))
-    });
-    let Some(found) = found else {
-      suggestions.set(Vec::new());
-      return;
-    };
-    let list = match found.kind {
-      TriggerKind::Command => {
-        slash::matching_commands(&found.query, composer_commands::context(state, conversation))
-          .into_iter()
-          .map(|(name, usage)| Suggestion {
-            insert: name.to_owned(),
-            label: format!("/{name} {usage}").trim_end().to_owned(),
-            detail: String::new(),
-            person: None,
-            maybe_custom: None,
-            is_exact: name == found.query.to_lowercase(),
-          })
-          .collect()
-      },
-      TriggerKind::Mention => {
-        let people = state.read(|backend| backend.users());
-        let groups = state.read(|backend| backend.mentionable_groups(conversation));
-        let labels = BuiltInLabels {
-          channel: i18n.t("mention-channel"),
-          admins: i18n.t("mention-admins"),
-        };
-        mention_suggestions(&found.query, people, &groups, &labels)
-      },
-      TriggerKind::Channel => {
-        let channels = state.read(|backend| {
-          backend
-            .spaces()
-            .into_iter()
-            .flat_map(|space| backend.space_conversations(space.id))
-            .collect::<Vec<_>>()
-        });
-        channel_suggestions(&found.query, &channels)
-      },
-      TriggerKind::Emoji => {
-        crate::custom_emoji::want_set(state);
-        let set = state.read(|backend| backend.custom_emoji());
-        let mut list = custom_emoji_suggestions(&found.query, &set);
-        list.extend(emoji_suggestions(
-          &found.query,
-          state.settings.emoji_skin_tone.get_untracked(),
-          &state.settings.recent_emoji.get_untracked(),
-        ));
-        list.truncate(MAX_SUGGESTIONS);
-        list
-      },
-    };
-    // The caret moving inside the same query (arrow keys, a click) keeps the selection (#690); a
-    // new list starts at its first entry.
-    if !suggestions.with_untracked(|shown| is_same_list(shown, &list)) {
-      selected_suggestion.set(0);
-    }
-    suggestions.set(list);
-  };
   // The others see that the user writes (#733), unless they turned that off (Settings > Privacy);
   // not in the notes to self, where nobody else is.
   let is_notes_to_self = untrack(|| {
@@ -1137,51 +868,10 @@ pub fn Composer(
     composer_editor::insert_text(text);
     is_inserting_literal.set_value(false);
     after_edit();
-    refresh_suggestions();
+    suggestions.refresh();
   };
   // The key press being handled is "paste without formatting"; its `paste` event follows at once.
   let is_plain_paste = StoredValue::new(false);
-  let accept_suggestion = move |index: usize| {
-    let Some(chosen) = suggestions.with_untracked(|list| list.get(index).cloned()) else {
-      return;
-    };
-    let Some(element) = editor.get_untracked() else {
-      return;
-    };
-    drop(element.focus());
-    if let Some(caret) = composer_editor::caret_text(&element)
-      && let Some(found) = mention::trigger(&caret.before, caret.before.encode_utf16().count())
-    {
-      if found.kind == TriggerKind::Channel {
-        let start = caret.window_start + found.start;
-        composer_editor::replace_in_text_with_link(
-          &caret.node,
-          start,
-          caret.offset,
-          &chosen.insert,
-          &chosen.label,
-        );
-        composer_editor::insert_text(" ");
-        after_edit();
-        suggestions.set(Vec::new());
-        return;
-      }
-      let replacement = match found.kind {
-        TriggerKind::Mention => format!("@{} ", chosen.insert),
-        TriggerKind::Command => format!("/{} ", chosen.insert),
-        TriggerKind::Channel => return,
-        TriggerKind::Emoji => {
-          state.settings.remember_emoji(&chosen.insert);
-          format!("{} ", chosen.insert)
-        },
-      };
-      let start = caret.window_start + found.start;
-      composer_editor::replace_in_text(&caret.node, start, caret.offset, &replacement);
-      after_edit();
-    }
-    suggestions.set(Vec::new());
-  };
-
   // Toolbar buttons and shortcuts. A button that took the focus gives it back with the selection.
   let focus_editor = move || {
     let element = editor.get_untracked()?;
@@ -1326,39 +1016,8 @@ pub fn Composer(
       }
       return;
     }
-    let listed = suggestions.with_untracked(Vec::len);
-    if listed > 0 {
-      match key.as_str() {
-        "ArrowDown" => {
-          ev.prevent_default();
-          selected_suggestion.update(|at| *at = (*at + 1) % listed);
-          return;
-        },
-        "ArrowUp" => {
-          ev.prevent_default();
-          selected_suggestion.update(|at| *at = (*at + listed - 1) % listed);
-          return;
-        },
-        "Enter" | "Tab" => {
-          let is_exact = suggestions.with_untracked(|list| {
-            list
-              .get(selected_suggestion.get_untracked())
-              .is_some_and(|item| item.is_exact)
-          });
-          // A fully typed command is sent, not completed.
-          if !(is_exact && key == "Enter") {
-            ev.prevent_default();
-            accept_suggestion(selected_suggestion.get_untracked());
-            return;
-          }
-        },
-        "Escape" => {
-          ev.prevent_default();
-          suggestions.set(Vec::new());
-          return;
-        },
-        _ => {},
-      }
+    if suggestions.handle_key(&ev, &key, after_edit) {
+      return;
     }
     if let Some(action) = format_action_for(&ev) {
       ev.prevent_default();
@@ -1454,7 +1113,7 @@ pub fn Composer(
       }
       announce_typing();
       save_draft();
-      refresh_suggestions();
+      suggestions.refresh();
       refresh_formats();
     };
     // Typed Markdown formats as it's typed; pastes and autocorrect insert text as it is.
@@ -1763,7 +1422,7 @@ pub fn Composer(
       composer_editor::insert_blocks(&composer_editor::pasted_blocks(maybe_html.as_deref(), &plain));
     }
     after_edit();
-    refresh_suggestions();
+    suggestions.refresh();
   };
 
   let maybe_emoji_anchor = RwSignal::new_local(None::<web_sys::Element>);
@@ -1777,8 +1436,6 @@ pub fn Composer(
     composer_editor::insert_text(&emoji);
     after_edit();
   };
-  let is_command_list_open =
-    move || suggestions.with(|list| list.first().is_some_and(|item| item.label.starts_with('/')));
   // `@` and `/` buttons type the marker and open the picker, as typing it would.
   let start_mention = move || {
     let Some(element) = focus_editor() else {
@@ -1789,7 +1446,7 @@ pub fn Composer(
       .is_some_and(|caret| caret.before.chars().last().is_some_and(|ch| !ch.is_whitespace()));
     composer_editor::insert_text(if needs_space { " @" } else { "@" });
     after_edit();
-    refresh_suggestions();
+    suggestions.refresh();
   };
   // The `/` button types the slash, and the suggestion list that opens is the help; pressed
   // again it closes the list (and takes back its slash).
@@ -1811,14 +1468,17 @@ pub fn Composer(
     let Some(element) = focus_editor() else {
       return;
     };
-    match CommandButton::of(composer_editor::is_blank(&element), is_command_list_open()) {
+    match CommandButton::of(
+      composer_editor::is_blank(&element),
+      suggestions.is_command_list_open(),
+    ) {
       CommandButton::Open => {
         composer_editor::insert_text("/");
         after_edit();
-        refresh_suggestions();
+        suggestions.refresh();
       },
       CommandButton::Close => {
-        suggestions.set(Vec::new());
+        suggestions.close();
         if composer_editor::markdown(&element).trim() == "/" {
           composer_editor::clear(&element);
           after_edit();
@@ -2056,42 +1716,7 @@ pub fn Composer(
             .into_any(),
           })
         }}
-        // Said once when the list opens or its length changes, not on every arrow key.
-        <div class="visually-hidden" role="status">
-          {move || match suggestions.with(Vec::len) {
-            0 => String::new(),
-            count => i18n.t_count("composer-suggestion-count", count),
-          }}
-        </div>
-        <Show when=move || !suggestions.with(Vec::is_empty) fallback=|| ()>
-          <ul class="suggestions" role="listbox" id=suggestions_id.get_value() aria-label=move || i18n.t("composer-suggestions")>
-            <For each=move || indexed_suggestions.get() key=|(index, item)| (*index, item.label.clone()) let:entry>
-              {
-                let (index, item) = entry;
-                view! {
-                  // #217: the editor keeps the focus and points at the current option
-                  // (`aria-activedescendant`); an option holds no button of its own.
-                  <li
-                    role="option"
-                    id=suggestion_option_id(&suggestions_id.get_value(), index)
-                    aria-selected=move || (selected_suggestion.get() == index).to_string()
-                    on:mousedown=move |ev| { ev.prevent_default(); accept_suggestion(index); }
-                  >
-                    <div
-                      class="suggestion"
-                      class:current=move || selected_suggestion.get() == index
-                    >
-                      {item.person.clone().map(|user| view! { <Avatar user=user size=AvatarSize::Small /> })}
-                      {item.maybe_custom.clone().map(|reference| view! { <span class="suggestion-emoji" aria-hidden="true"><CustomEmojiGlyph reference=reference /></span> })}
-                      <span translate="no">{item.label.clone()}</span>
-                      <span class="suggestion-detail" translate="no">{item.detail.clone()}</span>
-                    </div>
-                  </li>
-                }
-              }
-            </For>
-          </ul>
-        </Show>
+        <SuggestionList suggestions=suggestions on_accept=Callback::new(move |index| suggestions.accept(index, after_edit)) />
         <div class="composer-box">
           <Show when=move || show_formatting.get() fallback=|| ()>
             <FormatToolbar active=active_formats on_action=Callback::new(run_format) />
@@ -2168,11 +1793,8 @@ pub fn Composer(
             }
             aria-autocomplete="list"
             // Only while the list is there: an id that names nothing is invalid ARIA.
-            aria-controls=move || (!suggestions.with(Vec::is_empty)).then(|| suggestions_id.get_value())
-            aria-activedescendant=move || {
-              (!suggestions.with(Vec::is_empty))
-                .then(|| suggestion_option_id(&suggestions_id.get_value(), selected_suggestion.get()))
-            }
+            aria-controls=move || suggestions.maybe_list_id()
+            aria-activedescendant=move || suggestions.maybe_option_id()
             spellcheck="true"
             translate="no"
             data-placeholder=placeholder_text
@@ -2182,12 +1804,12 @@ pub fn Composer(
             on:compositionend=on_composition_end
             on:input=on_input
             on:click=move |_| {
-              refresh_suggestions();
+              suggestions.refresh();
               refresh_formats();
             }
             on:keyup=move |ev| {
               if matches!(ev.key().as_str(), "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End") {
-                refresh_suggestions();
+                suggestions.refresh();
                 refresh_formats();
               }
             }
@@ -2341,8 +1963,8 @@ pub fn Composer(
               class="icon-btn"
               aria-label=move || i18n.t("composer-commands")
               title=move || i18n.t("composer-commands")
-              aria-expanded=move || is_command_list_open().to_string()
-              prop:disabled=move || CommandButton::of(is_empty.get(), is_command_list_open()) == CommandButton::Unavailable
+              aria-expanded=move || suggestions.is_command_list_open().to_string()
+              prop:disabled=move || CommandButton::of(is_empty.get(), suggestions.is_command_list_open()) == CommandButton::Unavailable
               on:mousedown=|ev| ev.prevent_default()
               on:click=move |_| start_command()
             >
@@ -2609,11 +2231,6 @@ async fn send_after_handover(
   }
 }
 
-/// The id of the composer's suggestion option at `index`, for `aria-activedescendant`.
-fn suggestion_option_id(list_id: &str, index: usize) -> String {
-  format!("{list_id}-{index}")
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -2624,37 +2241,6 @@ mod tests {
     assert_eq!(edited_name("scan.png", "image/png"), "scan.png");
     assert_eq!(edited_name("photo", "image/jpeg"), "photo.jpg");
     assert_eq!(edited_name(".jpeg", "image/jpeg"), "picture.jpg");
-  }
-
-  #[test]
-  fn emoji_suggestions_insert_the_emoji_in_the_skin_tone() {
-    let found = emoji_suggestions("poo", SkinTone::Default, &[]);
-    assert_eq!(found.first().map(|item| item.insert.as_str()), Some("💩"));
-    assert_eq!(found.first().map(|item| item.label.as_str()), Some("💩 :hankey:"));
-    assert!(found.len() <= MAX_SUGGESTIONS);
-    let waves = emoji_suggestions("wave", SkinTone::Medium, &[]);
-    assert_eq!(waves.first().map(|item| item.insert.as_str()), Some("👋🏽"));
-    assert!(emoji_suggestions("nothing_like_this", SkinTone::Default, &[]).is_empty());
-  }
-
-  #[test]
-  fn recently_used_emoji_come_first_newest_first_and_the_rest_keep_their_order() {
-    let plain = emoji_suggestions("smile", SkinTone::Default, &[]);
-    assert!(plain.len() >= 3, "the catalog has several smile emoji");
-    let last = plain.last().map(|item| item.insert.clone()).unwrap_or_default();
-    let middle = plain[1].insert.clone();
-    let recent = vec![last.clone(), middle.clone()];
-    let ranked = emoji_suggestions("smile", SkinTone::Default, &recent);
-    let inserts: Vec<&str> = ranked.iter().map(|item| item.insert.as_str()).collect();
-    assert_eq!(&inserts[..2], [last.as_str(), middle.as_str()]);
-    // Everything else stays in the catalog's order.
-    let rest: Vec<&str> = inserts[2..].to_vec();
-    let expected: Vec<&str> = plain
-      .iter()
-      .map(|item| item.insert.as_str())
-      .filter(|insert| *insert != last && *insert != middle)
-      .collect();
-    assert_eq!(rest, expected[..rest.len()]);
   }
 
   #[test]
@@ -2687,24 +2273,6 @@ mod tests {
       Some(file("sent.txt"))
     );
     assert_eq!(attachments.get_untracked(), vec![reading("kept.txt")]);
-  }
-
-  #[test]
-  fn the_selection_stays_while_the_list_is_unchanged() {
-    let shown = vec![suggestion("/shrug [text]"), suggestion("/shortcuts")];
-    assert!(
-      is_same_list(&shown, &shown.clone()),
-      "arrow keys refresh the same list"
-    );
-    assert!(
-      !is_same_list(&shown, &shown[..1]),
-      "a narrower query starts at the top"
-    );
-    assert!(!is_same_list(
-      &shown,
-      &[suggestion("/settings"), suggestion("/shortcuts")]
-    ));
-    assert!(!is_same_list(&[], &shown));
   }
 
   mod draft_restore {
@@ -2765,17 +2333,6 @@ mod tests {
       assert!(!save.take_due(first), "a later edit restarted the pause");
       assert!(save.take_due(second));
       assert!(!save.take_due(second), "stored once");
-    }
-  }
-
-  fn suggestion(label: &str) -> Suggestion {
-    Suggestion {
-      insert: label.trim_start_matches('/').into(),
-      label: label.into(),
-      detail: String::new(),
-      person: None,
-      maybe_custom: None,
-      is_exact: false,
     }
   }
 
