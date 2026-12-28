@@ -1,29 +1,6 @@
 //! MLS groups per conversation: creation, signed membership changes with rebase on conflict,
 //! welcomes, and processing the server's ordered MLS queue (e2ee.md §4, §4.6).
 
-mod meeting_chat;
-
-mod dm_setup;
-
-mod additions;
-
-mod queue;
-
-mod commit;
-
-pub use self::dm_setup::{DmSetupStatus, dm_setup_status};
-pub(super) use self::meeting_chat::group_info_published_key;
-pub(crate) use self::queue::{BacklogReads, MlsProgress};
-mod history_keys;
-
-mod welcome;
-
-mod authority;
-
-mod rejoin;
-
-use self::dm_setup::{DmSetupRecord, dm_setup_key};
-pub(crate) use self::rejoin::rejoin_key;
 use std::collections::BTreeSet;
 
 use teamcraft_crypto::membership::{MembershipAction, SignedMembershipChange};
@@ -34,6 +11,7 @@ use teamcraft_proto::{
   IdempotencyKey, MlsMessageId, MlsMessageResponse, SpaceId, UserId,
 };
 
+use self::dm_setup::{DmSetupRecord, dm_setup_key};
 use super::Client;
 use crate::api::{ApiError, ServerApi};
 use crate::convert;
@@ -41,6 +19,21 @@ use crate::error::CoreError;
 use crate::records;
 use crate::store::{LocalStore, Table};
 use crate::trust::PinnedDirectory;
+
+mod additions;
+mod authority;
+mod commit;
+mod dm_setup;
+mod history_keys;
+mod meeting_chat;
+mod queue;
+mod rejoin;
+mod welcome;
+
+pub use self::dm_setup::{DmSetupStatus, dm_setup_status};
+pub(super) use self::meeting_chat::group_info_published_key;
+pub(crate) use self::queue::{BacklogReads, MlsProgress};
+pub(crate) use self::rejoin::rejoin_key;
 
 /// Who signs a membership change this device commits.
 #[derive(Clone, Debug)]
