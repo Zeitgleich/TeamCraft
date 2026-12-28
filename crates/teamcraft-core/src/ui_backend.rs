@@ -2908,7 +2908,6 @@ mod tests {
   use crate::store::MemoryStore;
   use teamcraft_client_api::model::PENDING_ID_BIT;
   use teamcraft_client_api::model::Reaction;
-  use teamcraft_client_api::model::SidebarCategory;
   use teamcraft_proto::ConversationVisibility;
 
   #[test]
@@ -3537,6 +3536,7 @@ mod tests {
   async fn commands_reach_the_server() {
     use crate::api::ServerApi;
     use crate::api::fake::FakeServer;
+    use teamcraft_client_api::model::SidebarCategory;
 
     let server = FakeServer::new();
     let api = server.add_user("Alice");
