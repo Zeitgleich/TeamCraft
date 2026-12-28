@@ -18,6 +18,11 @@
   border-bottom-color: transparent;
 }
 
+/* With a line below the title the header grows, so the title sits as high as on the other pages. */
+.page-view .panel-header:has(.panel-subtitle) {
+  min-height: 76px;
+}
+
 .page-view .panel-title h1 {
   font-size: var(--text-2xl);
   letter-spacing: var(--tracking-2xl);
@@ -90,7 +95,7 @@
   background: none;
   color: inherit;
   text-align: start;
-  transition: background-color 120ms ease-out;
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
 
 .page-row-main:active {
@@ -328,7 +333,6 @@
   font-size: var(--text-xs);
   letter-spacing: var(--tracking-xs);
   font-weight: var(--weight-semibold);
-  text-transform: uppercase;
 }
 
 .meetings-hero-title {

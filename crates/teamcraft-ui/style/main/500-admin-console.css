@@ -29,8 +29,7 @@
   background: var(--surface-2);
   color: var(--text-muted);
   font-size: var(--text-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--tracking-xs);
   text-align: start;
 }
 .badge-small { margin-inline-start: 4px; }

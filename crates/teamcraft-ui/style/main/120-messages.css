@@ -296,7 +296,7 @@ button.mention-link:hover { filter: brightness(.95); }
 button.mention-link:active { opacity: .7; }
 
 .mention-group {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
 }
 
 .mention-me {
@@ -371,7 +371,7 @@ button.mention-link:active { opacity: .7; }
   font-size: var(--text-xs);
   line-height: 1.35;
   opacity: 0;
-  transition: opacity 120ms ease-out;
+  transition: opacity var(--dur-fast) var(--ease-out);
   transition-delay: 0ms;
   pointer-events: none;
 }
@@ -432,7 +432,7 @@ button.mention-link:active { opacity: .7; }
 }
 
 .reaction-popover-title {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   font-size: var(--text-xs);
 }
 
@@ -605,7 +605,7 @@ button.mention-link:active { opacity: .7; }
 }
 
 .call-tile-title {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
 }
 
 .call-tile-detail {

@@ -677,7 +677,7 @@
 
 .save-bar.is-dirty .save-status {
   color: var(--text);
-  font-weight: 500;
+  font-weight: var(--weight-medium);
 }
 
 .save-bar.is-saved .save-status {
@@ -787,7 +787,7 @@
 }
 
 .last-admin-name {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
 }
 

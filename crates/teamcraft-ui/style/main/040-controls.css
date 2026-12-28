@@ -61,6 +61,25 @@
   }
 }
 
+/* A bare file input: the browser's button in the look of the others. */
+input[type="file"]::file-selector-button {
+  min-height: 32px;
+  margin-inline-end: var(--space-2);
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  input[type="file"]::file-selector-button:hover {
+    background: var(--surface-2);
+  }
+}
+
 /* Button words sit on the button's optical middle: the font's line box keeps room above the capitals
    for accents, which left them visibly low next to their icon. Browsers without `text-box` keep
    the line box as before. */
@@ -162,7 +181,7 @@ select.input {
 .badge {
   font-size: var(--text-2xs);
   font-weight: var(--weight-bold);
-  letter-spacing: 0.04em;
+  letter-spacing: var(--tracking-2xs);
   padding: 1px 5px;
   border-radius: var(--radius-xs);
   background: var(--surface-3);

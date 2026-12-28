@@ -242,11 +242,10 @@ ol.md-list {
 
 .menu-heading {
   margin: 2px 14px 4px;
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   font-weight: var(--weight-bold);
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: var(--tracking-xs);
 }
 
 /* Link dialog, between toolbar and text. */

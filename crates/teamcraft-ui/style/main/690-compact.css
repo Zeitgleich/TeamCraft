@@ -342,6 +342,15 @@
   padding: 0 var(--space-1) 0 var(--space-1);
 }
 
+/* Icon buttons bring their own space to the edge; a title or a segmented control doesn't. */
+:root[data-layout="compact"] .panel-header:has(> .panel-title:first-child) {
+  padding-left: var(--space-4);
+}
+
+:root[data-layout="compact"] .panel-header:has(> .segmented:last-child) {
+  padding-right: var(--space-4);
+}
+
 :root[data-layout="compact"] .channel-header .header-main > :not(.header-identity):not(.compact-back),
 :root[data-layout="compact"] .channel-header .header-actions > .header-btn:not(.compact-keep) {
   display: none;

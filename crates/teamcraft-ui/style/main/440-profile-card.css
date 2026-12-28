@@ -141,7 +141,6 @@
   font-size: var(--text-xs);
   letter-spacing: var(--tracking-xs);
   font-weight: var(--weight-semibold);
-  text-transform: uppercase;
 }
 
 .profile-shared {
