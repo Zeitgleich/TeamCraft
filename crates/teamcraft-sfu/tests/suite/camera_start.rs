@@ -23,28 +23,22 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use teamcraft_media::audio_io::AudioSource;
-use teamcraft_media::bwe::BweConfig;
-use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent};
-use teamcraft_media::call_native::{NativeCall, NativeCallConfig};
+use teamcraft_media::call_engine::CallEngineEvent;
+use teamcraft_media::call_native::NativeCall;
 use teamcraft_media::picture_check::{PictureContent, picture_content};
 use teamcraft_media::uplink_layers::UplinkPolicy;
-use teamcraft_media::video::{VideoFrame, VideoResolution, simulcast_layers};
+use teamcraft_media::video::{VideoFrame, simulcast_layers};
 use teamcraft_media::video_capture::{CaptureError, CaptureFormat, FrameSender, VideoCapture, test_pattern};
 use teamcraft_media::video_pipeline::{VideoSendConfig, preferred_encoders};
-use teamcraft_proto::{AudioCodec, DeviceId, MediaCapabilities, VideoCodec, VideoTrackKind};
-use teamcraft_sfu::auth::DevTokenVerifier;
-use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
+use teamcraft_proto::VideoTrackKind;
 use tokio::net::UdpSocket;
-use wtransport::Identity;
 
+use crate::common::busy_camera::HD;
+use crate::common::client::join_with_voice;
 use crate::common::relay::relay_per_client;
+use crate::common::secured::wait_until_secured;
+use crate::common::sfu::{RunningSfu, start_sfu};
 
-const HD: VideoResolution = VideoResolution {
-  width: 1280,
-  height: 720,
-};
 const FRAMERATE: u8 = 30;
 /// How long the camera takes to its first picture: a MacBook or iPhone camera takes about this
 /// long, and the call has answered the publication by then.
@@ -60,11 +54,14 @@ const STEP_DEADLINE: Duration = Duration::from_secs(10);
 /// through. The viewer gets the pictures, and the camera isn't given up on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_camera_turned_on_after_a_lossy_moment_reaches_the_viewer() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let relay = UplinkRelay::start(sfu).await;
-  let mut presenter = join(relay.address, certificate_hash, 1, 2).await;
-  let mut viewer = join(sfu, certificate_hash, 2, 1).await;
+  let mut presenter = join_with_voice(relay.address, certificate_hash, 1, &[2]).await;
+  let mut viewer = join_with_voice(sfu, certificate_hash, 2, &[1]).await;
   wait_until_secured(&mut presenter).await;
   wait_until_secured(&mut viewer).await;
 
@@ -117,15 +114,18 @@ async fn a_camera_turned_on_after_a_lossy_moment_reaches_the_viewer() {
 /// joins: its first pictures are dropped, and the viewer still gets pictures at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_camera_turned_on_before_the_other_side_joins_reaches_it() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
-  let mut presenter = join(sfu, certificate_hash, 1, 2).await;
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut presenter = join_with_voice(sfu, certificate_hash, 1, &[2]).await;
   let first_picture = presenter
     .start_video_checked(camera_config(WarmingCamera::default()))
     .await
     .unwrap();
   let checked = tokio::spawn(first_picture.wait());
-  let mut viewer = join(sfu, certificate_hash, 2, 1).await;
+  let mut viewer = join_with_voice(sfu, certificate_hash, 2, &[1]).await;
   let watched = watch_camera(&mut presenter, &mut viewer).await;
   let first = tokio::time::timeout(STEP_DEADLINE, checked)
     .await
@@ -308,66 +308,4 @@ async fn wait_for_estimate(call: &mut NativeCall, is_wanted: impl Fn(u32, u8) ->
       return bps;
     }
   }
-}
-
-async fn wait_until_secured(call: &mut NativeCall) {
-  let deadline = tokio::time::Instant::now() + STEP_DEADLINE;
-  loop {
-    assert!(
-      tokio::time::Instant::now() < deadline,
-      "the call was never secured"
-    );
-    if let Ok(Some(CallEngineEvent::Secured { .. })) =
-      tokio::time::timeout(Duration::from_millis(50), call.next_event()).await
-    {
-      return;
-    }
-  }
-}
-
-async fn join(sfu: SocketAddr, certificate_hash: [u8; 32], device: i64, other: i64) -> NativeCall {
-  let engine = CallEngineConfig {
-    user_id: id(device),
-    device_id: id(device),
-    capabilities: MediaCapabilities {
-      audio_codecs: vec![AudioCodec::Opus],
-      video_encoders: vec![VideoCodec::H264],
-      video_decoders: vec![VideoCodec::H264],
-      max_simulcast_layers: 3,
-      max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-      video_features: Vec::new(),
-      audio_features: Vec::new(),
-    },
-    bwe: BweConfig::default(),
-  };
-  let sfu_url = format!("https://{sfu}{CALL_PATH}");
-  let mut config = NativeCallConfig::new(sfu_url, format!("dev:14:{device}:{device}"), engine);
-  config.maybe_certificate_hash = Some(certificate_hash);
-  config.maybe_trusted_roster = Some(vec![id::<DeviceId>(other)]);
-  // The call's sound: what the uplink estimate measures before the camera goes on.
-  config.source = AudioSource::Tone {
-    frequency_hz: 440.0,
-    amplitude: 0.3,
-  };
-  NativeCall::join(config).await.unwrap()
-}
-
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn id<T: std::str::FromStr>(raw: i64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

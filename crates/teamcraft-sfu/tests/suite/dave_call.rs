@@ -23,14 +23,13 @@ use teamcraft_proto::{
   DeviceId, ErrorCode, MediaCapabilities,
 };
 use teamcraft_sfu::{
-  auth::DevTokenVerifier,
-  config::SfuConfig,
   ids::{dave_call_id, dave_participant_id, device_id_from_dave},
-  server::{CALL_PATH, Sfu},
   signaling::{read_message, write_message},
 };
 use tokio::sync::{Barrier, Notify, mpsc};
-use wtransport::{ClientConfig, Connection, Endpoint, Identity, tls::Sha256Digest};
+use wtransport::Connection;
+
+use crate::common::sfu::{RunningSfu, connect, start_sfu};
 
 const CALL_ID: u64 = 42;
 const FRAMES_PER_SENDER: u32 = 50;
@@ -64,7 +63,11 @@ async fn call_with_mixed_address_families() {
 
 #[tokio::test]
 async fn invalid_join_token_is_rejected() {
-  let (port, certificate_hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let connection = connect(SocketAddr::new(V6, port), certificate_hash).await;
   let (mut send, mut recv) = connection.open_bi().await.unwrap().await.unwrap();
   write_message(
@@ -91,7 +94,11 @@ async fn invalid_join_token_is_rejected() {
 /// event numbering.
 #[tokio::test]
 async fn a_ping_is_answered_without_taking_an_event_number() {
-  let (port, certificate_hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let connection = connect(SocketAddr::new(V4, port), certificate_hash).await;
   let (mut send, mut recv) = connection.open_bi().await.unwrap().await.unwrap();
   let token = format!("dev:{CALL_ID}:{id}:{id}", id = device(9));
@@ -162,7 +169,11 @@ async fn a_ping_is_answered_without_taking_an_event_number() {
 
 /// Runs one call; `client_ips[i]` is the SFU address participant `i` connects to.
 async fn run_call(client_ips: [IpAddr; 4]) {
-  let (port, certificate_hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let start = Instant::now();
   let ready = Arc::new(Barrier::new(PARTICIPANTS.len()));
 
@@ -171,7 +182,6 @@ async fn run_call(client_ips: [IpAddr; 4]) {
     .zip(client_ips)
     .map(|(&(id, level_dbov), ip)| {
       let ready = Arc::clone(&ready);
-      let certificate_hash = certificate_hash.clone();
       tokio::spawn(run_client(
         SocketAddr::new(ip, port),
         certificate_hash,
@@ -276,23 +286,9 @@ struct ClientState {
   maybe_awaited_transition: Option<DaveTransitionId>,
 }
 
-/// Starts an SFU on a dual-stack `[::]` socket with an ephemeral port.
-async fn start_sfu() -> (u16, Sha256Digest) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = sfu.certificate_hash();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
 async fn run_client(
   addr: SocketAddr,
-  certificate_hash: Sha256Digest,
+  certificate_hash: [u8; 32],
   participant_id: DeviceId,
   level_dbov: u8,
   ready: Arc<Barrier>,
@@ -419,18 +415,6 @@ async fn run_client(
     privacy_code,
     active_speakers,
   }
-}
-
-async fn connect(addr: SocketAddr, certificate_hash: Sha256Digest) -> Connection {
-  let config = ClientConfig::builder()
-    .with_bind_default()
-    .with_server_certificate_hashes([certificate_hash])
-    .build();
-  let endpoint = Endpoint::client(config).unwrap();
-  endpoint
-    .connect(format!("https://{addr}{CALL_PATH}"))
-    .await
-    .unwrap()
 }
 
 fn handle_event(

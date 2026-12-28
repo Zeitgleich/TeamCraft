@@ -3,7 +3,7 @@
 // clippy.toml only relaxes these lints inside #[test] functions; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::Ipv6Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,13 +13,13 @@ use teamcraft_media::call_native::{NativeCall, NativeCallConfig, NativeCallError
 use teamcraft_proto::{
   CallId, ErrorCode, Id, MediaCapabilities, SfuControlAction, SfuControlRequest, Snowflake, UserId,
 };
-use teamcraft_sfu::auth::{DevTokenVerifier, JoinGrant};
+use teamcraft_sfu::auth::JoinGrant;
 use teamcraft_sfu::config::SfuConfig;
 use teamcraft_sfu::control::{CONTROL_PATH, control_router};
 use teamcraft_sfu::reporting::ParticipantReporter;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
 use tokio::sync::mpsc;
-use wtransport::Identity;
+
+use crate::common::sfu::{RunningSfu, bind_sfu, sfu_url};
 
 const CALL: i64 = 31;
 const TOKEN: &str = "test-registration-token";
@@ -29,7 +29,8 @@ const CONNECT_ATTEMPTS: usize = 2;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn host_mutes_locks_removes_and_ends() {
-  let (port, hash, control_url, mut left) = start_sfu().await;
+  let (sfu, control_url, mut left) = start_sfu().await;
+  let (port, hash) = (sfu.port, sfu.certificate_hash);
   let mut host = join(port, hash, HOST).await;
   let mut guest = join(port, hash, 2).await;
   wait_for(&mut guest, |event| {
@@ -199,33 +200,23 @@ fn join_config(port: u16, certificate_hash: [u8; 32], id: i64) -> NativeCallConf
     capabilities: MediaCapabilities::default(),
     bwe: BweConfig::default(),
   };
-  let sfu_url = format!("https://[::1]:{port}{CALL_PATH}");
+  let sfu_url = sfu_url(port);
   let mut config = NativeCallConfig::new(sfu_url, format!("dev:{CALL}:{id}:{}", id + 100), engine);
   config.maybe_certificate_hash = Some(certificate_hash);
   config
 }
 
-/// The SFU, its certificate hash, the control URL and the users it reports as left.
-async fn start_sfu() -> (u16, [u8; 32], String, mpsc::UnboundedReceiver<UserId>) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
+/// An SFU, the URL of its control endpoint and the users it reports as gone.
+async fn start_sfu() -> (RunningSfu, String, mpsc::UnboundedReceiver<UserId>) {
   let (left_tx, left_rx) = mpsc::unbounded_channel();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier))
-    .unwrap()
-    .with_reporter(Arc::new(LeftReporter(left_tx)));
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  let router = control_router(sfu.control(), TOKEN);
+  let sfu = RunningSfu::run(bind_sfu(SfuConfig::default()).with_reporter(Arc::new(LeftReporter(left_tx))));
+  let router = control_router(sfu.control.clone(), TOKEN);
   let listener = tokio::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0))
     .await
     .unwrap();
   let control_url = format!("http://{}{CONTROL_PATH}", listener.local_addr().unwrap());
   tokio::spawn(async move { axum::serve(listener, router).await });
-  tokio::spawn(sfu.run());
-  (port, certificate_hash, control_url, left_rx)
+  (sfu, control_url, left_rx)
 }
 
 /// Forwards the users the SFU reports as left; the room is gone after its last one.

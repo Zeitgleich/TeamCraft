@@ -5,22 +5,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{
-  collections::HashMap,
-  net::{Ipv6Addr, SocketAddr},
   sync::{Arc, Mutex},
   time::Duration,
 };
 
-use rand_core::OsRng;
-use teamcraft_crypto::{
-  identity::{DeviceKeyPair, IdentityKeyPair},
-  ids::{DeviceId as CryptoDeviceId, UserId as CryptoUserId},
-};
 use teamcraft_media::{
   audio_device::AudioDeviceError,
   audio_io::{AudioDeviceChoice, AudioDeviceId, AudioSink, AudioSource, sine_tone},
   bwe::BweConfig,
-  call_auth::{CallKeyAuthenticator, DeviceCallKeyAuthenticator},
   call_engine::{CallEngineConfig, CallEngineEvent},
   call_native::{NativeCall, NativeCallConfig, NativeCallError},
   datagram::SimulcastLayer,
@@ -29,12 +21,12 @@ use teamcraft_media::{
   video::{EncodedVideoFrame, VideoResolution, simulcast_layers},
 };
 use teamcraft_proto::{AudioCodec, DeviceId, MediaCapabilities, MediaStreamId, VideoCodec, VideoTrackKind};
-use teamcraft_sfu::{
-  auth::DevTokenVerifier,
-  config::SfuConfig,
-  server::{CALL_PATH, Sfu},
+
+use crate::common::{
+  client::id_of,
+  devices::{authenticators, one_per_user},
+  sfu::{RunningSfu, sfu_url, start_sfu},
 };
-use wtransport::Identity;
 
 const CALL_ID: u64 = 11;
 const DEVICES: [u64; 3] = [1, 2, 3];
@@ -44,8 +36,12 @@ const CONVERGENCE_LIMIT: Duration = Duration::from_secs(30);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn headless_clients_hear_each_other_through_the_sfu() {
-  let (port, certificate_hash) = start_sfu().await;
-  let mut authenticators = authenticators();
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut authenticators = authenticators(one_per_user(DEVICES));
   let mut calls = Vec::new();
   for (index, device) in DEVICES.into_iter().enumerate() {
     let roster: Vec<DeviceId> = DEVICES
@@ -59,10 +55,7 @@ async fn headless_clients_hear_each_other_through_the_sfu() {
       capabilities: MediaCapabilities::default(),
       bwe: BweConfig::default(),
     };
-    let sfu_url = format!(
-      "https://{}{CALL_PATH}",
-      SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-    );
+    let sfu_url = sfu_url(port);
     let mut config = NativeCallConfig::new(sfu_url, format!("dev:{CALL_ID}:{device}:{device}"), engine);
     config.maybe_certificate_hash = Some(certificate_hash);
     config.source = AudioSource::Tone {
@@ -123,14 +116,18 @@ async fn headless_clients_hear_each_other_through_the_sfu() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn audio_switches_mid_call_and_a_missing_device_keeps_the_old_one() {
-  let (port, certificate_hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let engine = CallEngineConfig {
     user_id: id_of(9),
     device_id: id_of(9),
     capabilities: MediaCapabilities::default(),
     bwe: BweConfig::default(),
   };
-  let sfu_url = format!("https://[::1]:{port}{CALL_PATH}");
+  let sfu_url = sfu_url(port);
   let mut config = NativeCallConfig::new(sfu_url, "dev:12:9:9".into(), engine);
   config.maybe_certificate_hash = Some(certificate_hash);
   let call = NativeCall::join(config).await.unwrap();
@@ -163,14 +160,18 @@ async fn audio_switches_mid_call_and_a_missing_device_keeps_the_old_one() {
 /// join as joined and end right after, without a word to the user.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_whose_audio_cannot_start_fails_its_join() {
-  let (port, certificate_hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let engine = CallEngineConfig {
     user_id: id_of(8),
     device_id: id_of(8),
     capabilities: MediaCapabilities::default(),
     bwe: BweConfig::default(),
   };
-  let sfu_url = format!("https://[::1]:{port}{CALL_PATH}");
+  let sfu_url = sfu_url(port);
   let mut config = NativeCallConfig::new(sfu_url, "dev:13:8:8".into(), engine);
   config.maybe_certificate_hash = Some(certificate_hash);
   config.opus.bitrate_bps = 0;
@@ -181,14 +182,18 @@ async fn a_call_whose_audio_cannot_start_fails_its_join() {
 /// #986: switching the microphone mid-call keeps it muted; it sends once unmuted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_audio_switch_mid_call_keeps_the_microphone_muted() {
-  let (port, certificate_hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let engine = CallEngineConfig {
     user_id: id_of(9),
     device_id: id_of(9),
     capabilities: MediaCapabilities::default(),
     bwe: BweConfig::default(),
   };
-  let sfu_url = format!("https://[::1]:{port}{CALL_PATH}");
+  let sfu_url = sfu_url(port);
   let mut config = NativeCallConfig::new(sfu_url, "dev:12:9:9".into(), engine);
   config.maybe_certificate_hash = Some(certificate_hash);
   config.is_muted_at_start = true;
@@ -216,8 +221,12 @@ async fn an_audio_switch_mid_call_keeps_the_microphone_muted() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn screen_share_reaches_a_subscriber_through_the_sfu() {
-  let (port, certificate_hash) = start_sfu().await;
-  let mut authenticators = authenticators();
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut authenticators = authenticators(one_per_user(DEVICES));
   let [presenter_device, viewer_device] = [1u64, 2];
   let mut calls = Vec::new();
   for (device, other) in [
@@ -238,7 +247,7 @@ async fn screen_share_reaches_a_subscriber_through_the_sfu() {
       },
       bwe: BweConfig::default(),
     };
-    let sfu_url = format!("https://[::1]:{port}{CALL_PATH}");
+    let sfu_url = sfu_url(port);
     let mut config = NativeCallConfig::new(sfu_url, format!("dev:13:{device}:{device}"), engine);
     config.maybe_certificate_hash = Some(certificate_hash);
     config.maybe_trusted_roster = Some(vec![id_of(other)]);
@@ -316,8 +325,12 @@ async fn screen_share_reaches_a_subscriber_through_the_sfu() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shared_screen_sound_reaches_the_others_while_the_microphone_is_muted() {
-  let (port, certificate_hash) = start_sfu().await;
-  let mut authenticators = authenticators();
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut authenticators = authenticators(one_per_user(DEVICES));
   let [presenter_device, listener_device] = [1u64, 2];
   let mut calls = Vec::new();
   for (device, other) in [
@@ -330,7 +343,7 @@ async fn shared_screen_sound_reaches_the_others_while_the_microphone_is_muted() 
       capabilities: MediaCapabilities::default(),
       bwe: BweConfig::default(),
     };
-    let sfu_url = format!("https://[::1]:{port}{CALL_PATH}");
+    let sfu_url = sfu_url(port);
     let mut config = NativeCallConfig::new(sfu_url, format!("dev:14:{device}:{device}"), engine);
     config.maybe_certificate_hash = Some(certificate_hash);
     config.maybe_trusted_roster = Some(vec![id_of(other)]);
@@ -428,51 +441,4 @@ fn screen_frame(index: u32) -> Vec<u8> {
   let mut data = index.to_be_bytes().to_vec();
   data.extend((0..4000u32).map(|i| (i.wrapping_mul(31) ^ index) as u8));
   data
-}
-
-/// One identity per device; every client trusts all device certificates of the call.
-fn authenticators() -> HashMap<u64, Arc<dyn CallKeyAuthenticator>> {
-  let mut key_pairs = Vec::new();
-  let mut verified = HashMap::new();
-  for device in DEVICES {
-    let identity = IdentityKeyPair::generate(&mut OsRng);
-    let user = CryptoUserId::new(1000 + device);
-    let key_pair = DeviceKeyPair::generate(user, CryptoDeviceId::new(device), &mut OsRng);
-    let certificate = identity.certify_device(user, &key_pair.public_keys()).unwrap();
-    verified.insert(
-      id_of::<DeviceId>(device),
-      certificate.verify(&identity.public_key()).unwrap(),
-    );
-    key_pairs.push((device, key_pair));
-  }
-  key_pairs
-    .into_iter()
-    .map(|(device, key_pair)| {
-      let authenticator: Arc<dyn CallKeyAuthenticator> = Arc::new(DeviceCallKeyAuthenticator::new(
-        Arc::new(key_pair),
-        verified.clone(),
-      ));
-      (device, authenticator)
-    })
-    .collect()
-}
-
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn id_of<T: std::str::FromStr>(raw: u64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

@@ -10,7 +10,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fmt::Write as _;
-use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,9 +18,11 @@ use teamcraft_media::video::simulcast_layers;
 use teamcraft_media::video_pipeline::{VideoSendConfig, software_encoders};
 use teamcraft_proto::VideoTrackKind;
 
-use crate::bandwidth_limits::{join, start_sfu, wait_until_secured};
 use crate::common::busy_camera::{BusyCamera, FRAMERATE};
+use crate::common::client::join_with_voice;
 use crate::common::relay::Relay;
+use crate::common::secured::wait_until_secured;
+use crate::common::sfu::{RunningSfu, start_sfu};
 
 /// The uplink: a steady 64 kbit/s, from the join on.
 const UPLINK_BPS: u64 = 64_000;
@@ -34,13 +35,16 @@ const TURNS: u32 = 4;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "measurement: prints a timeline, takes about a minute"]
 async fn measure_voice_and_camera_on_a_thin_uplink() {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let start = Instant::now();
   let relay = Relay::start(sfu, start);
   relay.to_sfu.set_limit(Some(UPLINK_BPS));
-  let mut presenter = join(relay.address, certificate_hash, 1, &[2]).await;
-  let mut viewer = join(sfu, certificate_hash, 2, &[1]).await;
+  let mut presenter = join_with_voice(relay.address, certificate_hash, 1, &[2]).await;
+  let mut viewer = join_with_voice(sfu, certificate_hash, 2, &[1]).await;
   wait_until_secured(&mut presenter).await;
   wait_until_secured(&mut viewer).await;
   presenter.set_muted(true);

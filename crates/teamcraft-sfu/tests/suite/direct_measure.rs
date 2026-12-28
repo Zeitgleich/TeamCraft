@@ -23,7 +23,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{
-  collections::HashMap,
   fmt::Write as _,
   net::{Ipv6Addr, SocketAddr},
   path::PathBuf,
@@ -40,16 +39,10 @@ use teamcraft_crypto::{
 use teamcraft_media::{
   audio_io::{AudioSink, AudioSource},
   bwe::BweConfig,
-  call_auth::{CallKeyAuthenticator, DeviceCallKeyAuthenticator},
   call_engine::{CallEngineConfig, CallEngineEvent},
   call_native::{DirectPathConfig, NativeCall, NativeCallConfig},
-  video::{VideoResolution, simulcast_layers},
-  video_capture::{CaptureFormat, TestPatternCapture},
-  video_pipeline::{VideoSendConfig, software_encoders},
 };
-use teamcraft_proto::{
-  AudioCodec, CallPeerStanding, DeviceId, DirectMediaPolicy, MediaCapabilities, VideoCodec, VideoTrackKind,
-};
+use teamcraft_proto::{CallPeerStanding, DeviceId, DirectMediaPolicy, MediaCapabilities};
 use teamcraft_sfu::{
   auth::DevTokenVerifier,
   config::SfuConfig,
@@ -57,6 +50,11 @@ use teamcraft_sfu::{
   server::{Sfu, SfuControl},
 };
 use wtransport::Identity;
+
+use crate::common::{
+  client::{h264_capabilities, id_of, test_pattern_camera},
+  devices::{TestDevice, authenticators},
+};
 
 const CALL_ID: u64 = 1270;
 const DEVICES: [u64; 2] = [1, 2];
@@ -131,15 +129,7 @@ async fn run_client(dir: &std::path::Path, device: u64, secs: u64) {
   let is_direct_allowed = std::env::var("MEASURE_DIRECT").as_deref() == Ok("1");
   let has_video = std::env::var("MEASURE_VIDEO").as_deref() == Ok("1");
   let capabilities = if has_video {
-    MediaCapabilities {
-      audio_codecs: vec![AudioCodec::Opus],
-      video_encoders: vec![VideoCodec::H264],
-      video_decoders: vec![VideoCodec::H264],
-      max_simulcast_layers: 3,
-      max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-      video_features: Vec::new(),
-      audio_features: Vec::new(),
-    }
+    h264_capabilities()
   } else {
     MediaCapabilities::default()
   };
@@ -173,7 +163,7 @@ async fn run_client(dir: &std::path::Path, device: u64, secs: u64) {
       .map(|id| id_of(*id))
       .collect(),
   );
-  config.maybe_authenticator = authenticators().remove(&device);
+  config.maybe_authenticator = authenticators(devices()).remove(&device);
   config.maybe_direct = Some(DirectPathConfig {
     policy: DirectMediaPolicy::default(),
     does_user_allow: is_direct_allowed,
@@ -185,7 +175,7 @@ async fn run_client(dir: &std::path::Path, device: u64, secs: u64) {
   });
   let mut call = NativeCall::join(config).await.unwrap();
   if has_video && device == DEVICES[0] {
-    call.start_video(camera_config()).await.unwrap();
+    call.start_video(test_pattern_camera()).await.unwrap();
   }
   // Pictures decoded in the current second, and the width of the last one.
   let pictures: Arc<Mutex<(u32, u32)>> = Arc::default();
@@ -233,59 +223,23 @@ async fn run_client(dir: &std::path::Path, device: u64, secs: u64) {
   call.leave().await.unwrap();
 }
 
-/// A 720p test pattern in three simulcast layers, as a camera.
-fn camera_config() -> VideoSendConfig {
-  let resolution = VideoResolution {
-    width: 1280,
-    height: 720,
-  };
-  VideoSendConfig {
-    maybe_layer_plan: None,
-    kind: VideoTrackKind::Camera,
-    capture: Box::new(TestPatternCapture::new(CaptureFormat {
-      resolution,
-      framerate: 30,
-    })),
-    layers: simulcast_layers(resolution, 30, 1_500_000, 3),
-    encoders: software_encoders(),
-    maybe_filter: None,
-    maybe_picture_tap: None,
-    maybe_idle_refresh: None,
-    maybe_screen_profile: None,
-  }
-}
-
-/// The same identities in every process: fixed secrets, test only.
-fn authenticators() -> HashMap<u64, Arc<dyn CallKeyAuthenticator>> {
-  let mut key_pairs = Vec::new();
-  let mut verified = HashMap::new();
-  for device in DEVICES {
+/// The devices with fixed keys: each runs in a process of its own and has to know the other's.
+fn devices() -> [TestDevice; 2] {
+  DEVICES.map(|device| {
     let seed = u8::try_from(device).unwrap();
-    let identity = IdentityKeyPair::from_secret(&SymmetricKey::from_bytes([10 + seed; 32]));
     let user = CryptoUserId::new(1000 + device);
-    let key_pair = DeviceKeyPair::from_secrets(
+    TestDevice {
+      device,
       user,
-      CryptoDeviceId::new(device),
-      &SymmetricKey::from_bytes([20 + seed; 32]),
-      &SymmetricKey::from_bytes([30 + seed; 32]),
-    );
-    let certificate = identity.certify_device(user, &key_pair.public_keys()).unwrap();
-    verified.insert(
-      id_of::<DeviceId>(device),
-      certificate.verify(&identity.public_key()).unwrap(),
-    );
-    key_pairs.push((device, key_pair));
-  }
-  key_pairs
-    .into_iter()
-    .map(|(device, key_pair)| {
-      let authenticator: Arc<dyn CallKeyAuthenticator> = Arc::new(DeviceCallKeyAuthenticator::new(
-        Arc::new(key_pair),
-        verified.clone(),
-      ));
-      (device, authenticator)
-    })
-    .collect()
+      identity: IdentityKeyPair::from_secret(&SymmetricKey::from_bytes([10 + seed; 32])),
+      key_pair: DeviceKeyPair::from_secrets(
+        user,
+        CryptoDeviceId::new(device),
+        &SymmetricKey::from_bytes([20 + seed; 32]),
+        &SymmetricKey::from_bytes([30 + seed; 32]),
+      ),
+    }
+  })
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -298,11 +252,4 @@ fn unhex(text: &str) -> [u8; 32] {
     .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
     .collect();
   bytes.try_into().unwrap()
-}
-
-fn id_of<T: std::str::FromStr>(raw: u64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

@@ -5,8 +5,6 @@
 // clippy.toml only relaxes these lints inside #[test] functions; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::net::{Ipv6Addr, SocketAddr};
-use std::sync::Arc;
 use std::time::Duration;
 
 use teamcraft_media::audio_io::{AudioSink, AudioSource};
@@ -14,10 +12,10 @@ use teamcraft_media::bwe::BweConfig;
 use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent};
 use teamcraft_media::call_native::{NativeCall, NativeCallConfig};
 use teamcraft_proto::{DeviceId, MediaCapabilities, UserId};
-use teamcraft_sfu::auth::DevTokenVerifier;
 use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
-use wtransport::Identity;
+
+use crate::common::client::id_of;
+use crate::common::sfu::{RunningSfu, sfu_url, start_sfu};
 
 const CALL_ID: u64 = 51;
 const ALICE: u64 = 1;
@@ -28,7 +26,11 @@ const BOB_DEVICE: u64 = 21;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_second_device_of_one_account_joins_without_dropping_the_first() {
-  let (port, hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash: hash,
+    ..
+  } = start_sfu();
   let mut laptop = join(port, hash, ALICE, ALICE_LAPTOP).await;
   let mut bob = join(port, hash, BOB, BOB_DEVICE).await;
   wait_for(&mut laptop, |event| {
@@ -83,7 +85,11 @@ async fn a_second_device_of_one_account_joins_without_dropping_the_first() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn moving_the_call_here_closes_only_the_accounts_other_devices() {
-  let (port, hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash: hash,
+    ..
+  } = start_sfu();
   let mut laptop = join(port, hash, ALICE, ALICE_LAPTOP).await;
   let mut bob = join(port, hash, BOB, BOB_DEVICE).await;
   wait_for(&mut laptop, |event| {
@@ -131,7 +137,11 @@ async fn moving_the_call_here_closes_only_the_accounts_other_devices() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn others_see_who_muted_also_when_they_join_later() {
-  let (port, hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash: hash,
+    ..
+  } = start_sfu();
   let mut laptop = join(port, hash, ALICE, ALICE_LAPTOP).await;
   let mut bob = join(port, hash, BOB, BOB_DEVICE).await;
   wait_for(&mut laptop, |event| {
@@ -163,7 +173,11 @@ async fn others_see_who_muted_also_when_they_join_later() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_flood_of_mute_toggles_is_not_relayed_to_everybody() {
-  let (port, hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash: hash,
+    ..
+  } = start_sfu();
   let mut laptop = join(port, hash, ALICE, ALICE_LAPTOP).await;
   let mut bob = join(port, hash, BOB, BOB_DEVICE).await;
   wait_for(&mut laptop, |event| {
@@ -230,31 +244,4 @@ async fn collect(call: &mut NativeCall, duration: Duration) -> Vec<CallEngineEve
     }
   }
   events
-}
-
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn sfu_url(port: u16) -> String {
-  format!(
-    "https://{}{CALL_PATH}",
-    SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-  )
-}
-
-fn id_of<T: std::str::FromStr>(raw: u64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

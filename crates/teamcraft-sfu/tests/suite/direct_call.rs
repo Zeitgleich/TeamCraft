@@ -18,17 +18,13 @@
 
 use std::{
   collections::HashMap,
-  net::{Ipv6Addr, SocketAddr, UdpSocket},
+  net::UdpSocket,
   sync::{Arc, Mutex},
   time::Duration,
 };
 
-use rand_core::OsRng;
 use teamcraft_client_api::video_stats::{MediaPath, ReceivedVideoStats, SentVideoStats, VideoTrackStats};
-use teamcraft_crypto::{
-  identity::{DeviceKeyPair, IdentityKeyPair, VerifiedDevice},
-  ids::{DeviceId as CryptoDeviceId, UserId as CryptoUserId},
-};
+use teamcraft_crypto::identity::VerifiedDevice;
 use teamcraft_media::{
   audio_frame::opus_packet_samples,
   audio_io::{AudioSink, AudioSource},
@@ -39,20 +35,14 @@ use teamcraft_media::{
     DirectPathConfig, DirectPathTrust, NativeCall, NativeCallConfig, RefreshedTrust, TrustFuture, TrustSource,
   },
   call_resilience::ResilienceConfig,
-  video::{VideoResolution, simulcast_layers},
-  video_capture::{CaptureFormat, TestPatternCapture},
-  video_pipeline::{VideoSendConfig, software_encoders},
 };
-use teamcraft_proto::{
-  AudioCodec, CallPeerStanding, DeviceId, DirectMediaPolicy, MediaCapabilities, VideoCodec, VideoTrackKind,
-};
-use teamcraft_sfu::{
-  auth::DevTokenVerifier,
-  config::SfuConfig,
-  server::{CALL_PATH, Sfu, SfuControl},
-};
-use wtransport::Identity;
+use teamcraft_proto::{CallPeerStanding, DeviceId, DirectMediaPolicy, MediaCapabilities, VideoTrackKind};
 
+use crate::common::{
+  client::{h264_capabilities, id_of, test_pattern_camera},
+  devices::{SignerAndTrust, one_per_user, signers},
+  sfu::{RunningSfu, sfu_url, start_sfu},
+};
 use crate::{
   direct_measure::forwarded_bytes,
   sfu_restart::{self, SfuFront, SfuProcess},
@@ -73,7 +63,11 @@ async fn two_members_move_their_audio_to_a_direct_path_and_still_hear_each_other
     eprintln!("no network interface with a route: nothing to connect directly over");
     return;
   }
-  let (port, certificate_hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let mut calls = join_both(port, certificate_hash, |_| CallPeerStanding::Member, audio_only()).await;
 
   let rtt = wait_for_path(&calls[0], true).await;
@@ -100,7 +94,11 @@ async fn an_outsider_never_goes_direct_and_the_setting_off_goes_back_through_the
     return;
   }
   // Device 2 is a guest to device 1: the default policy keeps the pair on the SFU.
-  let (port, certificate_hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let calls = join_both(
     port,
     certificate_hash,
@@ -122,7 +120,11 @@ async fn an_outsider_never_goes_direct_and_the_setting_off_goes_back_through_the
     call.leave().await.unwrap();
   }
 
-  let (port, certificate_hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let mut calls = join_both(port, certificate_hash, |_| CallPeerStanding::Member, audio_only()).await;
   wait_for_path(&calls[0], true).await;
   calls[0].set_direct_connections(false);
@@ -148,11 +150,22 @@ async fn a_camera_goes_over_the_direct_path_and_the_viewer_decodes_it() {
     eprintln!("no network interface with a route: nothing to connect directly over");
     return;
   }
-  let (port, certificate_hash, sfu) = start_sfu_with_control().await;
-  let mut calls = join_both(port, certificate_hash, |_| CallPeerStanding::Member, with_video()).await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    control: sfu,
+    ..
+  } = start_sfu();
+  let mut calls = join_both(
+    port,
+    certificate_hash,
+    |_| CallPeerStanding::Member,
+    h264_capabilities(),
+  )
+  .await;
   wait_for_path(&calls[0], true).await;
   wait_for_path(&calls[1], true).await;
-  calls[0].start_video(camera_config()).await.unwrap();
+  calls[0].start_video(test_pattern_camera()).await.unwrap();
 
   let decoded = watch_camera_of(&mut calls[1], id_of(1)).await;
   // Pictures start once the direct layer's keyframe arrives; then they keep coming.
@@ -256,7 +269,11 @@ async fn a_device_added_mid_call_goes_direct_once_the_refresh_places_it() {
     eprintln!("no network interface with a route: nothing to connect directly over");
     return;
   }
-  let (port, certificate_hash) = start_sfu().await;
+  let RunningSfu {
+    port,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let calls = join_both_with(
     port,
     certificate_hash,
@@ -325,9 +342,9 @@ async fn join_both_with(
   certificate_hash: [u8; 32],
   standing: impl Fn(u64) -> CallPeerStanding,
   capabilities: MediaCapabilities,
-  tweak: impl Fn(u64, &mut NativeCallConfig, &HashMap<u64, AuthenticatorParts>),
+  tweak: impl Fn(u64, &mut NativeCallConfig, &HashMap<u64, SignerAndTrust>),
 ) -> Vec<NativeCall> {
-  let parts = authenticator_parts();
+  let parts = signers(one_per_user(DEVICES));
   let mut calls = Vec::new();
   for (index, device) in DEVICES.into_iter().enumerate() {
     let engine = CallEngineConfig {
@@ -336,10 +353,7 @@ async fn join_both_with(
       capabilities: capabilities.clone(),
       bwe: BweConfig::default(),
     };
-    let sfu_url = format!(
-      "https://{}{CALL_PATH}",
-      SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-    );
+    let sfu_url = sfu_url(port);
     let mut config = NativeCallConfig::new(sfu_url, format!("dev:{CALL_ID}:{device}:{device}"), engine);
     config.maybe_certificate_hash = Some(certificate_hash);
     config.source = AudioSource::Tone {
@@ -404,40 +418,6 @@ async fn path(call: &NativeCall) -> Option<MediaPath> {
 
 fn audio_only() -> MediaCapabilities {
   MediaCapabilities::default()
-}
-
-fn with_video() -> MediaCapabilities {
-  MediaCapabilities {
-    audio_codecs: vec![AudioCodec::Opus],
-    video_encoders: vec![VideoCodec::H264],
-    video_decoders: vec![VideoCodec::H264],
-    max_simulcast_layers: 3,
-    max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-    video_features: Vec::new(),
-    audio_features: Vec::new(),
-  }
-}
-
-/// A 720p test pattern in three simulcast layers.
-fn camera_config() -> VideoSendConfig {
-  let resolution = VideoResolution {
-    width: 1280,
-    height: 720,
-  };
-  VideoSendConfig {
-    maybe_layer_plan: None,
-    kind: VideoTrackKind::Camera,
-    capture: Box::new(TestPatternCapture::new(CaptureFormat {
-      resolution,
-      framerate: 30,
-    })),
-    layers: simulcast_layers(resolution, 30, 1_500_000, 3),
-    encoders: software_encoders(),
-    maybe_filter: None,
-    maybe_picture_tap: None,
-    maybe_idle_refresh: None,
-    maybe_screen_profile: None,
-  }
 }
 
 /// Watches the camera of `presenter` once it is announced; returns the count of decoded pictures.
@@ -566,57 +546,4 @@ fn quick_loss_detection() -> ResilienceConfig {
     going_away_spread: Duration::from_millis(200),
     ..ResilienceConfig::default()
   }
-}
-
-/// A device's signer and the verified certificates it trusts.
-type AuthenticatorParts = (Arc<dyn CallBindingSigner>, HashMap<DeviceId, VerifiedDevice>);
-
-/// One identity per device; every client trusts both device certificates.
-fn authenticator_parts() -> HashMap<u64, AuthenticatorParts> {
-  let mut key_pairs = Vec::new();
-  let mut verified = HashMap::new();
-  for device in DEVICES {
-    let identity = IdentityKeyPair::generate(&mut OsRng);
-    let user = CryptoUserId::new(1000 + device);
-    let key_pair = DeviceKeyPair::generate(user, CryptoDeviceId::new(device), &mut OsRng);
-    let certificate = identity.certify_device(user, &key_pair.public_keys()).unwrap();
-    verified.insert(
-      id_of::<DeviceId>(device),
-      certificate.verify(&identity.public_key()).unwrap(),
-    );
-    key_pairs.push((device, key_pair));
-  }
-  key_pairs
-    .into_iter()
-    .map(|(device, key_pair)| {
-      let signer: Arc<dyn CallBindingSigner> = Arc::new(key_pair);
-      (device, (signer, verified.clone()))
-    })
-    .collect()
-}
-
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let (port, certificate_hash, _) = start_sfu_with_control().await;
-  (port, certificate_hash)
-}
-
-async fn start_sfu_with_control() -> (u16, [u8; 32], SfuControl) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  let control = sfu.control();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash, control)
-}
-
-fn id_of<T: std::str::FromStr>(raw: u64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

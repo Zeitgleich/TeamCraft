@@ -32,26 +32,22 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use teamcraft_media::audio_io::AudioSource;
-use teamcraft_media::bwe::BweConfig;
-use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent};
-use teamcraft_media::call_native::{NativeCall, NativeCallConfig};
+use teamcraft_media::call_engine::CallEngineEvent;
+use teamcraft_media::call_native::NativeCall;
 use teamcraft_media::video::{VideoFrame, VideoResolution, simulcast_layers};
 use teamcraft_media::video_codec::{EncodedPicture, VideoCodecError, VideoEncoder};
 use teamcraft_media::video_pipeline::{EncoderFactory, VideoSendConfig, software_encoders};
-use teamcraft_proto::{AudioCodec, DeviceId, MediaCapabilities, VideoCodec, VideoTrackKind};
-use teamcraft_sfu::auth::DevTokenVerifier;
-use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
-use wtransport::Identity;
+use teamcraft_proto::{VideoCodec, VideoTrackKind};
 
 use crate::common::busy_camera::{BusyCamera, FRAMERATE, HD};
+use crate::common::client::join_with_voice;
 use crate::common::relay::Relay;
+use crate::common::secured::wait_until_secured;
+use crate::common::sfu::{RunningSfu, start_sfu};
 
 /// The desktop's camera of a 720p camera: three layers from 1.5 Mbit/s (apps/desktop's
 /// `camera_layers`), at the busy camera's size and rate.
@@ -95,8 +91,6 @@ const MAX_PICTURE_AGE_AFTER_DROP: Duration = Duration::from_secs(4);
 /// sends and the SFU asks for: on a loaded machine the viewer's pictures come late out of QUIC's
 /// send buffer and its decoder's queue).
 const FINAL_STRETCH: Duration = Duration::from_secs(3);
-/// Bounds the steps before the camera starts (securing).
-const STEP_DEADLINE: Duration = Duration::from_secs(10);
 /// How much longer than its duration a step may last while the presenter's video is held for
 /// its voice: the hold has to end by then (judged by [`Timeline::is_held_at_the_end`]).
 const MAX_HOLD: Duration = Duration::from_secs(30);
@@ -272,8 +266,11 @@ struct Encoded {
 
 /// Runs a camera call with `limited` following `steps`.
 async fn run(limited: Limited, steps: &[(Option<u64>, Duration)]) -> Timeline {
-  let (port, certificate_hash) = start_sfu().await;
-  let sfu = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port);
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let start = Instant::now();
   let relay = Relay::start(sfu, start);
   let (presenter_address, first_viewer_address) = match limited {
@@ -289,13 +286,13 @@ async fn run(limited: Limited, steps: &[(Option<u64>, Duration)]) -> Timeline {
     Limited::ViewerDownlink => 2,
   };
   let others: Vec<i64> = (2..2 + viewer_count).collect();
-  let mut presenter = join(presenter_address, certificate_hash, 1, &others).await;
+  let mut presenter = join_with_voice(presenter_address, certificate_hash, 1, &others).await;
   let mut viewers = Vec::new();
   for (index, device) in others.iter().enumerate() {
     let address = if index == 0 { first_viewer_address } else { sfu };
     let mut roster: Vec<i64> = others.iter().copied().filter(|other| other != device).collect();
     roster.push(1);
-    viewers.push(join(address, certificate_hash, *device, &roster).await);
+    viewers.push(join_with_voice(address, certificate_hash, *device, &roster).await);
   }
   wait_until_secured(&mut presenter).await;
   for viewer in &mut viewers {
@@ -974,70 +971,4 @@ fn luma_psnr(source: &VideoFrame, decoded: &VideoFrame) -> f64 {
     .sum();
   let mse = squared_error as f64 / a.len() as f64;
   10.0 * (255.0f64.powi(2) / mse.max(1e-9)).log10()
-}
-
-pub(crate) async fn wait_until_secured(call: &mut NativeCall) {
-  let deadline = tokio::time::Instant::now() + STEP_DEADLINE;
-  loop {
-    assert!(
-      tokio::time::Instant::now() < deadline,
-      "the call was never secured"
-    );
-    if let Ok(Some(CallEngineEvent::Secured { .. })) =
-      tokio::time::timeout(Duration::from_millis(50), call.next_event()).await
-    {
-      return;
-    }
-  }
-}
-
-pub(crate) async fn join(
-  sfu: SocketAddr,
-  certificate_hash: [u8; 32],
-  device: i64,
-  others: &[i64],
-) -> NativeCall {
-  let engine = CallEngineConfig {
-    user_id: id(device),
-    device_id: id(device),
-    capabilities: MediaCapabilities {
-      audio_codecs: vec![AudioCodec::Opus],
-      video_encoders: vec![VideoCodec::H264],
-      video_decoders: vec![VideoCodec::H264],
-      max_simulcast_layers: 3,
-      max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-      video_features: Vec::new(),
-      audio_features: Vec::new(),
-    },
-    bwe: BweConfig::default(),
-  };
-  let sfu_url = format!("https://{sfu}{CALL_PATH}");
-  let mut config = NativeCallConfig::new(sfu_url, format!("dev:14:{device}:{device}"), engine);
-  config.maybe_certificate_hash = Some(certificate_hash);
-  config.maybe_trusted_roster = Some(others.iter().map(|other| id::<DeviceId>(*other)).collect());
-  config.source = AudioSource::Tone {
-    frequency_hz: 440.0,
-    amplitude: 0.3,
-  };
-  NativeCall::join(config).await.unwrap()
-}
-
-pub(crate) async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn id<T: std::str::FromStr>(raw: i64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }

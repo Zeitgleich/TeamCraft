@@ -7,7 +7,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::{Ipv6Addr, SocketAddr};
-use std::sync::Arc;
 use std::time::Duration;
 
 use teamcraft_media::datagram::{DatagramHeader, MediaDatagram, SimulcastLayer, StreamId};
@@ -18,12 +17,12 @@ use teamcraft_proto::{
   Base64Bytes, CallClientMessage, CallEvent, CallServerMessage, DaveTransitionMode, DirectPathMedia,
   ErrorCode, MediaCapabilities,
 };
-use teamcraft_sfu::auth::DevTokenVerifier;
 use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
 use teamcraft_sfu::signaling::{read_message, write_message};
 use wtransport::error::ConnectionError;
-use wtransport::{ClientConfig, Connection, Endpoint, Identity, RecvStream, SendStream};
+use wtransport::{ClientConfig, Connection, Endpoint, RecvStream, SendStream};
+
+use crate::common::sfu::{RunningSfu, bind_sfu, call_url, connect, sfu_url, start_sfu};
 
 const CALL_ID: u64 = 127;
 const ALICE: u64 = 1;
@@ -35,7 +34,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 /// The SFU answers with the address and port the connection came from, and closes.
 #[tokio::test]
 async fn reflect_answers_the_address_the_connection_came_from() {
-  let sfu = start_sfu().await;
+  let sfu = start_sfu();
   let mut alice = Session::join(&sfu, ALICE).await;
   let secret = alice.audio_secret().await;
   let (endpoint, connection) = connect_with_endpoint(&sfu).await;
@@ -61,21 +60,14 @@ async fn reflect_answers_the_address_the_connection_came_from() {
 /// to the same address: without a NAT in between, both reflections agree.
 #[tokio::test]
 async fn the_second_port_reflects_the_same_socket_alike() {
-  let sfu = start_sfu_with_reflect_port().await;
+  let (sfu, reflect) = start_sfu_with_reflect_port();
   let mut alice = Session::join(&sfu, ALICE).await;
   let (secret, maybe_port) = alice.audio_secret_and_port().await;
   let reflect_port = maybe_port.expect("the second port is told");
-  assert_eq!(Some(reflect_port), sfu.maybe_reflect.map(|addr| addr.port()));
+  assert_eq!(reflect_port, reflect.port());
   let (endpoint, first) = connect_with_endpoint(&sfu).await;
   let to_first = reflect_on(&first, secret.clone()).await;
-  let second_sfu = RunningSfu {
-    address: SocketAddr::new(sfu.address.ip(), reflect_port),
-    ..sfu
-  };
-  let second = endpoint
-    .connect(format!("https://{}{CALL_PATH}", second_sfu.address))
-    .await
-    .unwrap();
+  let second = endpoint.connect(sfu_url(reflect_port)).await.unwrap();
   let to_second = reflect_on(&second, secret).await;
   assert_eq!(to_first, to_second);
   assert_eq!(to_first.port(), endpoint.local_addr().unwrap().port());
@@ -84,12 +76,8 @@ async fn the_second_port_reflects_the_same_socket_alike() {
 /// The second port answers nothing but `reflect`: a join there is refused.
 #[tokio::test]
 async fn the_second_port_refuses_a_join() {
-  let sfu = start_sfu_with_reflect_port().await;
-  let second_sfu = RunningSfu {
-    address: sfu.maybe_reflect.unwrap(),
-    ..sfu
-  };
-  let connection = connect(&second_sfu).await;
+  let (sfu, reflect) = start_sfu_with_reflect_port();
+  let connection = connect(reflect, sfu.certificate_hash).await;
   let (mut send, mut recv) = connection.open_bi().await.unwrap().await.unwrap();
   let join = CallClientMessage::Join {
     maybe_dave_resume_epoch: None,
@@ -108,14 +96,14 @@ async fn the_second_port_refuses_a_join() {
 /// Without a second port, sessions are told none.
 #[tokio::test]
 async fn no_second_port_is_told_by_default() {
-  let sfu = start_sfu().await;
+  let sfu = start_sfu();
   let mut alice = Session::join(&sfu, ALICE).await;
   assert_eq!(alice.audio_secret_and_port().await.1, None);
 }
 
 #[tokio::test]
 async fn reflect_refuses_an_unknown_secret() {
-  let sfu = start_sfu().await;
+  let sfu = start_sfu();
   let (_endpoint, connection) = connect_with_endpoint(&sfu).await;
   let (mut send, mut recv) = connection.open_bi().await.unwrap().await.unwrap();
   write_message(
@@ -138,7 +126,7 @@ async fn reflect_refuses_an_unknown_secret() {
 /// comes back as soon as one of them reports it gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_voices_stop_only_while_both_report_a_direct_path() {
-  let sfu = start_sfu().await;
+  let sfu = start_sfu();
   let mut alice = Session::join(&sfu, ALICE).await;
   let mut bob = Session::join(&sfu, BOB).await;
   let datagram = audio_datagram(&alice.connection, alice.audio_stream_id);
@@ -214,18 +202,8 @@ async fn connect_with_endpoint(
     .with_server_certificate_hashes([sfu.certificate_hash.into()])
     .build();
   let endpoint = Endpoint::client(config).unwrap();
-  let connection = endpoint
-    .connect(format!("https://{}{CALL_PATH}", sfu.address))
-    .await
-    .unwrap();
+  let connection = endpoint.connect(call_url(sfu.address)).await.unwrap();
   (endpoint, connection)
-}
-
-#[derive(Clone, Copy)]
-struct RunningSfu {
-  address: SocketAddr,
-  certificate_hash: [u8; 32],
-  maybe_reflect: Option<SocketAddr>,
 }
 
 async fn reflect_on(connection: &Connection, secret: Base64Bytes) -> SocketAddr {
@@ -251,7 +229,7 @@ struct Session {
 
 impl Session {
   async fn join(sfu: &RunningSfu, device: u64) -> Self {
-    let connection = connect(sfu).await;
+    let connection = connect(sfu.address, sfu.certificate_hash).await;
     let (mut send, mut recv) = connection.open_bi().await.unwrap().await.unwrap();
     let join = CallClientMessage::Join {
       maybe_dave_resume_epoch: None,
@@ -300,49 +278,20 @@ impl Session {
   }
 }
 
-async fn start_sfu() -> RunningSfu {
-  start_sfu_with(None).await
-}
-
-async fn start_sfu_with_reflect_port() -> RunningSfu {
-  start_sfu_with(Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))).await
-}
-
-async fn start_sfu_with(maybe_reflect_bind_addr: Option<SocketAddr>) -> RunningSfu {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
-    maybe_reflect_bind_addr,
+/// An SFU with a second port that only reflects, and that port's address.
+fn start_sfu_with_reflect_port() -> (RunningSfu, SocketAddr) {
+  let sfu = bind_sfu(SfuConfig {
+    maybe_reflect_bind_addr: Some(SocketAddr::from((Ipv6Addr::LOCALHOST, 0))),
     ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let address = sfu.local_addr().unwrap();
-  let maybe_reflect = sfu.reflect_addr().unwrap();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  RunningSfu {
-    address,
-    certificate_hash,
-    maybe_reflect,
-  }
-}
-
-async fn connect(sfu: &RunningSfu) -> Connection {
-  let config = ClientConfig::builder()
-    .with_bind_default()
-    .with_server_certificate_hashes([sfu.certificate_hash.into()])
-    .build();
-  Endpoint::client(config)
-    .unwrap()
-    .connect(format!("https://{}{CALL_PATH}", sfu.address))
-    .await
-    .unwrap()
+  });
+  let reflect = sfu.reflect_addr().unwrap().unwrap();
+  (RunningSfu::run(sfu), reflect)
 }
 
 /// A second connection that names `secret` first; its streams stay open with it.
 #[allow(dead_code)]
 async fn attach(sfu: &RunningSfu, secret: Base64Bytes) -> (Connection, (SendStream, RecvStream)) {
-  let connection = connect(sfu).await;
+  let connection = connect(sfu.address, sfu.certificate_hash).await;
   let (mut send, recv) = connection.open_bi().await.unwrap().await.unwrap();
   write_message(&mut send, &CallClientMessage::AttachAudio { secret })
     .await

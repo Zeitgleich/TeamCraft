@@ -43,3 +43,16 @@ pub async fn wait_for_same_epoch(alice: &mut NativeCall, bob: &mut NativeCall) -
     .await
     .expect("the two clients were not secured on the same epoch")
 }
+
+/// Waits until the call is secured for the first time.
+pub async fn wait_until_secured(call: &mut NativeCall) {
+  let wait = async {
+    while !matches!(
+      call.next_event().await.expect("the call ended"),
+      CallEngineEvent::Secured { .. }
+    ) {}
+  };
+  tokio::time::timeout(Duration::from_secs(10), wait)
+    .await
+    .expect("the call was never secured");
+}

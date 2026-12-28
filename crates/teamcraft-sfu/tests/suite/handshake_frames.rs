@@ -10,19 +10,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::net::{Ipv6Addr, SocketAddr};
-use std::sync::Arc;
 use std::time::Duration;
 
-use teamcraft_sfu::auth::DevTokenVerifier;
-use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
+use teamcraft_sfu::server::CALL_PATH;
+use wtransport::ClientConfig;
 use wtransport::proto::bytes::BufferWriter;
 use wtransport::proto::frame::{Frame, FrameKind};
 use wtransport::proto::headers::Headers;
 use wtransport::proto::session::SessionRequest;
 use wtransport::proto::settings::Settings;
 use wtransport::quinn::{Connection, Endpoint};
-use wtransport::{ClientConfig, Identity};
+
+use crate::common::sfu::{RunningSfu, start_sfu};
 
 /// Gives the SFU time to read what was just sent. Too short only makes the test miss the bug: it
 /// can't fail a working handshake.
@@ -35,7 +34,11 @@ const DATAGRAM: [u8; 2] = [0, 0];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_settings_frame_arriving_byte_by_byte_does_not_break_the_handshake() {
-  let (address, certificate_hash) = start_sfu();
+  let RunningSfu {
+    address,
+    certificate_hash,
+    ..
+  } = start_sfu();
   let connection = connect(address, certificate_hash).await;
 
   let mut control = connection.open_uni().await.unwrap();
@@ -103,17 +106,4 @@ async fn connect(address: SocketAddr, certificate_hash: [u8; 32]) -> Connection 
   let mut endpoint = Endpoint::client(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))).unwrap();
   endpoint.set_default_client_config(config.quic_config().clone());
   endpoint.connect(address, "localhost").unwrap().await.unwrap()
-}
-
-fn start_sfu() -> (SocketAddr, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let address = SocketAddr::new(Ipv6Addr::LOCALHOST.into(), sfu.local_addr().unwrap().port());
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (address, certificate_hash)
 }

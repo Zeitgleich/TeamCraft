@@ -8,28 +8,21 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
-use std::net::{Ipv6Addr, SocketAddr};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use teamcraft_media::bwe::BweConfig;
-use teamcraft_media::call_engine::{CallEngineConfig, CallEngineEvent};
-use teamcraft_media::call_native::{NativeCall, NativeCallConfig};
+use teamcraft_media::call_engine::CallEngineEvent;
 use teamcraft_media::capture_convert::{PixelFormat, RawPicture};
 use teamcraft_media::picture_check::{PictureContent, PictureStats};
 use teamcraft_media::video::{VideoFrame, VideoResolution, screen_layers, simulcast_layers};
 use teamcraft_media::video_capture::{CaptureError, CaptureFormat, FrameSender, VideoCapture};
 use teamcraft_media::video_pipeline::{VideoSendConfig, software_encoders};
-use teamcraft_proto::{
-  AudioCodec, DeviceId, MediaCapabilities, ScreenContentMode, ScreenShareResolution, VideoCodec,
-  VideoTrackKind,
-};
-use teamcraft_sfu::auth::DevTokenVerifier;
-use teamcraft_sfu::config::SfuConfig;
-use teamcraft_sfu::server::{CALL_PATH, Sfu};
-use wtransport::Identity;
+use teamcraft_proto::{ScreenContentMode, ScreenShareResolution, VideoTrackKind};
+
+use crate::common::client::join;
+use crate::common::sfu::{RunningSfu, start_sfu};
 
 const SIZE: VideoResolution = VideoResolution {
   width: 640,
@@ -162,9 +155,13 @@ async fn check_content_arrives(
   layers: Vec<teamcraft_proto::VideoLayerInfo>,
   deadline: Duration,
 ) {
-  let (port, certificate_hash) = start_sfu().await;
-  let mut presenter = join(port, certificate_hash, 1, 2).await;
-  let mut viewer = join(port, certificate_hash, 2, 1).await;
+  let RunningSfu {
+    address: sfu,
+    certificate_hash,
+    ..
+  } = start_sfu();
+  let mut presenter = join(sfu, certificate_hash, 1, &[2]).await;
+  let mut viewer = join(sfu, certificate_hash, 2, &[1]).await;
   let config = VideoSendConfig {
     maybe_layer_plan: None,
     kind: kind.clone(),
@@ -409,49 +406,4 @@ fn luma_psnr(a: &VideoFrame, b: &VideoFrame) -> f64 {
     .sum::<f64>()
     / ya.len() as f64;
   10.0 * (255.0f64.powi(2) / mse.max(1e-9)).log10()
-}
-
-async fn join(port: u16, certificate_hash: [u8; 32], device: i64, other: i64) -> NativeCall {
-  let engine = CallEngineConfig {
-    user_id: id(device),
-    device_id: id(device),
-    capabilities: MediaCapabilities {
-      audio_codecs: vec![AudioCodec::Opus],
-      video_encoders: vec![VideoCodec::H264],
-      video_decoders: vec![VideoCodec::H264],
-      max_simulcast_layers: 3,
-      max_frame_fragments: teamcraft_proto::MAX_VIDEO_FRAME_FRAGMENTS,
-      video_features: Vec::new(),
-      audio_features: Vec::new(),
-    },
-    bwe: BweConfig::default(),
-  };
-  let sfu_url = format!(
-    "https://{}{CALL_PATH}",
-    SocketAddr::new(Ipv6Addr::LOCALHOST.into(), port)
-  );
-  let mut config = NativeCallConfig::new(sfu_url, format!("dev:14:{device}:{device}"), engine);
-  config.maybe_certificate_hash = Some(certificate_hash);
-  config.maybe_trusted_roster = Some(vec![id::<DeviceId>(other)]);
-  NativeCall::join(config).await.unwrap()
-}
-
-async fn start_sfu() -> (u16, [u8; 32]) {
-  let config = SfuConfig {
-    bind_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-    ..SfuConfig::default()
-  };
-  let identity = Identity::self_signed(["localhost", "127.0.0.1", "::1"]).unwrap();
-  let sfu = Sfu::bind(config, identity, Arc::new(DevTokenVerifier)).unwrap();
-  let port = sfu.local_addr().unwrap().port();
-  let certificate_hash = *sfu.certificate_hash().as_ref();
-  tokio::spawn(sfu.run());
-  (port, certificate_hash)
-}
-
-fn id<T: std::str::FromStr>(raw: i64) -> T
-where
-  T::Err: std::fmt::Debug,
-{
-  raw.to_string().parse().unwrap()
 }
