@@ -3,6 +3,7 @@ mod draft_files;
 mod files;
 mod send;
 mod suggestions;
+mod text;
 
 use leptos::html;
 use leptos::prelude::*;
@@ -14,11 +15,11 @@ use teamcraft_client_api::voice::RecordingStop;
 use teamcraft_proto::{ClientMessageId, DEFAULT_MAX_MENTIONS_PER_MESSAGE};
 
 use crate::areas::{Place, lazy_area};
-use crate::clock::{format_date_time, now_ms};
+use crate::clock::format_date_time;
 use crate::components::composer_commands::{self, CommandButton, Notice, NoticeEvent, Outcome};
 use crate::components::composer_editor;
 use crate::components::composer_toolbar::{
-  ActiveFormats, FormatAction, FormatToolbar, SendOptionsMenu, format_action_for, move_focus_vertical,
+  FormatAction, FormatToolbar, SendOptionsMenu, format_action_for, move_focus_vertical,
 };
 use crate::components::emoji_picker::EmojiPicker;
 use crate::components::file_drop::{DropContent, DroppedFiles, take_drop, transfer_files};
@@ -26,10 +27,9 @@ use crate::components::icons::{Icon, IconName};
 use crate::components::message_actions::QuoteThumbnail;
 use crate::components::scheduled_view::refusal_text;
 use crate::components::sheet::MenuSurface;
-use crate::components::typing_indicator::should_notify_typing;
 use crate::components::voice_bar::VoiceButton;
 use crate::composer_focus::{self, FocusSituation};
-use crate::editor_doc::{BlockFormat, InlineStyle};
+use crate::editor_doc::BlockFormat;
 use crate::feedback::PendingAction;
 use crate::i18n::use_i18n;
 use crate::keys::{PASTE_PLAIN, Platform, is_enter, t_with_shortcuts};
@@ -56,6 +56,7 @@ use self::draft::Draft;
 use self::files::{AttachedPictureEditor, AttachmentChips, Attachments, OutgoingFiles};
 use self::send::SendOptions;
 use self::suggestions::{SuggestionList, Suggestions};
+use self::text::ComposerText;
 
 /// How many of the newest messages ↑ searches for the user's last one.
 const EDIT_LAST_SCAN: usize = 50;
@@ -64,15 +65,6 @@ const ON_SCREEN_ROWS: usize = 3;
 
 /// `keyCode` of a key press the input method handles (all browsers report it while composing).
 const IME_KEY_CODE: u32 = 229;
-
-/// Inline styles the toolbar shows a pressed state for.
-const INLINE_STYLES: [InlineStyle; 5] = [
-  InlineStyle::Bold,
-  InlineStyle::Italic,
-  InlineStyle::Underline,
-  InlineStyle::Strike,
-  InlineStyle::Code,
-];
 
 /// A send that would notify many people and waits for a confirmation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,10 +172,6 @@ pub fn Composer(
       std::time::Duration::ZERO,
     );
   };
-  let show_formatting = Memo::new(move |_| state.settings.prefs.get().composer.show_formatting);
-  let active_formats = RwSignal::new(ActiveFormats::default());
-  // The editor's selection while a dialog, menu or picker has the focus.
-  let saved_selection = StoredValue::new_local(None::<web_sys::Range>);
   // The link dialog: what was selected when it opened, and its fields.
   let is_link_open = RwSignal::new(false);
   let link_original = StoredValue::new(String::new());
@@ -226,33 +214,15 @@ pub fn Composer(
   });
 
   let draft = Draft::new(state, conversation, maybe_thread, editor, is_empty);
-  let refresh_formats = move || {
-    if !show_formatting.get_untracked() {
-      return;
-    }
-    let Some(element) = editor.get_untracked() else {
-      return;
-    };
-    let mut formats = ActiveFormats {
-      block: composer_editor::block_format(&element),
-      is_bold_fixed: composer_editor::is_bold_fixed(&element),
-      ..ActiveFormats::default()
-    };
-    for style in INLINE_STYLES {
-      formats.set(style, composer_editor::is_inline_active(&element, style));
-    }
-    active_formats.set(formats);
-  };
-
-  let clear_editor = move || {
-    if let Some(element) = editor.get_untracked() {
-      composer_editor::clear(&element);
-    }
-    suggestions.close();
-    is_empty.set(true);
-    active_formats.set(ActiveFormats::default());
-    draft.clear();
-  };
+  let text = ComposerText::new(
+    state,
+    conversation,
+    maybe_thread,
+    editor,
+    is_empty,
+    draft,
+    suggestions,
+  );
 
   // A message with @channel or a group mention notifying many people waits here until the user
   // confirms.
@@ -261,8 +231,8 @@ pub fn Composer(
     let Some(element) = editor.get_untracked() else {
       return;
     };
-    let mut text = composer_editor::markdown(&element);
-    if text.trim().is_empty() && !attachments.has_files_untracked() {
+    let mut body = composer_editor::markdown(&element);
+    if body.trim().is_empty() && !attachments.has_files_untracked() {
       return;
     }
     // A file the server held too long is gone: the user decides, nothing goes out without it unsaid.
@@ -274,7 +244,7 @@ pub fn Composer(
     }
     // Slash commands run on the client; a command that sends something falls through to the send.
     if !attachments.has_files_untracked() {
-      match slash::parse(&text) {
+      match slash::parse(&body) {
         Parsed::Invalid(error) => {
           notice.set(Some(Notice::Text(composer_commands::explain_error(i18n, &error))));
           return;
@@ -282,8 +252,8 @@ pub fn Composer(
         Parsed::Command(command) => {
           let outcome = composer_commands::run(state, i18n, conversation, command);
           let sends = match outcome {
-            Outcome::Send(body) => {
-              text = body;
+            Outcome::Send(sent) => {
+              body = sent;
               notice.set(None);
               true
             },
@@ -301,24 +271,23 @@ pub fn Composer(
             },
           };
           if !sends {
-            clear_editor();
+            text.clear();
             state.write(|backend| backend.update_composer_link(conversation, maybe_thread, ""));
             return;
           }
         },
-        Parsed::Message(message) => text = message,
+        Parsed::Message(message) => body = message,
       }
     }
     if state.settings.prefs.get_untracked().composer.convert_emoticons {
-      text = crate::emoji::convert(&text);
+      body = crate::emoji::convert(&body);
     }
-    if !is_confirmed && let Some(large) = large_mention(state, conversation, &text) {
+    if !is_confirmed && let Some(large) = large_mention(state, conversation, &body) {
       pending_confirm.set(Some(large));
       return;
     }
     pending_confirm.set(None);
     let OutgoingFiles { ready: files, large } = attachments.take_for_send();
-    let body = text;
     // The core compares the text sent with the one its preview is for: a link changed in the last
     // pause goes out without a preview, never with one nobody saw (#2073).
     state.write(|backend| backend.update_composer_link(conversation, maybe_thread, &body));
@@ -337,13 +306,13 @@ pub fn Composer(
       state.write(|backend| backend.show_before_send(&mut message));
       leptos::task::spawn_local(async move {
         send_after_handover(state, message, handovers, |file_name| {
-          let text = i18n.t_with("composer-file-unstaged", &[("name", file_name)]);
-          attachments.upload_error.set_if_alive(Some(text));
+          let error = i18n.t_with("composer-file-unstaged", &[("name", file_name)]);
+          attachments.upload_error.set_if_alive(Some(error));
         })
         .await;
       });
     }
-    clear_editor();
+    text.clear();
     close_notice(NoticeEvent::Sent);
     options.reset();
     attachments.clear();
@@ -368,7 +337,7 @@ pub fn Composer(
       return;
     };
     is_send_menu_open.set(false);
-    let mut text = match slash::parse(&composer_editor::markdown(&element)) {
+    let mut body = match slash::parse(&composer_editor::markdown(&element)) {
       Parsed::Invalid(error) => {
         notice.set(Some(Notice::Text(composer_commands::explain_error(i18n, &error))));
         return;
@@ -380,11 +349,11 @@ pub fn Composer(
       Parsed::Message(message) => message,
     };
     if state.settings.prefs.get_untracked().composer.convert_emoticons {
-      text = crate::emoji::convert(&text);
+      body = crate::emoji::convert(&body);
     }
     let overview = state.read(|backend| backend.scheduled_overview());
     let refusals = ScheduleCheck {
-      body: &text,
+      body: &body,
       due_at,
       server_now: overview.server_now,
       waiting: overview.messages.len(),
@@ -395,7 +364,7 @@ pub fn Composer(
       notice.set(Some(Notice::Text(refusal_text(i18n, *refusal, &overview.policy))));
       return;
     }
-    if !is_confirmed && let Some(large) = large_mention(state, conversation, &text) {
+    if !is_confirmed && let Some(large) = large_mention(state, conversation, &body) {
       pending_schedule.set(Some(due_at));
       pending_confirm.set(Some(large));
       return;
@@ -404,20 +373,20 @@ pub fn Composer(
     pending_schedule.set(None);
     let id = schedule_attempt
       .get_value()
-      .filter(|(attempted, _)| *attempted == text)
+      .filter(|(attempted, _)| *attempted == body)
       .map_or_else(ClientMessageId::random, |(_, id)| id);
-    schedule_attempt.set_value(Some((text.clone(), id)));
-    state.write(|backend| backend.update_composer_link(conversation, maybe_thread, &text));
+    schedule_attempt.set_value(Some((body.clone(), id)));
+    state.write(|backend| backend.update_composer_link(conversation, maybe_thread, &body));
     let message = OutgoingMessage {
       maybe_client_message_id: Some(id),
-      ..options.message(text)
+      ..options.message(body)
     };
     // The server takes it or refuses it: the text stays here until it did.
     scheduling.run_and_then(
       || state.write(|backend| backend.schedule_message(message, due_at)),
       move || {
         schedule_attempt.set_value(None);
-        clear_editor();
+        text.clear();
         options.reset();
         let time = format_date_time(due_at, i18n.locale().tag());
         notice.set(Some(Notice::Text(
@@ -467,68 +436,13 @@ pub fn Composer(
     });
   };
 
-  // The others see that the user writes (#733), unless they turned that off (Settings > Privacy);
-  // not in the notes to self, where nobody else is.
-  let is_notes_to_self = untrack(|| {
-    state
-      .read(|backend| backend.conversation(conversation))
-      .is_some_and(|conv| conv.is_notes_to_self)
-  });
-  let last_typing_ms = StoredValue::new(None::<i64>);
-  let announce_typing = move || {
-    if is_notes_to_self
-      || !state
-        .settings
-        .prefs
-        .with_untracked(|prefs| prefs.privacy.share_typing)
-    {
-      return;
-    }
-    let now = now_ms();
-    if !should_notify_typing(is_empty.get_untracked(), now, last_typing_ms.get_value()) {
-      return;
-    }
-    last_typing_ms.set_value(Some(now));
-    // Changes nothing to read: no revision bump, as for the activity reports.
-    state.read(|backend| backend.notify_typing(conversation, maybe_thread));
-  };
-  let after_edit = move || {
-    if let Some(element) = editor.get_untracked() {
-      is_empty.set(composer_editor::is_blank(&element));
-    }
-    announce_typing();
-    draft.save();
-    refresh_formats();
-  };
-  // Text that goes in exactly as it is (a plain paste, dropped text). `insertText` fires `input` for
-  // each line, which must not run the typed-Markdown shortcuts on it.
-  let is_inserting_literal = StoredValue::new(false);
-  let insert_literal = move |text: &str| {
-    is_inserting_literal.set_value(true);
-    composer_editor::insert_text(text);
-    is_inserting_literal.set_value(false);
-    after_edit();
-    suggestions.refresh();
-  };
   // The key press being handled is "paste without formatting"; its `paste` event follows at once.
   let is_plain_paste = StoredValue::new(false);
-  // Toolbar buttons and shortcuts. A button that took the focus gives it back with the selection.
-  let focus_editor = move || {
-    let element = editor.get_untracked()?;
-    let is_focused = web_sys::window()
-      .and_then(|window| window.document())
-      .and_then(|document| document.active_element())
-      .is_some_and(|active| active == **element);
-    if !is_focused {
-      saved_selection.with_value(|range| composer_editor::restore_selection(&element, range.as_ref()));
-    }
-    Some(element)
-  };
   let open_link_dialog = move || {
-    let Some(element) = focus_editor() else {
+    let Some(element) = text.focus() else {
       return;
     };
-    saved_selection.set_value(composer_editor::save_selection(&element));
+    text.save_selection(&element);
     let selected = composer_editor::selected_text();
     let maybe_url = markdown::is_allowed_link(selected.trim()).then(|| selected.trim().to_owned());
     link_original.set_value(selected.clone());
@@ -547,7 +461,7 @@ pub fn Composer(
     });
   };
   let run_format = move |action: FormatAction| {
-    let Some(element) = focus_editor() else {
+    let Some(element) = text.focus() else {
       return;
     };
     match action {
@@ -559,7 +473,7 @@ pub fn Composer(
       },
       FormatAction::Table => composer_editor::insert_table(&element),
     }
-    after_edit();
+    text.after_edit();
   };
   let save_link = move || {
     let url = markdown::with_scheme(link_url.get_untracked().trim());
@@ -571,17 +485,17 @@ pub fn Composer(
     let Some(element) = editor.get_untracked() else {
       return;
     };
-    saved_selection.with_value(|range| composer_editor::restore_selection(&element, range.as_ref()));
+    text.restore_selection(&element);
     // An unchanged label keeps the selection's own formatting.
     let label = link_label.get_untracked();
     let keeps_selection = link_original.with_value(|original| !original.is_empty() && label == *original);
     composer_editor::insert_link(&url, if keeps_selection { "" } else { &label });
-    after_edit();
+    text.after_edit();
   };
   let close_link_dialog = move || {
     is_link_open.set(false);
     if let Some(element) = editor.get_untracked() {
-      saved_selection.with_value(|range| composer_editor::restore_selection(&element, range.as_ref()));
+      text.restore_selection(&element);
     }
   };
 
@@ -634,7 +548,7 @@ pub fn Composer(
       paste_plain_from_shell(state, i18n, move |maybe_text| match maybe_text {
         // Without text its files or picture attach, as with a normal paste.
         None => paste_from_shell(drop_zone, state, i18n),
-        Some(text) if editor.try_get_untracked().flatten().is_some() => insert_literal(&text),
+        Some(plain) if editor.try_get_untracked().flatten().is_some() => text.insert_literal(&plain),
         Some(_) => {},
       });
       return;
@@ -656,7 +570,7 @@ pub fn Composer(
       }
       return;
     }
-    if suggestions.handle_key(&ev, &key, after_edit) {
+    if suggestions.handle_key(&ev, &key, move || text.after_edit()) {
       return;
     }
     if let Some(action) = format_action_for(&ev) {
@@ -695,7 +609,7 @@ pub fn Composer(
       && composer_editor::leave_last_block(&element)
     {
       ev.prevent_default();
-      after_edit();
+      text.after_edit();
       return;
     }
     if key == "Backspace"
@@ -704,7 +618,7 @@ pub fn Composer(
       && composer_editor::leave_block_at_start(&element)
     {
       ev.prevent_default();
-      after_edit();
+      text.after_edit();
       return;
     }
     if key == "Tab"
@@ -713,7 +627,7 @@ pub fn Composer(
       && composer_editor::move_between_cells(&element, ev.shift_key())
     {
       ev.prevent_default();
-      after_edit();
+      text.after_edit();
       return;
     }
     if key != "Enter" {
@@ -732,12 +646,12 @@ pub fn Composer(
       send();
     } else if let Some(element) = editor.get_untracked() {
       composer_editor::new_line(&element);
-      after_edit();
+      text.after_edit();
     }
   };
 
   let on_input = move |ev: web_sys::Event| {
-    if is_inserting_literal.get_value() {
+    if text.is_inserting_literal() {
       return;
     }
     let Some(element) = editor.get_untracked() else {
@@ -751,10 +665,10 @@ pub fn Composer(
       if notice.with_untracked(|shown| matches!(shown, Some(Notice::Help))) {
         close_notice(NoticeEvent::Edited(&composer_editor::markdown(&element)));
       }
-      announce_typing();
+      text.announce_typing();
       draft.save();
       suggestions.refresh();
-      refresh_formats();
+      text.refresh_formats();
     };
     // Typed Markdown formats as it's typed; pastes and autocorrect insert text as it is.
     if let Some(input) = ev.dyn_ref::<web_sys::InputEvent>()
@@ -826,7 +740,7 @@ pub fn Composer(
       if !share.text.is_empty() {
         drop(element.focus());
         composer_editor::insert_text(&share.text);
-        after_edit();
+        text.after_edit();
       }
       attachments.add(share.files);
       attachments.add_from_shell(share.in_shell);
@@ -848,11 +762,11 @@ pub fn Composer(
       },
       DropContent::FromShell | DropContent::Unreadable => {},
       DropContent::NoFiles => {
-        if let (Ok(text), Some(element)) = (transfer.get_data("text/plain"), editor.get_untracked())
-          && !text.is_empty()
+        if let (Ok(dropped), Some(element)) = (transfer.get_data("text/plain"), editor.get_untracked())
+          && !dropped.is_empty()
         {
           drop(element.focus());
-          insert_literal(&text);
+          text.insert_literal(&dropped);
         }
       },
     }
@@ -880,9 +794,9 @@ pub fn Composer(
       maybe_html.as_deref(),
     );
     if is_plain_paste.get_value()
-      && let Some(text) = plain_paste_text(kind, &plain)
+      && let Some(plain) = plain_paste_text(kind, &plain)
     {
-      insert_literal(&text);
+      text.insert_literal(&plain);
       return;
     }
     match kind {
@@ -902,42 +816,19 @@ pub fn Composer(
     let url = plain.trim();
     let has_selection = !composer_editor::selected_text().is_empty();
     if composer_editor::block_format(&element) == BlockFormat::CodeBlock {
-      insert_literal(&plain);
+      text.insert_literal(&plain);
       return;
     } else if has_selection && markdown::is_allowed_link(url) {
       composer_editor::insert_link(url, "");
     } else {
       composer_editor::insert_blocks(&composer_editor::pasted_blocks(maybe_html.as_deref(), &plain));
     }
-    after_edit();
+    text.after_edit();
     suggestions.refresh();
   };
 
   let maybe_emoji_anchor = RwSignal::new_local(None::<web_sys::Element>);
   // The picker takes the focus; the saved selection puts the emoji where the caret was.
-  let insert_emoji = move |emoji: String| {
-    maybe_emoji_anchor.set(None);
-    let Some(element) = editor.get_untracked() else {
-      return;
-    };
-    saved_selection.with_value(|range| composer_editor::restore_selection(&element, range.as_ref()));
-    composer_editor::insert_text(&emoji);
-    after_edit();
-  };
-  // `@` and `/` buttons type the marker and open the picker, as typing it would.
-  let start_mention = move || {
-    let Some(element) = focus_editor() else {
-      return;
-    };
-    composer_editor::collapse_to_end();
-    let needs_space = composer_editor::caret_text(&element)
-      .is_some_and(|caret| caret.before.chars().last().is_some_and(|ch| !ch.is_whitespace()));
-    composer_editor::insert_text(if needs_space { " @" } else { "@" });
-    after_edit();
-    suggestions.refresh();
-  };
-  // The `/` button types the slash, and the suggestion list that opens is the help; pressed
-  // again it closes the list (and takes back its slash).
   // A press outside the composer closes its notice. Removed with the composer: a late event must
   // not reach its disposed signals.
   let composer_root = NodeRef::<html::Div>::new();
@@ -952,29 +843,6 @@ pub fn Composer(
     }
   });
   on_cleanup(move || outside_listener.remove());
-  let start_command = move || {
-    let Some(element) = focus_editor() else {
-      return;
-    };
-    match CommandButton::of(
-      composer_editor::is_blank(&element),
-      suggestions.is_command_list_open(),
-    ) {
-      CommandButton::Open => {
-        composer_editor::insert_text("/");
-        after_edit();
-        suggestions.refresh();
-      },
-      CommandButton::Close => {
-        suggestions.close();
-        if composer_editor::markdown(&element).trim() == "/" {
-          composer_editor::clear(&element);
-          after_edit();
-        }
-      },
-      CommandButton::Unavailable => {},
-    }
-  };
   let send_flags = move || {
     let mut flags = Vec::new();
     match options.priority.get() {
@@ -1102,10 +970,10 @@ pub fn Composer(
             .into_any(),
           })
         }}
-        <SuggestionList suggestions=suggestions on_accept=Callback::new(move |index| suggestions.accept(index, after_edit)) />
+        <SuggestionList suggestions=suggestions on_accept=Callback::new(move |index| suggestions.accept(index, move || text.after_edit())) />
         <div class="composer-box">
-          <Show when=move || show_formatting.get() fallback=|| ()>
-            <FormatToolbar active=active_formats on_action=Callback::new(run_format) />
+          <Show when=move || text.show_formatting.get() fallback=|| ()>
+            <FormatToolbar active=text.active_formats on_action=Callback::new(run_format) />
           </Show>
           {move || {
             is_link_open.get().then(|| {
@@ -1191,20 +1059,20 @@ pub fn Composer(
             on:input=on_input
             on:click=move |_| {
               suggestions.refresh();
-              refresh_formats();
+              text.refresh_formats();
             }
             on:keyup=move |ev| {
               if matches!(ev.key().as_str(), "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End") {
                 suggestions.refresh();
-                refresh_formats();
+                text.refresh_formats();
               }
             }
-            on:focus=move |_| refresh_formats()
+            on:focus=move |_| text.refresh_formats()
             on:blur=move |_| {
               // Also runs when the focused editor is removed with its view (#378): the composer may
               // already be disposed.
               if let Some(element) = editor.try_get_untracked().flatten() {
-                saved_selection.try_set_value(composer_editor::save_selection(&element));
+                text.save_selection(&element);
               }
             }
             on:paste=on_paste
@@ -1282,13 +1150,13 @@ pub fn Composer(
             <button
               type="button"
               class="icon-btn composer-format-toggle"
-              aria-pressed=move || show_formatting.get().to_string()
+              aria-pressed=move || text.show_formatting.get().to_string()
               aria-label=move || i18n.t("composer-format-toggle")
               title=move || i18n.t("composer-format-toggle")
               on:mousedown=|ev| ev.prevent_default()
               on:click=move |_| {
                 state.settings.prefs.update(|prefs| prefs.composer.show_formatting = !prefs.composer.show_formatting);
-                refresh_formats();
+                text.refresh_formats();
               }
             >
               <span aria-hidden="true">"Aa"</span>
@@ -1303,7 +1171,7 @@ pub fn Composer(
               on:mousedown=|ev| ev.prevent_default()
               on:click=move |ev| {
                 if let Some(element) = editor.get_untracked() {
-                  saved_selection.set_value(composer_editor::save_selection(&element));
+                  text.save_selection(&element);
                 }
                 maybe_emoji_anchor.set(Some(event_target::<web_sys::Element>(&ev)));
               }
@@ -1323,11 +1191,14 @@ pub fn Composer(
                         state.write(|backend| backend.post_sticker(conversation, maybe_thread, sticker, fallback));
                         maybe_emoji_anchor.set(None);
                       })
-                      on_pick=Callback::new(insert_emoji)
+                      on_pick=Callback::new(move |emoji: String| {
+                        maybe_emoji_anchor.set(None);
+                        text.insert_emoji(&emoji);
+                      })
                       on_close=Callback::new(move |()| {
                         maybe_emoji_anchor.set(None);
                         if let Some(element) = editor.get_untracked() {
-                          saved_selection.with_value(|range| composer_editor::restore_selection(&element, range.as_ref()));
+                          text.restore_selection(&element);
                         }
                       })
                     />
@@ -1340,7 +1211,7 @@ pub fn Composer(
               aria-label=move || i18n.t("composer-mention")
               title=move || i18n.t("composer-mention")
               on:mousedown=|ev| ev.prevent_default()
-              on:click=move |_| start_mention()
+              on:click=move |_| text.start_mention()
             >
               <Icon name=IconName::AtSign />
             </button>
@@ -1352,7 +1223,7 @@ pub fn Composer(
               aria-expanded=move || suggestions.is_command_list_open().to_string()
               prop:disabled=move || CommandButton::of(is_empty.get(), suggestions.is_command_list_open()) == CommandButton::Unavailable
               on:mousedown=|ev| ev.prevent_default()
-              on:click=move |_| start_command()
+              on:click=move |_| text.start_command()
             >
               <Icon name=IconName::Slash />
             </button>
@@ -1420,7 +1291,7 @@ pub fn Composer(
                   on_close=Callback::new(move |()| {
                     is_send_menu_open.set(false);
                     if let Some(element) = editor.get_untracked() {
-                      saved_selection.with_value(|range| composer_editor::restore_selection(&element, range.as_ref()));
+                      text.restore_selection(&element);
                     }
                   })
                 />
