@@ -41,6 +41,8 @@ mod custom_emoji;
 mod custom_status;
 mod data_export;
 mod dev_stack;
+#[cfg(feature = "ui")]
+mod device_link_host;
 mod devices;
 mod direct_uploads;
 mod disk_downloads;

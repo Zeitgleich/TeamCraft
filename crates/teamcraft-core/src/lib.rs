@@ -28,6 +28,8 @@ pub mod connection;
 pub mod count_hint;
 pub mod custom_emoji;
 pub mod device_activity;
+#[cfg(feature = "ui")]
+pub mod device_link_host;
 pub mod downloads;
 #[cfg(feature = "ui")]
 pub(crate) mod entry_tally;

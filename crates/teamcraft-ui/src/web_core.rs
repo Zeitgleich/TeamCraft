@@ -41,8 +41,8 @@ use teamcraft_client_api::data_export::{DataExportRequest, DataExportStatus};
 use teamcraft_client_api::model::{CanvasPresenceNote, Message, ThreadId};
 use teamcraft_client_api::remote::{
   AttachmentPriority, ChatAction, ChatAnswer, ChatQuery, ChatSnapshot, ContactKeys, CoreConnection,
-  CoreStatus, EnrollRequest, EnrollSecret, LinkRequestView, LinkStatus, MessageWindow, OrgRecoveryStatus,
-  PasskeyWire, PhoneLinkStatus, SecuritySnapshot, StoreHealth, StoreProblem,
+  CoreStatus, EnrollRequest, EnrollSecret, MessageWindow, OrgRecoveryStatus, PasskeyWire, SecuritySnapshot,
+  StoreHealth, StoreProblem,
 };
 use teamcraft_client_api::snapshot_changes::{SnapshotChanges, SnapshotCursor, ViewMoves};
 use teamcraft_core::api::dpop::DpopProver;
@@ -50,11 +50,11 @@ use teamcraft_core::api::{AccessTokenSource, ApiError, HttpServerApi, ServerApi}
 use teamcraft_core::canvas_presence::CanvasPresenceAnnouncer;
 use teamcraft_core::client::files::BlobUpload;
 use teamcraft_core::client::{
-  CatchUpFocus, LinkAnnouncement, LinkApproval, LinkReceipt, LinkWait, LinkWaitCancel, LinkedSecrets,
-  OrgRecoveryFlow, ReceiptCancel, SIGN_OUT_REVOKE_PATIENCE, engine_action_part,
+  CatchUpFocus, LinkedSecrets, OrgRecoveryFlow, SIGN_OUT_REVOKE_PATIENCE, engine_action_part,
 };
 use teamcraft_core::clock::{Clock, SystemClock, rewound, sleep_ms_until};
 use teamcraft_core::connection::{ConnectionSettings, ConnectionStatus, ConnectionSupervisor};
+use teamcraft_core::device_link_host::{DeviceLinkHost, resume_link};
 use teamcraft_core::downloads::{Downloads, Finished};
 use teamcraft_core::export::ExportJob;
 #[cfg(feature = "member")]
@@ -73,13 +73,12 @@ use teamcraft_core::ui_backend::{CoreChatBackend, CoreCommand};
 use teamcraft_core::ui_snapshot::SnapshotCache;
 use teamcraft_core::upkeep::{self, Upkeep, UploadMode};
 use teamcraft_core::{
-  CallPreparation, Client, ClientSettings, CoreError, EnrollmentOptions, EnrollmentSecret, LinkOffer,
-  PendingEnrollment, UnreadableStore, passkey_wire, platform,
+  CallPreparation, Client, ClientSettings, CoreError, EnrollmentOptions, EnrollmentSecret, PendingEnrollment,
+  UnreadableStore, passkey_wire, platform,
 };
 use teamcraft_crypto::backup::Argon2Settings;
 use teamcraft_crypto::identity::{IdentityPublicKey, VerifiedDevice};
 use teamcraft_crypto::secret::SecretBytes;
-use teamcraft_proto::DeviceLinkPlatform;
 use teamcraft_proto::{
   ConversationId, DeviceActivity, GatewayClientMessage, GatewayServerMessage, MessageId, RecoveryRequestId,
   UserId,
@@ -107,11 +106,15 @@ use crate::web_export::ExportTurn;
 use crate::web_export::{BlobSink, WebExportRun, WebExportSlot};
 use crate::web_tabs::{self, Follower, OwnerChannel, OwnerLock, Ownership};
 
+#[cfg(feature = "member")]
+mod device_links;
+
+#[cfg(feature = "member")]
+use device_links::DeviceLinkRequest;
+
 /// A catalog build or a wait for the store's files shorter than this shows nothing: it would only
 /// flash a screen.
 const STORE_OPENING_SHOWS_AFTER_MS: i64 = 300;
-/// Wrong short codes allowed before a link approval is dropped.
-const MAX_APPROVAL_MISSES: u8 = 3;
 /// Decoded messages of the conversations read last: the store decrypts a record only when it is
 /// asked for (issue #155), so the open conversation is kept instead of decrypted on every change.
 /// Bounded by bytes, not by messages (issue #1125).
@@ -1059,46 +1062,13 @@ async fn serve(command: &str, args: Value) -> Result<Value, String> {
       let plaintext = ask_attachment(conversation, message, file_id, priority).await?;
       Ok(Value::String(BASE64.encode(plaintext.expose_secret())))
     },
-    "core_link_start" => {
-      let device_name: String = field(&args, "device_name")?;
-      ask(|reply| Request::LinkStart { device_name, reply }).await??;
-      Ok(Value::Null)
-    },
-    "core_link_status" => to_value(ask(Request::LinkStatus).await?),
     "core_enable_push" => {
       let vapid_key: String = field(&args, "vapid_key")?;
       ask(|reply| Request::EnablePush { vapid_key, reply }).await??;
       Ok(Value::Null)
     },
-    "core_link_cancel" => {
-      send(Request::LinkCancel)?;
-      Ok(Value::Null)
-    },
     "core_reset_store" => {
       ask(Request::ResetStore).await??;
-      Ok(Value::Null)
-    },
-    "core_approval_start" => {
-      let code: String = field(&args, "code")?;
-      ask(|reply| Request::ApprovalStart { code, reply }).await??;
-      Ok(Value::Null)
-    },
-    "core_approval_confirm" => {
-      let short_code: String = field(&args, "short_code")?;
-      ask(|reply| Request::ApprovalConfirm { short_code, reply }).await??;
-      Ok(Value::Null)
-    },
-    "core_approval_cancel" => {
-      send(Request::ApprovalCancel)?;
-      Ok(Value::Null)
-    },
-    "core_phone_link_start" => {
-      ask(Request::PhoneLinkStart).await??;
-      Ok(Value::Null)
-    },
-    "core_phone_link_status" => to_value(ask(Request::PhoneLinkStatus).await?),
-    "core_link_announce" => {
-      ask(Request::LinkAnnounce).await??;
       Ok(Value::Null)
     },
     "core_org_recovery_start" => {
@@ -1117,17 +1087,6 @@ async fn serve(command: &str, args: Value) -> Result<Value, String> {
       send(Request::OrgRecoveryCancel)?;
       Ok(Value::Null)
     },
-    "core_link_requests" => to_value(ask(Request::LinkRequests).await?),
-    "core_link_request_review" => {
-      let id: String = field(&args, "id")?;
-      ask(|reply| Request::LinkRequestReview { id, reply }).await??;
-      Ok(Value::Null)
-    },
-    "core_link_request_reject" => {
-      let id: String = field(&args, "id")?;
-      ask(|reply| Request::LinkRequestReject { id, reply }).await??;
-      Ok(Value::Null)
-    },
     // Its readers are in the settings' module, with the card that asks (#1699). Not in the guest
     // build (#2571).
     #[cfg(feature = "member")]
@@ -1137,6 +1096,10 @@ async fn serve(command: &str, args: Value) -> Result<Value, String> {
         .map_err(|error| error.to_string())?
         .await
     },
+    // A guest has no other devices (#2571).
+    #[cfg(feature = "member")]
+    other => device_links::command(other, &args).await,
+    #[cfg(not(feature = "member"))]
     other => Err(format!("{other} is not available in the browser")),
   }
 }
@@ -2317,33 +2280,14 @@ enum Request {
     reply: oneshot::Sender<Result<StreamPart, String>>,
   },
   CloseStream(MediaStreamToken),
-  LinkStart {
-    device_name: String,
-    reply: oneshot::Sender<Result<(), String>>,
-  },
-  LinkStatus(oneshot::Sender<LinkStatus>),
   EnablePush {
     vapid_key: String,
     reply: oneshot::Sender<Result<(), String>>,
   },
-  LinkCancel,
   /// The local database is unreadable: delete it and start this device afresh (issue #160).
   ResetStore(oneshot::Sender<Result<(), String>>),
   /// The user signs out: drop what an unfinished enrollment kept (issue #168).
   ForgetUnfinishedSetup(oneshot::Sender<()>),
-  ApprovalStart {
-    code: String,
-    reply: oneshot::Sender<Result<(), String>>,
-  },
-  ApprovalConfirm {
-    short_code: String,
-    reply: oneshot::Sender<Result<(), String>>,
-  },
-  ApprovalCancel,
-  /// Signed-in device: show a code for a new phone to scan (issue #998).
-  PhoneLinkStart(oneshot::Sender<Result<(), String>>),
-  PhoneLinkStatus(oneshot::Sender<PhoneLinkStatus>),
-  LinkAnnounce(oneshot::Sender<Result<(), String>>),
   /// New device without kit or other device: asks the organization to recover the account
   /// (e2ee.md §6.3.1), withdrawing `maybe_previous`, a request made before the page reloaded.
   OrgRecoveryStart {
@@ -2355,15 +2299,9 @@ enum Request {
   /// New device: the passkeys that open the account's backup (e2ee.md §6.2.1), to ask the
   /// authenticator for.
   PasskeyCredentials(oneshot::Sender<Result<Vec<PasskeyWire>, String>>),
-  LinkRequests(oneshot::Sender<Vec<LinkRequestView>>),
-  LinkRequestReview {
-    id: String,
-    reply: oneshot::Sender<Result<(), String>>,
-  },
-  LinkRequestReject {
-    id: String,
-    reply: oneshot::Sender<Result<(), String>>,
-  },
+  /// Linking and approving a device.
+  #[cfg(feature = "member")]
+  DeviceLink(DeviceLinkRequest),
   /// "Export my data" (issue #211, `crate::web_export`); never asked of the guest build (#2571).
   #[cfg_attr(not(feature = "member"), allow(dead_code))]
   DataExport(DataExportRequest, oneshot::Sender<DataExportStatus>),
@@ -2413,20 +2351,12 @@ struct Core {
   /// connection or a chatty UI can't postpone heartbeats until the server drops the connection.
   next_tick_ms: i64,
   upkeep: Upkeep,
-  link: Option<LinkRun>,
+  /// Links that set this device up or that it approves.
+  device_links: DeviceLinkHost<Api>,
   /// The access token last written to the push session, so it is only stored when it changes.
   last_session_token: Option<String>,
-  /// Why the last link failed, until the user tries again.
-  link_failure: LinkStatus,
-  approval: Option<LinkApproval<<Api as ServerApi>::Rendezvous>>,
-  approval_misses: u8,
-  /// A code this signed-in device shows for a new phone (issue #998).
-  maybe_phone_link: Option<PhoneLinkRun>,
   /// This new device's request for organization recovery (e2ee.md §6.3.1).
   org_recovery: OrgRecoveryFlow,
-  /// Stops the wait for the receipt of the keys this device sent, which runs on a task of its own
-  /// (issue #415).
-  maybe_receipt: Option<ReceiptCancel>,
   /// The last attention report, repeated after a reconnect (the server forgets it with the
   /// connection).
   maybe_attention: Option<bool>,
@@ -2487,27 +2417,6 @@ struct BackgroundPacing {
   last_told_ms: i64,
 }
 
-/// A link this signed-in device approves, waiting for the code the new device shows.
-type Approval = LinkApproval<<Api as ServerApi>::Rendezvous>;
-
-/// A code shown for a new phone, waiting beside the loop until the phone scanned it. Dropping it
-/// closes the relay.
-struct PhoneLinkRun {
-  code: String,
-  maybe_expires_at_ms: Option<i64>,
-  scanned: Rc<RefCell<Option<Result<Approval, String>>>>,
-  /// The outcome once taken: `Scanned` moved the approval to [`Core::approval`].
-  maybe_outcome: Option<PhoneLinkStatus>,
-  _cancel: LinkWaitCancel,
-}
-
-/// A link in progress on this (new) device.
-struct LinkRun {
-  device_name: String,
-  view: Rc<RefCell<LinkStatus>>,
-  future: Pin<Box<dyn Future<Output = Result<LinkedSecrets, String>>>>,
-}
-
 impl Core {
   fn new(
     server_url: String,
@@ -2530,14 +2439,9 @@ impl Core {
       status: CoreStatus::NotStarted,
       next_tick_ms: i64::MIN,
       upkeep: Upkeep::new(UPKEEP_INTERVAL).with_uploads(UploadMode::Host),
-      link: None,
+      device_links: DeviceLinkHost::new(Rc::new(notify_changed)),
       last_session_token: None,
-      link_failure: LinkStatus::Idle,
-      approval: None,
-      approval_misses: 0,
-      maybe_phone_link: None,
       org_recovery: OrgRecoveryFlow::default(),
-      maybe_receipt: None,
       maybe_attention: None,
       is_idle: false,
       typing: TypingAnnouncer::default(),
@@ -2771,7 +2675,7 @@ impl Core {
     let is_reading = !self.is_sync_paused;
     let Self {
       connection,
-      link,
+      device_links,
       maybe_upload,
       downloads,
       ..
@@ -2784,12 +2688,7 @@ impl Core {
         std::future::pending().await
       }
     });
-    let linked = Box::pin(async {
-      match link {
-        Some(run) => run.future.as_mut().await,
-        None => std::future::pending().await,
-      }
-    });
+    let linked = Box::pin(device_links.linked());
     let uploaded = Box::pin(async {
       match maybe_upload {
         Some(upload) => upload.sent().await,
@@ -2909,30 +2808,17 @@ impl Core {
     }
   }
 
-  /// A device link whose keys arrived before the page went away finishes enrolling now (#168).
+  /// A device link whose keys arrived before the page went away finishes enrolling now (#168). An
+  /// error keeps them for the next start; "Try again" opens the core again.
   async fn resume_link(&self, store: Store) -> Result<Option<Client<Api, Store>>, String> {
-    let resumed = PendingEnrollment::resume_link(
-      self.api(),
-      store,
-      Box::new(SystemClock),
-      ClientSettings::default()
-        .with_notes_to_self()
-        .with_capped_catch_up()
-        .with_thread_turns()
-        .with_history_on_demand(),
-      Argon2Settings::default(),
-    )
-    .await;
-    match resumed {
-      Ok(maybe_client) => Ok(maybe_client),
-      // Kept for the next start; "Try again" opens the core again.
-      Err(error) if error.is_transient() || error.is_sign_in_required() => Err(describe(error)),
-      // Dropped if they can't work; the user links again.
-      Err(error) => {
-        tracing::warn!(%error, "could not finish the enrollment of an interrupted device link");
-        Ok(None)
-      },
-    }
+    let settings = ClientSettings::default()
+      .with_notes_to_self()
+      .with_capped_catch_up()
+      .with_thread_turns()
+      .with_history_on_demand();
+    resume_link(self.api(), store, settings, Argon2Settings::default())
+      .await
+      .map_err(describe)
   }
 
   /// Deletes the unreadable database and opens a new one (issue #160). A browser can't keep the
@@ -2972,7 +2858,7 @@ impl Core {
   /// screen also drops a setup given up on meanwhile.
   async fn refresh_enrollment_hint(&mut self) {
     if self.client.is_none()
-      && self.link.is_none()
+      && !self.device_links.is_linking()
       && let CoreStatus::NeedsEnrollment { was_data_lost, .. } = self.status
     {
       self.drop_abandoned_setup().await;
@@ -2992,7 +2878,7 @@ impl Core {
   /// next start or status request.
   async fn drop_abandoned_setup(&self) {
     let Some(store) = &self.store else { return };
-    if self.link.is_some() {
+    if self.device_links.is_linking() {
       return;
     }
     let settings = ClientSettings::default();
@@ -3112,35 +2998,16 @@ impl Core {
         };
         drop(reply.send(result));
       },
-      Request::LinkStart { device_name, reply } => drop(reply.send(self.link_start(device_name))),
-      Request::LinkStatus(reply) => {
-        let view = self
-          .link
-          .as_ref()
-          .map_or(self.link_failure.clone(), |run| run.view.borrow().clone());
-        drop(reply.send(view));
-      },
       Request::EnablePush { vapid_key, reply } => {
         let result = self.enable_push(&vapid_key).await;
         drop(reply.send(result));
-      },
-      Request::LinkCancel => {
-        self.link = None;
-        self.link_failure = LinkStatus::Idle;
-        // The user gave up on linking: keys from an earlier attempt aren't used any more.
-        if self.client.is_none()
-          && let Some(store) = &self.store
-          && let Err(error) = records::delete_pending_link(store)
-        {
-          tracing::warn!(%error, "could not drop the keys of an abandoned device link");
-        }
       },
       Request::ResetStore(reply) => drop(reply.send(self.reset_store().await)),
       Request::ForgetUnfinishedSetup(reply) => {
         if self.client.is_none()
           && let Some(store) = &self.store
         {
-          self.link = None;
+          self.device_links.stop();
           // An open recovery request would only wait for admins to approve a key that is gone.
           if let Err(error) = self.org_recovery.cancel(&self.api()).await {
             tracing::info!(%error, "could not withdraw the recovery request");
@@ -3159,20 +3026,6 @@ impl Core {
         // Deliberately ignored: the caller may have stopped waiting; nothing is left to tell.
         let _ = reply.send(());
       },
-      Request::ApprovalStart { code, reply } => drop(reply.send(self.approval_start(&code).await)),
-      Request::ApprovalConfirm { short_code, reply } => match self.approval_confirm(&short_code).await {
-        Ok(receipt) => self.wait_for_receipt(receipt, reply),
-        Err(message) => drop(reply.send(Err(message))),
-      },
-      Request::ApprovalCancel => {
-        self.approval = None;
-        self.maybe_phone_link = None;
-        // A receipt still awaited: its wait ends, and the waiting call hears that it was cancelled.
-        self.maybe_receipt = None;
-      },
-      Request::PhoneLinkStart(reply) => drop(reply.send(self.phone_link_start().await)),
-      Request::PhoneLinkStatus(reply) => drop(reply.send(self.phone_link_status())),
-      Request::LinkAnnounce(reply) => drop(reply.send(self.link_announce().await)),
       Request::OrgRecoveryStart {
         maybe_previous,
         reply,
@@ -3202,9 +3055,8 @@ impl Core {
           tracing::info!(%error, "could not withdraw the recovery request");
         }
       },
-      Request::LinkRequests(reply) => drop(reply.send(self.link_requests())),
-      Request::LinkRequestReview { id, reply } => drop(reply.send(self.link_request_review(&id).await)),
-      Request::LinkRequestReject { id, reply } => drop(reply.send(self.link_request_reject(&id).await)),
+      #[cfg(feature = "member")]
+      Request::DeviceLink(request) => self.on_device_link(request).await,
       Request::DataExport(request, reply) => drop(reply.send(self.data_export(request))),
       Request::NetworkChanged => {
         if let WebExportSlot::Running(run) = &mut self.export {
@@ -3500,224 +3352,17 @@ impl Core {
     }
   }
 
-  /// New device: shows a code and waits for an existing device to scan it.
-  fn link_start(&mut self, device_name: String) -> Result<(), String> {
-    if self.client.is_some() {
-      return Err("this device is already set up".to_owned());
-    }
-    let offer = LinkOffer::generate();
-    let view = Rc::new(RefCell::new(LinkStatus::WaitingForScan {
-      code: offer.to_code(),
-      maybe_expires_at_ms: None,
-    }));
-    let store = self
-      .store
-      .clone()
-      .ok_or_else(|| "the local database is not open".to_owned())?;
-    let future = Box::pin(link_task(
-      self.api(),
-      store,
-      device_name.clone(),
-      offer,
-      view.clone(),
-    ));
-    self.link_failure = LinkStatus::Idle;
-    self.link = Some(LinkRun {
-      device_name,
-      view,
-      future,
-    });
-    Ok(())
-  }
-
   /// The existing device handed over the keys: enroll with them.
   async fn on_linked(&mut self, result: Result<LinkedSecrets, String>) {
-    let Some(run) = self.link.take() else { return };
-    let outcome = match result {
-      Ok(secrets) => {
-        let options = EnrollmentOptions {
-          device_name: run.device_name,
-          // Linked devices get the backup key from the existing device; no passphrase is involved.
-          secret: EnrollmentSecret::Linked(secrets),
-          argon2: Argon2Settings::default(),
-          maybe_attestation: None,
-        };
-        self.complete_enrollment(options).await
-      },
+    let Some(linked) = self.device_links.take_linked(result, Argon2Settings::default()) else {
+      return;
+    };
+    let outcome = match linked {
+      Ok(options) => self.complete_enrollment(options).await,
       Err(message) => Err(message),
     };
-    self.link_failure = match outcome {
-      Ok(()) => LinkStatus::Idle,
-      Err(message) => LinkStatus::Failed { message },
-    };
+    self.device_links.finish(outcome);
     notify_changed();
-  }
-
-  /// Existing device: joins the new device's link; the user compares the short code.
-  async fn approval_start(&mut self, code: &str) -> Result<(), String> {
-    let client = self.client.as_ref().ok_or_else(not_set_up)?;
-    let approval = client.start_link_approval(code).await.map_err(describe_failure)?;
-    self.approval = Some(approval);
-    self.approval_misses = 0;
-    Ok(())
-  }
-
-  /// Signed-in device: shows a code a new phone scans (*Link a phone*, issue #998). The wait runs
-  /// beside the loop; once the phone answered, the user types the code it shows
-  /// ([`Self::approval_confirm`]). A new start or a cancel closes the earlier code.
-  async fn phone_link_start(&mut self) -> Result<(), String> {
-    if self.client.is_none() {
-      return Err(not_set_up());
-    }
-    self.maybe_phone_link = None;
-    let offer = LinkOffer::generate_for_new_phone();
-    let wait = LinkWait::join(&self.api(), &offer)
-      .await
-      .map_err(describe_failure)?;
-    let maybe_expires_at_ms = expiry_at_ms(wait.maybe_expires_in());
-    let (waiting, cancel) = wait.detach_approval();
-    let scanned = Rc::new(RefCell::new(None));
-    let slot = scanned.clone();
-    wasm_bindgen_futures::spawn_local(async move {
-      *slot.borrow_mut() = Some(waiting.await.map_err(describe_failure));
-      notify_changed();
-    });
-    self.maybe_phone_link = Some(PhoneLinkRun {
-      code: offer.to_code(),
-      maybe_expires_at_ms,
-      scanned,
-      maybe_outcome: None,
-      _cancel: cancel,
-    });
-    Ok(())
-  }
-
-  /// Where the code for a new phone stands; once scanned, the approval waits for the typed code.
-  fn phone_link_status(&mut self) -> PhoneLinkStatus {
-    let Some(run) = self.maybe_phone_link.as_mut() else {
-      return PhoneLinkStatus::Idle;
-    };
-    if let Some(outcome) = &run.maybe_outcome {
-      return outcome.clone();
-    }
-    let status = match run.scanned.borrow_mut().take() {
-      None => {
-        return PhoneLinkStatus::WaitingForScan {
-          code: run.code.clone(),
-          maybe_expires_at_ms: run.maybe_expires_at_ms,
-        };
-      },
-      Some(Ok(approval)) => {
-        self.approval = Some(approval);
-        self.approval_misses = 0;
-        PhoneLinkStatus::Scanned
-      },
-      Some(Err(message)) => PhoneLinkStatus::Failed { message },
-    };
-    run.maybe_outcome = Some(status.clone());
-    status
-  }
-
-  /// New device: asks the other devices to approve this one. Hands the code's key to the server, so
-  /// only when the user chooses it (e2ee.md §5).
-  async fn link_announce(&mut self) -> Result<(), String> {
-    let run = self.link.as_ref().ok_or("no device link in progress")?;
-    let code = match &*run.view.borrow() {
-      LinkStatus::WaitingForScan { code, .. } | LinkStatus::Confirm { code, .. } => code.clone(),
-      _ => return Err("no device link in progress".to_owned()),
-    };
-    let announcement = LinkAnnouncement {
-      device_name: run.device_name.clone(),
-      platform: DeviceLinkPlatform::Web,
-    };
-    let offer = LinkOffer::parse(&code).map_err(describe_failure)?;
-    offer.announce(&self.api(), &announcement).await.map_err(describe)
-  }
-
-  fn link_requests(&mut self) -> Vec<LinkRequestView> {
-    let Some(client) = self.client.as_mut() else {
-      return Vec::new();
-    };
-    client
-      .link_requests()
-      .into_iter()
-      .map(|request| LinkRequestView {
-        id: request.id,
-        device_name: request.device_name,
-        platform: request.platform,
-        seconds_left: request.seconds_left,
-      })
-      .collect()
-  }
-
-  /// Existing device: takes up a request from a prompt; the typed-code check is the same as for a
-  /// scanned code ([`Self::approval_confirm`]).
-  async fn link_request_review(&mut self, id: &str) -> Result<(), String> {
-    let client = self.client.as_mut().ok_or_else(not_set_up)?;
-    let approval = client.review_link_request(id).await.map_err(describe_failure)?;
-    self.approval = Some(approval);
-    self.approval_misses = 0;
-    notify_changed();
-    Ok(())
-  }
-
-  async fn link_request_reject(&mut self, id: &str) -> Result<(), String> {
-    let client = self.client.as_mut().ok_or_else(not_set_up)?;
-    client.reject_link_request(id).await.map_err(describe_failure)?;
-    notify_changed();
-    Ok(())
-  }
-
-  /// Compares what the user typed with the short code of the handshake; only a match hands over the
-  /// keys. A few wrong guesses end the attempt, so the code cannot be guessed by trial. The new
-  /// device's receipt is still to come.
-  async fn approval_confirm(
-    &mut self,
-    typed: &str,
-  ) -> Result<LinkReceipt<<Api as ServerApi>::Rendezvous>, String> {
-    let approval = self
-      .approval
-      .as_ref()
-      .ok_or("there is no device waiting for approval")?;
-    let digits = |text: &str| text.chars().filter(char::is_ascii_digit).collect::<String>();
-    if digits(typed) != digits(&approval.short_code()) {
-      self.approval_misses += 1;
-      if self.approval_misses >= MAX_APPROVAL_MISSES {
-        self.approval = None;
-        return Err("the code did not match; start again on the new device".to_owned());
-      }
-      return Err("the code did not match the one on the new device".to_owned());
-    }
-    let approval = self
-      .approval
-      .take()
-      .ok_or("there is no device waiting for approval")?;
-    let client = self.client.as_mut().ok_or_else(not_set_up)?;
-    client
-      .send_link_transfer(approval)
-      .await
-      .map_err(describe_failure)
-  }
-
-  /// Waits for the new device's receipt on a task of its own (issue #415): it can take up to a minute
-  /// when the new device went away, and the loop answers everything else meanwhile. `reply` gets
-  /// the outcome, so the dialog shows its progress until then. One receipt is awaited at a time; a
-  /// wait still running for an earlier link ends as cancelled.
-  fn wait_for_receipt(
-    &mut self,
-    receipt: LinkReceipt<<Api as ServerApi>::Rendezvous>,
-    reply: oneshot::Sender<Result<(), String>>,
-  ) {
-    let (waiting, cancel) = receipt.detach();
-    self.maybe_receipt = Some(cancel);
-    wasm_bindgen_futures::spawn_local(async move {
-      let outcome = waiting.await.map_err(describe_failure);
-      if let Err(message) = &outcome {
-        tracing::info!(%message, "the device link was not confirmed");
-      }
-      // The dialog may have closed meanwhile; nobody is left to tell then.
-      drop(reply.send(outcome));
-    });
   }
 
   fn snapshot(&mut self) -> Result<ChatSnapshot, String> {
@@ -4970,37 +4615,6 @@ fn describe(error: CoreError) -> String {
 /// Error text of a failed user action: its kind first, so the UI words it (`ActionFailure`).
 pub(crate) fn describe_failure(error: CoreError) -> String {
   error.to_failure().to_wire()
-}
-
-/// Waits for the existing device to answer, shows the short code, then waits for the keys.
-async fn link_task(
-  api: Api,
-  store: Store,
-  device_name: String,
-  offer: LinkOffer,
-  view: Rc<RefCell<LinkStatus>>,
-) -> Result<LinkedSecrets, String> {
-  let wait = LinkWait::join(&api, &offer).await.map_err(describe_failure)?;
-  *view.borrow_mut() = LinkStatus::WaitingForScan {
-    code: offer.to_code(),
-    maybe_expires_at_ms: expiry_at_ms(wait.maybe_expires_in()),
-  };
-  notify_changed();
-  let link = wait.new_device(&api).await.map_err(describe_failure)?;
-  *view.borrow_mut() = LinkStatus::Confirm {
-    code: offer.to_code(),
-    short_code: link.short_code(),
-  };
-  notify_changed();
-  link
-    .receive_secrets(&store, &device_name)
-    .await
-    .map_err(describe_failure)
-}
-
-/// When a code that stays valid for `maybe_left` stops working, on this machine's clock.
-fn expiry_at_ms(maybe_left: Option<std::time::Duration>) -> Option<i64> {
-  maybe_left.map(|left| now_ms().saturating_add(i64::try_from(left.as_millis()).unwrap_or(i64::MAX)))
 }
 
 /// Issues the store's queued writes at once when the page is hidden, frozen or unloaded: a tab in

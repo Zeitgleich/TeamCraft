@@ -578,6 +578,11 @@ impl<R> LinkApproval<R> {
   pub fn short_code(&self) -> String {
     self.channel.short_code()
   }
+
+  /// Whether the user typed the short code; only the digits count.
+  pub(super) fn is_short_code(&self, typed: &str) -> bool {
+    self.channel.is_short_code(typed)
+  }
 }
 
 impl<A: ServerApi, S: LocalStore> Client<A, S> {

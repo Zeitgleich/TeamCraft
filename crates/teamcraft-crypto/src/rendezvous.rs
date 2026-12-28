@@ -308,6 +308,13 @@ impl RendezvousChannel {
     )
   }
 
+  /// Whether `typed` is the [`Self::short_code`]. Only its digits count, so spaces and dashes don't
+  /// matter; a different number of digits is wrong. Compared in constant time.
+  pub fn is_short_code(&self, typed: &str) -> bool {
+    let digits: String = typed.chars().filter(char::is_ascii_digit).collect();
+    digits.as_bytes().ct_eq(self.short_code().as_bytes()).into()
+  }
+
   fn derive(ak: &SymmetricKey, shared: &[u8; 32], transcript: &Transcript, role: Role) -> Self {
     let mut ikm = Zeroizing::new(ak.expose_secret().to_vec());
     ikm.extend_from_slice(shared);
@@ -442,6 +449,28 @@ mod tests {
     );
     let answer = new_device.seal(b"thanks").unwrap();
     assert_eq!(old_device.open(&answer).unwrap().expose_secret(), b"thanks");
+  }
+
+  #[test]
+  fn a_typed_code_matches_by_its_digits_and_only_in_full() {
+    let key = RendezvousKey::generate(&mut OsRng);
+    let (channel, _) = handshake(&key, &key).unwrap();
+    let code = channel.short_code();
+    let (head, tail) = code.split_at(3);
+    let other_first = if code.starts_with('0') { '1' } else { '0' };
+
+    assert!(channel.is_short_code(&code));
+    assert!(channel.is_short_code(&format!(" {head}-{tail}\n")));
+    for wrong in [
+      String::new(),
+      " - ".to_owned(),
+      head.to_owned(),
+      format!("{code}0"),
+      format!("0{code}"),
+      format!("{other_first}{}", &code[1..]),
+    ] {
+      assert!(!channel.is_short_code(&wrong), "{wrong:?}");
+    }
   }
 
   #[test]
