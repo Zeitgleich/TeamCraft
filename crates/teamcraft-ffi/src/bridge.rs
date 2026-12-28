@@ -8,10 +8,11 @@ use teamcraft_client_api::remote::{
   AppSnapshot, ChatAction, ChatQuery, ContactKeys, MessageTail, MessageWindow, SecuritySnapshot,
 };
 use teamcraft_core::api::ServerApi as _;
-use teamcraft_core::client::OrgRecoveryAttempt;
+use teamcraft_core::client::{OrgRecoveryAttempt, engine_action_part};
 use teamcraft_core::records;
 use teamcraft_core::store::StoreChanges;
-use teamcraft_core::ui_backend::{FeedAnchor, FeedTail};
+use teamcraft_core::ui_backend::{CommandPart, FeedAnchor, FeedTail};
+use teamcraft_crypto::backup::Argon2Settings;
 use teamcraft_crypto::identity::IdentityPublicKey;
 use teamcraft_proto::{AvatarContentType, AvatarResponse, ConversationId, DeviceActivity, ErrorCode};
 
@@ -296,27 +297,24 @@ fn deletion_refused_by_hold(
 /// Whether an action takes the client (encryption groups, keys) or the engine, and so runs there;
 /// the others run on the backend ([`Reads::apply_action`]).
 pub(crate) fn needs_client(action: &ChatAction) -> bool {
-  matches!(
-    action,
-    ChatAction::ChangePassphrase { .. }
-      | ChatAction::AcceptKeyChange { .. }
-      | ChatAction::SetActivity { .. }
-      | ChatAction::SetAttention { .. }
-      | ChatAction::PublishPolicy { .. }
-      | ChatAction::PublishRoster { .. }
-      | ChatAction::ForgetProviderAccount { .. }
-      | ChatAction::AdminJoinChannel { .. }
-      | ChatAction::AdminRemoveFromAllChats { .. }
-      | ChatAction::AdminDeleteUser { .. }
-      | ChatAction::AdminRemoveGroupLeftover { .. }
-      | ChatAction::OrgRecovery { .. }
-      | ChatAction::IdentityReset { .. }
-      | ChatAction::ScheduleMessage { .. }
-      | ChatAction::UpdateScheduled { .. }
-      | ChatAction::CancelScheduled { .. }
-      | ChatAction::SendScheduledNow { .. }
-      | ChatAction::SendBugReport { .. }
-  )
+  is_administration(action)
+    || matches!(
+      action,
+      ChatAction::ChangePassphrase { .. }
+        | ChatAction::AcceptKeyChange { .. }
+        | ChatAction::SetActivity { .. }
+        | ChatAction::SetAttention { .. }
+        | ChatAction::ScheduleMessage { .. }
+        | ChatAction::UpdateScheduled { .. }
+        | ChatAction::CancelScheduled { .. }
+        | ChatAction::SendScheduledNow { .. }
+        | ChatAction::SendBugReport { .. }
+    )
+}
+
+/// The administration console's operations: they stay on desktop and web.
+fn is_administration(action: &ChatAction) -> bool {
+  engine_action_part(action) == Some(CommandPart::Admin)
 }
 
 impl Engine {
@@ -348,21 +346,16 @@ impl Engine {
           .with_client(|client| Box::pin(async move { client.release_scheduled(id).await }))
           .await
       },
-      ChatAction::ChangePassphrase { passphrase } => {
-        let passphrase = teamcraft_crypto::secret::SecretBytes::new(passphrase.into_bytes());
+      ChatAction::ChangePassphrase { .. } | ChatAction::AcceptKeyChange { .. } => {
         self
           .with_client(|client| {
             Box::pin(async move {
               client
-                .upload_key_bag_with(&passphrase, teamcraft_crypto::backup::Argon2Settings::default())
+                .run_engine_action(action, Argon2Settings::default())
                 .await
+                .map(|_| ())
             })
           })
-          .await
-      },
-      ChatAction::AcceptKeyChange { user, fingerprint } => {
-        self
-          .with_client(|client| Box::pin(async move { client.accept_identity_change(user, &fingerprint) }))
           .await
       },
       // Unthrottled; the apps report through `TeamCraft::report_activity`, which repeats input at
@@ -378,15 +371,7 @@ impl Engine {
       // Attention holds phone pushes back while a desktop or web session is looked at; a phone
       // reports none.
       ChatAction::SetAttention { .. } => Ok(()),
-      ChatAction::PublishPolicy { .. }
-      | ChatAction::PublishRoster { .. }
-      | ChatAction::ForgetProviderAccount { .. }
-      | ChatAction::AdminJoinChannel { .. }
-      | ChatAction::AdminRemoveFromAllChats { .. }
-      | ChatAction::AdminDeleteUser { .. }
-      | ChatAction::AdminRemoveGroupLeftover { .. }
-      | ChatAction::OrgRecovery { .. }
-      | ChatAction::IdentityReset { .. } => Err(TeamCraftError::InvalidInput(
+      action if is_administration(&action) => Err(TeamCraftError::InvalidInput(
         "workspace administration is on desktop and web".into(),
       )),
       other => Err(TeamCraftError::InvalidInput(format!(
@@ -474,7 +459,7 @@ impl Engine {
     let options = teamcraft_core::EnrollmentOptions {
       device_name,
       secret,
-      argon2: teamcraft_crypto::backup::Argon2Settings::default(),
+      argon2: Argon2Settings::default(),
       maybe_attestation: None,
     };
     let state = self.complete_enrollment(options).await?;
