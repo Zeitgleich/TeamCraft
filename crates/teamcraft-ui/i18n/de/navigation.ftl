@@ -57,6 +57,7 @@ bottom-nav-you = Ich
 
 ## Seitenleiste
 sidebar-label = Kanäle und Direktnachrichten
+sidebar-space-menu = Space-Menü
 sidebar-threads = Threads
 sidebar-unreads = Ungelesen
 sidebar-favorites-hint = Ziehe einen Kanal hierher oder wähle „Zu Favoriten hinzufügen“ in seinem Menü.

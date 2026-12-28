@@ -46,7 +46,10 @@ pub fn ReleaseBanner() -> impl IntoView {
   let release = use_context::<Release>();
   let switch = PendingAction::new();
   move || {
-    let text = match release?.0.get() {
+    let update = release?.0.get();
+    // A page that still works only offers the reload; one that is too old has to say so.
+    let is_offer = matches!(update, ReleaseUpdate::Ready);
+    let text = match update {
       ReleaseUpdate::Current => return None,
       ReleaseUpdate::Ready => i18n.t("release-ready"),
       ReleaseUpdate::TooOld { minimum_version } => {
@@ -55,7 +58,7 @@ pub fn ReleaseBanner() -> impl IntoView {
       ReleaseUpdate::DataTooNew => i18n.t("release-data-too-new"),
     };
     Some(view! {
-      <div class="update-banner" role="status">
+      <div class="update-banner" class:is-offer=is_offer role="status">
         <Icon name=IconName::Download />
         <span>{text}</span>
         <PendingButton pending=switch class="btn btn-primary btn-small" on_click=move |_| switch.spawn(apply_update())>

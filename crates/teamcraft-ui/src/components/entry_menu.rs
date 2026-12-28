@@ -588,35 +588,35 @@ fn SpaceItems(space: SpaceId, page: RwSignal<MenuPage>, close: Callback<()>) -> 
       MenuPage::Actions => {
         let hint_id = hint_id.clone();
         view! {
-          // The list layout has no space sidebar with these buttons in its head (#1151).
-          <Show when=move || state.is_list_layout() fallback=|| ()>
-            <Show when=move || can_create_channel_in(state, space) fallback=|| ()>
-              <button type="button" class="menu-item" role="menuitem" on:click=move |_| {
-                close.run(());
-                state.overlay.set(Overlay::NewChannel(space));
-              }>
-                <Icon name=IconName::Plus />
-                <span class="menu-label">{move || i18n.t("channel-new-title")}</span>
-              </button>
-            </Show>
-            <Show when=move || !is_guest(state) fallback=|| ()>
-              <button type="button" class="menu-item" role="menuitem" on:click=move |_| {
-                close.run(());
-                state.overlay.set(Overlay::BrowseChannels(space));
-              }>
-                <Icon name=IconName::List />
-                <span class="menu-label">{move || i18n.t("browse-title")}</span>
-              </button>
-            </Show>
-            <Show when=move || can_invite_to(state, space) fallback=|| ()>
-              <button type="button" class="menu-item" role="menuitem" on:click=move |_| {
-                close.run(());
-                state.overlay.set(Overlay::InvitePeople(space));
-              }>
-                <Icon name=IconName::UserPlus />
-                <span class="menu-label">{move || i18n.t("invite-title")}</span>
-              </button>
-            </Show>
+          // A space's sidebar has this button in its head; the list layout has no such sidebar (#1151).
+          <Show when=move || state.is_list_layout() && can_create_channel_in(state, space) fallback=|| ()>
+            <button type="button" class="menu-item" role="menuitem" on:click=move |_| {
+              close.run(());
+              state.overlay.set(Overlay::NewChannel(space));
+            }>
+              <Icon name=IconName::Plus />
+              <span class="menu-label">{move || i18n.t("channel-new-title")}</span>
+            </button>
+          </Show>
+          <Show when=move || !is_guest(state) fallback=|| ()>
+            <button type="button" class="menu-item" role="menuitem" on:click=move |_| {
+              close.run(());
+              state.overlay.set(Overlay::BrowseChannels(space));
+            }>
+              <Icon name=IconName::List />
+              <span class="menu-label">{move || i18n.t("browse-title")}</span>
+            </button>
+          </Show>
+          <Show when=move || can_invite_to(state, space) fallback=|| ()>
+            <button type="button" class="menu-item" role="menuitem" on:click=move |_| {
+              close.run(());
+              state.overlay.set(Overlay::InvitePeople(space));
+            }>
+              <Icon name=IconName::UserPlus />
+              <span class="menu-label">{move || i18n.t("invite-title")}</span>
+            </button>
+          </Show>
+          <Show when=move || !is_guest(state) || can_invite_to(state, space) fallback=|| ()>
             <div class="menu-sep" role="separator"></div>
           </Show>
           <NotifyItems target=target page=page close=close />

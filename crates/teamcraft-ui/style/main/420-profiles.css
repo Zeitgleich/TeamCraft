@@ -20,6 +20,7 @@
   vertical-align: middle;
 }
 .sidebar-head .space-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sidebar-head .space-name-entry > span:not(.space-tile) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .switcher-space { display: inline-flex; align-items: center; gap: 4px; }
 .switcher-space .space-tile { width: 18px; height: 18px; border-radius: var(--radius-xs); font-size: 11px; }
 .space-image-row { display: flex; align-items: center; gap: .75rem; margin-bottom: .5rem; }

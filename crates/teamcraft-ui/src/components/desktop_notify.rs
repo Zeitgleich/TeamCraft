@@ -307,7 +307,7 @@ pub fn DesktopNotificationPrompt() -> impl IntoView {
         }
       };
       view! {
-        <div class="update-banner" role="status">
+        <div class="update-banner is-offer" role="status">
           <Icon name=IconName::Bell />
           <span>{text}</span>
           {outcome.is_none().then(|| view! {

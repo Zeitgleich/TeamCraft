@@ -57,6 +57,7 @@ bottom-nav-you = You
 
 ## Sidebar
 sidebar-label = Channels and direct messages
+sidebar-space-menu = Space menu
 sidebar-threads = Threads
 sidebar-unreads = Unreads
 sidebar-favorites-hint = Drag a channel here, or choose “Add to favorites” in its menu.

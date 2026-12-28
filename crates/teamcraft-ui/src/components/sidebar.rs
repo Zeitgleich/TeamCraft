@@ -165,6 +165,7 @@ pub fn Sidebar() -> impl IntoView {
       })
     })
   });
+  let space_menu = EntryMenuTrigger::following(Signal::derive(move || MenuEntry::Space(state.space.get())));
   view! {
     <nav class="sidebar" aria-label=move || i18n.t("sidebar-label")>
       <div class="sidebar-head">
@@ -190,7 +191,7 @@ pub fn Sidebar() -> impl IntoView {
                       on:contextmenu=move |ev| menu.on_contextmenu(&ev)
                     >
                       <SpaceTile space=space />
-                      <span>{name}</span>
+                      <span title=name.clone()>{name.clone()}</span>
                     </span>
                   }
                 })
@@ -200,7 +201,8 @@ pub fn Sidebar() -> impl IntoView {
         </h2>
         <EntriesToggle entries=entries controls="sidebar-entries" />
         <ListFilterToggle filter=filter field_id="sidebar-filter" label_key="sidebar-filter" />
-        <Show when=move || !is_guest(state) fallback=|| ()>
+        // One space's rarer actions are in its menu; "All spaces" has none, so it keeps the button.
+        <Show when=move || is_grouped.get() && !is_guest(state) fallback=|| ()>
           <button class="icon-btn" aria-label=move || i18n.t("browse-title") title=move || i18n.t("browse-title") on:click=move |_| state.overlay.set(Overlay::BrowseChannels(state.space.get_untracked()))>
             <Icon name=IconName::List />
           </button>
@@ -211,13 +213,14 @@ pub fn Sidebar() -> impl IntoView {
           </button>
         </Show>
         <Show when=move || !is_grouped.get() fallback=|| ()>
-          <Show when=move || can_invite_to(state, state.space.get()) fallback=|| ()>
-            <button class="icon-btn" aria-label=move || i18n.t("invite-title") title=move || i18n.t("invite-title") on:click=move |_| state.overlay.set(Overlay::InvitePeople(state.space.get_untracked()))>
-              <Icon name=IconName::UserPlus />
-            </button>
-          </Show>
-          <button class="icon-btn" aria-label=move || i18n.t("space-settings-title") title=move || i18n.t("space-settings-title") on:click=move |_| state.overlay.set(Overlay::SpaceSettings(state.space.get_untracked()))>
-            <Icon name=IconName::Sliders />
+          <button
+            class="icon-btn"
+            aria-haspopup="menu"
+            aria-label=move || i18n.t("sidebar-space-menu")
+            title=move || i18n.t("sidebar-space-menu")
+            on:click=move |ev| space_menu.on_click(&ev)
+          >
+            <Icon name=IconName::More />
           </button>
         </Show>
       </div>

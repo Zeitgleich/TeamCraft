@@ -211,7 +211,10 @@ impl IconName {
       Self::CheckDouble => "M18 6 7 17l-5-5 M22 10l-7.5 7.5L13 16",
       Self::Keyboard => "M3 6h18v12H3z M7 10h.01M11 10h.01M15 10h.01M7 14h10",
       Self::Help => "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3 M12 17h.01",
-      Self::More => "M5 12h.01M12 12h.01M19 12h.01",
+      // Small rings: their stroke fills them to dots as heavy as the other icons' lines.
+      Self::More => {
+        "M4.5 12a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0 M11.5 12a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0 M18.5 12a.5.5 0 1 0 1 0a.5.5 0 1 0-1 0"
+      },
       Self::ArrowDown => "M12 5v14 M5 12l7 7 7-7",
       Self::ArrowUp => "M12 19V5 M5 12l7-7 7 7",
       Self::Bell => "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9 M13.7 21a2 2 0 0 1-3.4 0",

@@ -78,7 +78,7 @@ pub fn PersistencePrompt() -> impl IntoView {
       let outcome = maybe_outcome.get();
       let text = move || i18n.t(text_key(outcome));
       view! {
-        <div class="update-banner" role="status">
+        <div class="update-banner is-offer" role="status">
           <Icon name=IconName::Lock />
           <span>{text}</span>
           {outcome.is_none().then(|| view! {
