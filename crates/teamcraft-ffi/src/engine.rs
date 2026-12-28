@@ -22,8 +22,8 @@ use teamcraft_core::api::{AccessTokenSource, ApiError, HttpRendezvous, HttpServe
 use teamcraft_core::client::NewDeviceLink;
 use teamcraft_core::client::files::sweep_staged_copies;
 use teamcraft_core::client::{
-  CatchUpFocus, HistoryBackfill, LinkAnnouncement, LinkApproval, LinkRequestList, PushRegistrar,
-  ReceiptCancel, SIGN_OUT_REVOKE_PATIENCE, SegmentPlan,
+  ApprovalAttempt, CatchUpFocus, CodeCheck, HistoryBackfill, LinkAnnouncement, LinkApproval, LinkRequestList,
+  PushRegistrar, ReceiptCancel, SIGN_OUT_REVOKE_PATIENCE, SegmentPlan,
 };
 use teamcraft_core::clock::{Clock as _, SystemClock};
 use teamcraft_core::composer_preview::ComposerFetches;
@@ -77,8 +77,6 @@ use crate::{AccessToken, EventListener, TokenProvider};
 /// Decrypted downloads, one folder per account below it. The Android app hands these to other
 /// apps through its FileProvider and names the folder too (`SharedFiles.DOWNLOADS_DIR`, #1761):
 /// change both together.
-/// Wrong short codes allowed before a link approval is dropped.
-const MAX_APPROVAL_MISSES: u8 = 3;
 const DOWNLOADS_DIR: &str = "downloads";
 
 /// Stack of the engine and read threads. They run the deepest calls (creating keys, MLS commits,
@@ -349,10 +347,8 @@ pub(crate) enum ClientSlot {
 
 /// An approval on this device waiting for the user's confirmation; the sync loop pauses meanwhile.
 struct PendingApproval {
-  approval: LinkApproval<HttpRendezvous>,
+  attempt: ApprovalAttempt<HttpRendezvous>,
   was_running: bool,
-  /// Wrong codes typed so far; the attempt ends after [`MAX_APPROVAL_MISSES`].
-  misses: u8,
 }
 
 /// Where a UI command's failure goes ([`Engine::run_commands`]).
@@ -1203,9 +1199,8 @@ impl Engine {
       },
     };
     self.maybe_approval = Some(PendingApproval {
-      approval,
+      attempt: ApprovalAttempt::new(approval),
       was_running,
-      misses: 0,
     });
     Ok(())
   }
@@ -1220,31 +1215,27 @@ impl Engine {
     &mut self,
     typed_code: String,
   ) -> Result<oneshot::Receiver<Result<(), TeamCraftError>>, TeamCraftError> {
-    let digits = |text: &str| text.chars().filter(char::is_ascii_digit).collect::<String>();
-    let pending = self
+    let PendingApproval { attempt, was_running } = self
       .maybe_approval
-      .as_mut()
+      .take()
       .ok_or(TeamCraftError::NoLinkInProgress)?;
-    if digits(&typed_code) != digits(&pending.approval.short_code()) {
-      pending.misses += 1;
-      let was_running = pending.was_running;
-      if pending.misses >= MAX_APPROVAL_MISSES {
-        self.maybe_approval = None;
+    let approval = match attempt.check(&typed_code) {
+      CodeCheck::Matched(approval) => approval,
+      CodeCheck::Rejected(attempt) => {
+        self.maybe_approval = Some(PendingApproval { attempt, was_running });
+        return Err(TeamCraftError::LinkCodeRejected);
+      },
+      CodeCheck::Ended => {
         if was_running {
           self.start().await?;
         }
         return Err(TeamCraftError::LinkAttemptEnded);
-      }
-      return Err(TeamCraftError::LinkCodeRejected);
-    }
-    let pending = self
-      .maybe_approval
-      .take()
-      .ok_or(TeamCraftError::NoLinkInProgress)?;
+      },
+    };
     let mut client = self.take_client().await?;
-    let sent = client.send_link_transfer(pending.approval).await;
+    let sent = client.send_link_transfer(approval).await;
     self.client = ClientSlot::Idle(client);
-    if pending.was_running {
+    if was_running {
       self.start().await?;
     }
     let (waiting, cancel) = sent?.detach();
