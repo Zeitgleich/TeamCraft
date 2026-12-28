@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
-use super::message_list::is_live;
+use super::is_live;
 
 /// Distance from the bottom that still counts as "following the latest message".
 pub(super) const STICK_THRESHOLD_PX: f64 = 8.0;

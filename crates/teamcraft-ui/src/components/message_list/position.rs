@@ -1,7 +1,7 @@
 //! Where the message list stands and where it goes next: the decisions only, as plain functions
 //! over numbers. What reads the page and moves the list asks here.
 
-use super::super::scroll_input::{STICK_THRESHOLD_PX, ScrollDirection, follow_after_scroll};
+use super::scroll_input::{STICK_THRESHOLD_PX, ScrollDirection, follow_after_scroll};
 
 /// Space kept above the row a list opens at or jumps to.
 pub(super) const ROW_CONTEXT_PX: f64 = 48.0;

@@ -7,7 +7,8 @@ use leptos::html;
 use leptos::prelude::*;
 
 use super::position::{Drift, ROW_CONTEXT_PX};
-use super::{MEASURE_EPSILON, Window, is_live};
+use super::window::Window;
+use super::{MEASURE_EPSILON, is_live};
 use crate::scroll_perf::ScrollBackWatch;
 
 /// How long after the last scroll event the list counts as resting: a wheel's smooth scrolling

@@ -187,7 +187,6 @@ pub mod report_problem;
 pub mod rich_text;
 pub mod roster_banner;
 pub mod scheduled_view;
-mod scroll_input;
 pub mod search_view;
 pub mod section_tabs;
 pub mod security_ui;

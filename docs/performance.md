@@ -2663,7 +2663,7 @@ What the measurement found and fixed:
   conversation with more history on the server as loading. Its animation kept WebKit painting at
   about 20 % of a core with the window shown and untouched (on the CPU here; on a GPU it costs
   less CPU but the same frames). The top of the list now says "loading" only while a page is asked
-  for (`shown_older_status`, `message_list.rs`).
+  for (`shown_older_status`, `message_list/history.rs`).
 - **A key grabber polling all day.** The global-shortcut plugin's X11 grabber (`global-hotkey`)
   polls the X server every 50 ms from the moment the plugin exists, grabbed key or not: 20 wakeups
   a second, minimized or not, also on Wayland (through XWayland), where the GlobalShortcuts portal
