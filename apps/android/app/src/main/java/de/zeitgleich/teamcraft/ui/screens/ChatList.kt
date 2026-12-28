@@ -167,6 +167,7 @@ import de.zeitgleich.teamcraft.ui.theme.darkStatusBarBackdrop
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import de.zeitgleich.teamcraft.R
+import de.zeitgleich.teamcraft.calls.CALL_GREEN
 import de.zeitgleich.teamcraft.core.ChatActions
 import de.zeitgleich.teamcraft.core.ChatQueries
 import de.zeitgleich.teamcraft.core.ExpiringGuest
@@ -1459,16 +1460,13 @@ internal fun EmptyHint(text: String) {
 internal fun SectionHeader(title: SectionTitle) {
   val text = sectionTitleText(title)
   Text(
-    text.uppercase(),
+    text,
     style = MaterialTheme.typography.labelMedium,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
     modifier = Modifier
       .padding(start = 16.dp, top = 16.dp, bottom = 4.dp)
-      // Read as written, not spelled out in capitals; TalkBack can jump between sections.
-      .semantics {
-        heading()
-        contentDescription = text
-      },
+      // TalkBack can jump between sections.
+      .semantics { heading() },
   )
 }
 
@@ -1776,8 +1774,6 @@ private fun BotBadge() {
     maxLines = 1,
   )
 }
-
-private val CALL_GREEN = Color(0xFF2E9E5B)
 
 @Composable
 private fun TitleLine(conversation: ConversationItem, maybeEntry: ChatListEntry?, maybeSpaceName: String? = null, callCount: Int = 0) {

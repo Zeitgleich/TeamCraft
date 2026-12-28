@@ -24,7 +24,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -42,18 +41,14 @@ import uniffi.teamcraft_ffi.JoinRequestStanding
 @Composable
 fun JoinRequestSection(requests: List<JoinRequestItem>, actions: JoinRequestActions) {
   val pending by actions.pending.collectAsState()
-  val title = stringResource(R.string.join_requests_title)
   Column(Modifier.fillMaxWidth().padding(bottom = Spacing.s)) {
     Text(
-      title.uppercase(),
+      stringResource(R.string.join_requests_title),
       style = MaterialTheme.typography.labelMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = Modifier
         .padding(start = Spacing.l, top = Spacing.l, bottom = Spacing.xs)
-        .semantics {
-          heading()
-          contentDescription = title
-        },
+        .semantics { heading() },
     )
     for (request in requests) {
       JoinRequestCard(
