@@ -33,7 +33,7 @@ impl<R> ApprovalAttempt<R> {
   /// Compares what the user typed with the short code of the handshake; only the digits count, so
   /// spaces and dashes don't matter. Every call that doesn't match uses up a try, an empty one too.
   pub fn check(mut self, typed: &str) -> CodeCheck<R> {
-    if digits(typed) == digits(&self.approval.short_code()) {
+    if self.approval.is_short_code(typed) {
       return CodeCheck::Matched(self.approval);
     }
     self.misses += 1;
@@ -42,8 +42,4 @@ impl<R> ApprovalAttempt<R> {
     }
     CodeCheck::Rejected(self)
   }
-}
-
-fn digits(text: &str) -> String {
-  text.chars().filter(char::is_ascii_digit).collect()
 }
