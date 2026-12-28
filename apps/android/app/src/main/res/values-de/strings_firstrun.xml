@@ -20,7 +20,7 @@
   <string name="passphrases_differ">Die Passphrasen stimmen nicht überein.</string>
   <string name="device_name">Android-Telefon</string>
   <string name="org_recovery_title">Über deine Organisation wiederherstellen</string>
-  <string name="org_recovery_hint">Lies diesen Code einer Administratorin oder einem Administrator deiner Organisation am Telefon oder persönlich vor. Zwei Admins geben die Wiederherstellung frei.</string>
+  <string name="org_recovery_hint">Lies diesen Code einem Admin deiner Organisation am Telefon oder persönlich vor. Zwei Admins geben die Wiederherstellung frei.</string>
   <string name="org_recovery_finish">Wiederherstellung abschließen</string>
   <string name="org_recovery_pending">Die Admins haben noch nicht zugestimmt. Versuche es gleich noch einmal.</string>
   <string name="passphrase_missing">Gib eine Passphrase ein.</string>

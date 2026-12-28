@@ -928,3 +928,6 @@ settings-calendar-second-zone = Second time zone
 settings-calendar-second-zone-hint = An extra time column in the day and week views, e.g. America/New_York. Leave empty for none.
 settings-calendar-zone-unknown = This time zone is unknown. Use a name like Europe/Berlin.
 calendar-connect-entry = Connect a calendar app…
+
+# Other words people search the settings by, as word:word on the page, separated by spaces.
+settings-search-synonyms = conference:meeting

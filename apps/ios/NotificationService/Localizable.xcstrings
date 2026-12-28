@@ -204,7 +204,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gelöschter Nutzer"
+            "value": "Gelöschte Person"
           }
         }
       }
@@ -252,7 +252,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eine Besprechung hat begonnen"
+            "value": "Ein Meeting hat begonnen"
           }
         }
       }
@@ -284,7 +284,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eine Besprechung beginnt in %lld Min."
+            "value": "Ein Meeting beginnt in %lld Min."
           }
         }
       }
@@ -332,7 +332,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Du bist jetzt Co-Gastgeber einer Besprechung"
+            "value": "Du bist jetzt Co-Gastgeber eines Meetings"
           }
         }
       }
@@ -380,7 +380,7 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eine Besprechung wurde an dich übergeben"
+            "value": "Ein Meeting wurde an dich übergeben"
           }
         }
       }

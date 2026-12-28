@@ -1,5 +1,5 @@
 # TeamCraft-Mails – Deutsch
-# Was Besprechungseinladungen und E-Mail-Erinnerungen sagen, die des Servers und der Apps
+# Was Meeting-Einladungen und E-Mail-Erinnerungen sagen, die des Servers und der Apps
 # (teamcraft_client_api::calendar::mail_texts).
 
 ## Datum und Uhrzeit
@@ -30,15 +30,15 @@ month-october = Oktober
 month-november = November
 month-december = Dezember
 
-## Besprechungseinladungen
+## Meeting-Einladungen
 invitation-subject = Einladung: { $title }
 invitation-subject-updated = Aktualisierte Einladung: { $title }
 invitation-subject-cancelled = Abgesagt: { $title }
-invitation-status-updated = Diese Besprechung wurde geändert.
-invitation-status-cancelled = Diese Besprechung wurde abgesagt.
+invitation-status-updated = Dieses Meeting wurde geändert.
+invitation-status-cancelled = Dieses Meeting wurde abgesagt.
 invitation-organizer = Organisator
-invitation-location = { $brand }-Besprechung
+invitation-location = { $brand }-Meeting
 invitation-join = Jetzt teilnehmen
 invitation-help = Hilfe
-invitation-options = Besprechungsoptionen
-invitation-meeting-code = Besprechungscode
+invitation-options = Meeting-Optionen
+invitation-meeting-code = Meeting-Code

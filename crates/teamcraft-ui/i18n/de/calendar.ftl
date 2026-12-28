@@ -27,9 +27,9 @@ calendar-view-month = Monat
 calendar-view-agenda = Agenda
 calendar-tasks = Aufgaben
 calendar-join-link = Mit Link oder Code teilnehmen
-calendar-join-label = Besprechungslink oder Code
-calendar-join-invalid = Das ist kein Besprechungslink und kein Code. Füge den ganzen Link ein.
-calendar-new-meeting = Neue Besprechung
+calendar-join-label = Meeting-Link oder Code
+calendar-join-invalid = Das ist kein Meeting-Link und kein Code. Füge den ganzen Link ein.
+calendar-new-meeting = Neues Meeting
 calendar-new-event = Neuer Termin
 calendar-new-task = Neue Aufgabe
 calendar-new-more = Weitere Möglichkeiten
@@ -105,7 +105,7 @@ calendar-priority-high = Hoch
 calendar-priority-medium = Mittel
 calendar-priority-low = Niedrig
 calendar-assignees = Zugewiesen an
-calendar-online-meeting = Onlinebesprechung
+calendar-online-meeting = Online-Meeting
 calendar-location-placeholder = Ort hinzufügen
 calendar-description-placeholder = Beschreibung hinzufügen
 calendar-length-minutes = { $count } Min.
@@ -243,7 +243,7 @@ calendar-error-interval = Gib eine Zahl von 1 bis 999 ein.
 calendar-error-count = Gib eine Anzahl von 1 bis 1000 ein.
 calendar-error-until = Gib den letzten Tag ein.
 calendar-error-no-work-days = Lege zuerst in den Einstellungen deine Arbeitstage fest.
-calendar-error-meeting-repeat = Besprechungen können nur täglich, wöchentlich oder monatlich wiederholt werden.
+calendar-error-meeting-repeat = Meetings können nur täglich, wöchentlich oder monatlich wiederholt werden.
 
 ## Calendar list
 calendar-list = Kalender
@@ -303,12 +303,12 @@ calendar-reminder-open-chat = Chat öffnen
 
 ## Settings
 
-## Besprechungen im Kalender (docs/calendar.md §6)
+## Meetings im Kalender (docs/calendar.md §6)
 calendar-scope-following = Diesen und alle folgenden Termine
 calendar-field-externals = Per E-Mail einladen
 calendar-externals-placeholder = name@example.com, eine pro Zeile
-calendar-meeting-not-e2ee = Titel, Zeit und Teilnehmende von Besprechungen sind nicht Ende-zu-Ende-verschlüsselt, da der Server Einladungen und Erinnerungen versendet. Chat und Anruf sind verschlüsselt.
-calendar-mark-not-e2ee = Besprechung, nicht Ende-zu-Ende-verschlüsselt
+calendar-meeting-not-e2ee = Titel, Zeit und Teilnehmende von Meetings sind nicht Ende-zu-Ende-verschlüsselt, da der Server Einladungen und Erinnerungen versendet. Chat und Anruf sind verschlüsselt.
+calendar-mark-not-e2ee = Meeting, nicht Ende-zu-Ende-verschlüsselt
 calendar-mark-unanswered = Einladung, noch nicht beantwortet
 calendar-invitation-organizer = Organisiert von { $name }
 calendar-invitation-answer = Deine Antwort
@@ -403,7 +403,7 @@ calendar-colleagues-limit = { $count ->
     [one] Höchstens ein Kalender. Entferne zuerst einen.
    *[other] Höchstens { $count } Kalender. Entferne zuerst einen.
 }
-calendar-colleagues-off = Belegte Zeiten sind auf diesem Server deaktiviert. Es werden nur Besprechungen angezeigt.
+calendar-colleagues-off = Belegte Zeiten sind auf diesem Server deaktiviert. Es werden nur Meetings angezeigt.
 calendar-colleagues-failed = Belegte Zeiten konnten nicht geladen werden.
 calendar-colleagues-truncated = Belegte Zeiten von { $name } möglicherweise unvollständig.
 calendar-colleague-remove = Kalender von { $name } entfernen
@@ -436,7 +436,7 @@ calendar-week-column = Kalenderwoche
 ## The quick form
 calendar-quick-kind = Art
 calendar-kind-event = Termin
-calendar-kind-meeting = Besprechung
+calendar-kind-meeting = Meeting
 calendar-kind-task = Aufgabe
 calendar-quick-title-placeholder = Titel hinzufügen
 calendar-quick-due-at = Fällig { $when }

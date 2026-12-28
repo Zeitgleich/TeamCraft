@@ -152,7 +152,7 @@
   <string name="call_presence_joined">Jemand kommt dazu</string>
   <string name="call_presence_left">Jemand geht</string>
   <string name="call_presence_lobby">Jemand wartet in der Lobby</string>
-  <string name="call_presence_lobby_hint">In Besprechungen, die du leitest.</string>
+  <string name="call_presence_lobby_hint">In Meetings, die du leitest.</string>
   <string name="call_presence_volume">Lautstärke</string>
   <string name="call_presence_volume_value">%1$d %%</string>
   <string name="call_presence_limit">Töne in großen Anrufen</string>
@@ -345,7 +345,7 @@
   <string name="settings_group_media">Fotos und Videos</string>
   <string name="settings_group_calls">Anrufe</string>
   <string name="settings_group_messages">Nachrichten</string>
-  <string name="settings_group_meetings">Besprechungen</string>
+  <string name="settings_group_meetings">Meetings</string>
   <string name="settings_group_push">Push</string>
   <string name="settings_group_privacy">Privatsphäre</string>
   <string name="push_mode_title">Push-Benachrichtigungen</string>

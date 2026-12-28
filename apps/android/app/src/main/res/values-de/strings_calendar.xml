@@ -240,8 +240,8 @@
   <string name="calendar_scope_following_events">Diesen und alle folgenden Termine</string>
   <string name="calendar_scope_following_tasks">Diese und alle folgenden Aufgaben</string>
   <string name="calendar_everyone_in">Alle in %1$s</string>
-  <string name="calendar_meeting_not_e2ee">Titel, Zeit und Teilnehmende von Besprechungen sind nicht Ende-zu-Ende-verschlüsselt, da der Server Einladungen und Erinnerungen versendet. Chat und Anruf sind verschlüsselt.</string>
-  <string name="calendar_mark_not_e2ee">Besprechung, nicht Ende-zu-Ende-verschlüsselt</string>
+  <string name="calendar_meeting_not_e2ee">Titel, Zeit und Teilnehmende von Meetings sind nicht Ende-zu-Ende-verschlüsselt, da der Server Einladungen und Erinnerungen versendet. Chat und Anruf sind verschlüsselt.</string>
+  <string name="calendar_mark_not_e2ee">Meeting, nicht Ende-zu-Ende-verschlüsselt</string>
   <string name="calendar_mark_unanswered">Einladung, noch nicht beantwortet</string>
   <string name="calendar_invitation_organizer">Organisiert von %1$s</string>
   <string name="calendar_answer_accept">Zusagen</string>
@@ -348,7 +348,7 @@
     <item quantity="one">Du kannst einen Kalender öffnen. Entferne zuerst einen.</item>
     <item quantity="other">Du kannst bis zu %d Kalender öffnen. Entferne zuerst einen.</item>
   </plurals>
-  <string name="calendar_colleagues_off">Belegte Zeiten sind auf diesem Server deaktiviert. Es werden nur Besprechungen angezeigt.</string>
+  <string name="calendar_colleagues_off">Belegte Zeiten sind auf diesem Server deaktiviert. Es werden nur Meetings angezeigt.</string>
   <string name="calendar_colleagues_failed">Belegte Zeiten konnten nicht geladen werden.</string>
   <string name="calendar_colleague_remove">Kalender von %1$s entfernen</string>
   <string name="calendar_colleague_busy">belegt</string>

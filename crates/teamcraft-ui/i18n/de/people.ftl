@@ -54,10 +54,10 @@ status-preset-sick = Krank
 status-preset-vacation = Im Urlaub
 status-until = bis { $time }
 status-until-today = bis Ende des Tages
-status-presets-only = Dein Arbeitsbereich bietet diese Status zur Auswahl an.
+status-presets-only = Dein Workspace bietet diese Status zur Auswahl an.
 
 ## Administration
-user-deleted-name = Gelöschter Nutzer
+user-deleted-name = Gelöschte Person
 
 ## Einrichtung der Schlüssel
 # ---- Meetings ----
@@ -89,8 +89,8 @@ profile-show-calendar = Kalender anzeigen
 profile-email-copied = Kopiert
 profile-shared = Gemeinsam
 profile-shared-spaces = Gemeinsame Spaces
-profile-shared-channels = Gemeinsame Channels
-profile-shared-more = und { $count } weitere Channels
+profile-shared-channels = Gemeinsame Kanäle
+profile-shared-more = und { $count } weitere Kanäle
 directory-title = Personen
 directory-people = Personen
 directory-groups = Gruppen

@@ -6,6 +6,8 @@ use crate::state::SettingsTab;
 
 /// Most hits listed at once; a short query matches a lot.
 const MAX_HITS: usize = 30;
+/// Letters typed before a word also finds what the page calls it by another name.
+const MIN_SYNONYM_CHARS: usize = 3;
 
 /// The labels (i18n keys) the search knows, by section. A row's label key is also its element ID
 /// (`row_id`), so a new row only needs a line here to be found.
@@ -145,6 +147,23 @@ pub struct SettingsHit {
   pub text: String,
 }
 
+/// Whether `text` has every one of `words` (lower case), or what the page calls it: `synonyms` are
+/// `other:word` pairs, and a word finds them from its third letter on.
+fn matches_words(text: &str, words: &[String], synonyms: &str) -> bool {
+  let text = text.to_lowercase();
+  words.iter().all(|word| {
+    text.contains(word.as_str())
+      || synonyms
+        .split_whitespace()
+        .filter_map(|pair| pair.split_once(':'))
+        .any(|(other, shown)| {
+          let is_meant = word.starts_with(other)
+            || (word.chars().count() >= MIN_SYNONYM_CHARS && other.starts_with(word.as_str()));
+          is_meant && text.contains(shown)
+        })
+  })
+}
+
 /// The sections and rows whose name contains every word of `query` (any case); rows of the
 /// desktop app only where `is_desktop_app`.
 pub fn search(i18n: I18n, query: &str, is_desktop_app: bool) -> Vec<SettingsHit> {
@@ -152,10 +171,8 @@ pub fn search(i18n: I18n, query: &str, is_desktop_app: bool) -> Vec<SettingsHit>
   if words.is_empty() {
     return Vec::new();
   }
-  let matches = |text: &str| {
-    let text = text.to_lowercase();
-    words.iter().all(|word| text.contains(word.as_str()))
-  };
+  let synonyms = i18n.t("settings-search-synonyms");
+  let matches = |text: &str| matches_words(text, &words, &synonyms);
   let sections = SettingsTab::ALL.into_iter().filter_map(|tab| {
     let text = i18n.t(&section_label_key(tab));
     matches(&text).then_some(SettingsHit {
@@ -241,6 +258,17 @@ mod tests {
     for key in DESKTOP_APP_ONLY {
       assert!(ENTRIES.iter().any(|(_, entry)| entry == key), "{key}");
     }
+  }
+
+  #[test]
+  fn a_replaced_word_still_finds_the_row() {
+    let pairs = "besprechung:meeting";
+    let is_found = |query: &str| matches_words("Vor einem Meeting erinnern", &[query.to_owned()], pairs);
+    assert!(is_found("meeting"));
+    assert!(is_found("bespr"));
+    assert!(is_found("besprechungen"));
+    assert!(!is_found("be"));
+    assert!(!is_found("anruf"));
   }
 
   #[test]

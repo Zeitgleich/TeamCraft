@@ -1,18 +1,18 @@
-TeamCraft ist ein Team-Chat für Unternehmen und Organisationen, die ihren eigenen Server betreiben. Channels, Direktnachrichten, Anrufe und Meetings sind Ende-zu-Ende-verschlüsselt: Der Server speichert und verteilt die Nachrichten, kann sie aber nicht lesen.
+TeamCraft ist ein Team-Chat für Unternehmen und Organisationen, die ihren eigenen Server betreiben. Kanäle, Direktnachrichten, Anrufe und Meetings sind Ende-zu-Ende-verschlüsselt: Der Server speichert und verteilt die Nachrichten, kann sie aber nicht lesen.
 
 Für die App brauchst du einen TeamCraft-Server. Deine Organisation betreibt ihn, und du meldest dich mit deinem Firmenkonto an (Single Sign-on).
 
 CHAT
-• Channels in Spaces, Direktnachrichten und Gruppenchats
+• Kanäle in Spaces, Direktnachrichten und Gruppenchats
 • Threads, Antworten, Reaktionen, Erwähnungen und @channel
 • Nachrichten bearbeiten, löschen, weiterleiten, anheften und merken
 • Fotos und Dateien mit Vorschau, Teilen aus anderen Apps
 • Priorität (wichtig, dringend) und Lesebestätigungen
 • Entwürfe, Ungelesen-Markierung und Sprung zur ersten ungelesenen Nachricht
-• Suche mit Filtern (Person, Channel, Datum, Dateien, Links)
+• Suche mit Filtern (Person, Kanal, Datum, Dateien, Links)
 
 ANRUFE UND MEETINGS
-• Sprach- und Videoanrufe in Direktnachrichten und Channels
+• Sprach- und Videoanrufe in Direktnachrichten und Kanälen
 • Mit Kamera oder stummgeschaltet beitreten, Lautsprecher und Video steuern
 • Sicherheitscode, damit niemand mithört
 • Anstehende Meetings und Beitritt zum Anruf des Meetings
@@ -33,7 +33,7 @@ BENACHRICHTIGUNGEN
 
 FÜR ORGANISATIONEN
 • Läuft auf deinem eigenen Server; Open Source (AGPL-3.0)
-• Anmeldung über euren Identity Provider (OpenID Connect)
-• Administratoren verwalten Personen und Channels ohne Zugriff auf Nachrichteninhalte
+• Anmeldung über euren Identitätsanbieter (OpenID Connect)
+• Admins verwalten Personen und Kanäle ohne Zugriff auf Nachrichteninhalte
 
 TeamCraft gibt es auch für Windows, macOS, Linux und im Browser. Quellcode, Dokumentation und Server-Einrichtung: https://github.com/Zeitgleich/TeamCraft

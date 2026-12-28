@@ -15,7 +15,7 @@
   <string name="error_storage">Die lokalen Daten konnten nicht geöffnet werden.</string>
   <string name="error_generic">Etwas ist schiefgelaufen.</string>
   <string name="you">Du</string>
-  <string name="user_deleted_name">Gelöschter Nutzer</string>
+  <string name="user_deleted_name">Gelöschte Person</string>
   <string name="ok">OK</string>
   <string name="more">Mehr</string>
   <string name="settings_version_title">App-Version</string>

@@ -4,14 +4,14 @@
   <string name="channel_strict_title">Mitgliederänderungen</string>
   <string name="channel_strict_on">Nur die Admins des Kanals und Workspace-Admins ändern die Mitglieder</string>
   <string name="channel_strict_off">Die App jedes Mitglieds nimmt Mitgliederänderungen von jedem Mitglied an</string>
-  <string name="channel_strict_hint">Wenn das an ist, prüft die App jedes Mitglieds jede Änderung an den Mitgliedern selbst: Nur die Admins des Kanals fügen Personen hinzu und entfernen sie, Moderatoren entfernen nur Mitglieder, und Workspace-Inhaber und -Admins behalten beides. Niemand sonst, auch nicht der Server, kann jemanden hinzufügen. Es hindert Mitglieder nicht daran, weiterzugeben, was sie lesen können.</string>
+  <string name="channel_strict_hint">Wenn das an ist, prüft die App jedes Mitglieds jede Änderung an den Mitgliedern selbst: Nur die Admins des Kanals fügen Personen hinzu und entfernen sie, Moderatoren entfernen nur Mitglieder, und Workspace-Eigentümer und -Admins behalten beides. Niemand sonst, auch nicht der Server, kann jemanden hinzufügen. Es hindert Mitglieder nicht daran, weiterzugeben, was sie lesen können.</string>
   <string name="channel_strict_role_admin">Admin</string>
   <string name="channel_strict_role_moderator">Moderator</string>
   <string name="channel_strict_turn_on">Einschalten</string>
-  <string name="channel_strict_turn_on_confirm">Mitgliederänderungen nur durch Admins einschalten? Die oben genannten Personen verlieren, was neben ihnen steht. Nur die Admins des Kanals oder Workspace-Inhaber und -Admins können es wieder ausschalten.</string>
+  <string name="channel_strict_turn_on_confirm">Mitgliederänderungen nur durch Admins einschalten? Die oben genannten Personen verlieren, was neben ihnen steht. Nur die Admins des Kanals oder Workspace-Eigentümer und -Admins können es wieder ausschalten.</string>
   <string name="channel_strict_turn_off">Ausschalten</string>
   <string name="channel_strict_turn_off_confirm">Mitgliederänderungen nur durch Admins ausschalten? Dann kann die App jedes Mitglieds wieder Personen hinzufügen und entfernen.</string>
-  <string name="channel_strict_ask_workspace_admin">Nur Workspace-Inhaber und -Admins können das einschalten. Frag eine dieser Personen.</string>
+  <string name="channel_strict_ask_workspace_admin">Nur Workspace-Eigentümer und -Admins können das einschalten. Frag eine dieser Personen.</string>
   <string name="channel_strict_nobody_loses">Niemand, der heute Mitglieder ändert, verliert das.</string>
   <string name="channel_strict_losses">Wer was verliert, wenn es an ist:</string>
   <string name="channel_strict_loses_changing">kann keine Personen mehr hinzufügen oder entfernen</string>

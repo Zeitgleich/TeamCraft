@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <string name="notification_channel_messages_description">Neue Nachrichten in Channels und Gruppen</string>
+  <string name="notification_channel_messages_description">Neue Nachrichten in Kanälen und Gruppen</string>
   <string name="notification_channel_mentions_description">Direktnachrichten, Erwähnungen und dringende Nachrichten</string>
   <string name="notification_channel_incoming_calls">Eingehende Anrufe</string>
   <string name="notification_channel_incoming_calls_description">Klingelt, wenn dich jemand anruft, auch auf dem Sperrbildschirm</string>
@@ -80,7 +80,7 @@
   <string name="push_kind_message">Nachricht</string>
   <string name="push_kind_call">Anruf</string>
   <string name="push_kind_dismiss">Anderswo gelesen</string>
-  <string name="push_kind_meeting">Besprechung</string>
+  <string name="push_kind_meeting">Meeting</string>
   <string name="push_kind_test">Test</string>
   <string name="push_kind_sync">Hintergrund-Aktualisierung</string>
   <string name="catching_up_in_background">Neue Nachrichten werden abgerufen</string>
@@ -172,13 +172,13 @@
   <string name="notification_channel_meetings">Meeting-Erinnerungen</string>
   <string name="notification_channel_meetings_description">Erinnerungen kurz vor Beginn eines Meetings.</string>
   <string name="meeting_notification_started">%1$s hat begonnen</string>
-  <string name="meeting_notification_started_unnamed">Eine Besprechung hat begonnen</string>
+  <string name="meeting_notification_started_unnamed">Ein Meeting hat begonnen</string>
   <string name="meeting_notification_soon">%1$s beginnt in %2$d Min.</string>
-  <string name="meeting_notification_soon_unnamed">Eine Besprechung beginnt in %1$d Min.</string>
+  <string name="meeting_notification_soon_unnamed">Ein Meeting beginnt in %1$d Min.</string>
   <string name="meeting_notification_co_host">Du bist jetzt Co-Gastgeber von %1$s</string>
-  <string name="meeting_notification_co_host_unnamed">Du bist jetzt Co-Gastgeber einer Besprechung</string>
+  <string name="meeting_notification_co_host_unnamed">Du bist jetzt Co-Gastgeber eines Meetings</string>
   <string name="meeting_notification_handover">%1$s wurde an dich übergeben</string>
-  <string name="meeting_notification_handover_unnamed">Eine Besprechung wurde an dich übergeben</string>
+  <string name="meeting_notification_handover_unnamed">Ein Meeting wurde an dich übergeben</string>
   <string name="notification_mute">Für 8 Stunden stummschalten</string>
   <string name="notification_new_message">Neue Nachricht</string>
   <string name="notification_added_you">Hat dich zur Unterhaltung hinzugefügt</string>

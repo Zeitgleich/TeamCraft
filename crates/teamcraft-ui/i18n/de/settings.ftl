@@ -240,8 +240,8 @@ settings-preview-limit-5mb = Bis 5 MB
 settings-preview-limit-10mb = Bis 10 MB
 settings-preview-limit-25mb = Bis 25 MB
 settings-preview-limit-50mb = Bis 50 MB
-settings-audio-limit = Audio in Gesprächen
-settings-audio-limit-hint = Audiodateien bis zu dieser Größe werden im Gespräch abgespielt. Der Player hält die entschlüsselte Datei im Speicher, solange er sie hat; größere Dateien werden nur heruntergeladen.
+settings-audio-limit = Audio in Unterhaltungen
+settings-audio-limit-hint = Audiodateien bis zu dieser Größe werden in der Unterhaltung abgespielt. Der Player hält die entschlüsselte Datei im Speicher, solange er sie hat; größere Dateien werden nur heruntergeladen.
 settings-audio-limit-16mb = Bis 16 MB
 settings-audio-limit-32mb = Bis 32 MB
 settings-audio-limit-64mb = Bis 64 MB
@@ -286,7 +286,7 @@ notif-preview = Nachrichtentext in Desktop-Benachrichtigungen zeigen
 notif-preview-hint = Aus: Benachrichtigungen nennen nur, wer wo geschrieben hat.
 notif-count-muted = Stummgeschaltete Unterhaltungen mitzählen
 notif-count-muted-hint = Aus: Stummgeschaltete Unterhaltungen zählen nur mit ihren Erwähnungen im App-Badge und in den Summen.
-notif-calls-meetings = Anrufe und Besprechungen
+notif-calls-meetings = Anrufe und Meetings
 notif-ringtone = Klingelton für eingehende Anrufe abspielen
 notif-ringtone-volume = Lautstärke des Klingeltons
 notif-ringtone-volume-25 = 25 %
@@ -301,15 +301,15 @@ notif-ringtone-output-system-default = Standard-Lautsprecher
 notif-ringtone-output-both = Beide
 notif-call-window = Eingehende Anrufe über anderen Apps zeigen
 notif-call-window-hint = Ist TeamCraft im Hintergrund, erscheint ein klingelnder Anruf als kleines Fenster mit Annehmen und Ablehnen in der Bildschirmecke. Aus: als Benachrichtigung.
-notif-meeting-reminder = Vor einer Besprechung erinnern
+notif-meeting-reminder = Vor einem Meeting erinnern
 notif-meeting-reminder-off = Aus
 notif-meeting-reminder-1 = 1 Minute vorher
 notif-meeting-reminder-5 = 5 Minuten vorher
 notif-meeting-reminder-10 = 10 Minuten vorher
 notif-meeting-reminder-15 = 15 Minuten vorher
-notif-meeting-start = Benachrichtigen, wenn eine Besprechung beginnt
-notif-space-meetings = Einladungen zu Besprechungen für einen ganzen Space per E-Mail
-notif-meeting-hint = Für Besprechungen, zu denen du eingeladen bist und die du nicht abgesagt hast. Jedes Gerät erinnert einmal.
+notif-meeting-start = Benachrichtigen, wenn ein Meeting beginnt
+notif-space-meetings = Einladungen zu Meetings für einen ganzen Space per E-Mail
+notif-meeting-hint = Für Meetings, zu denen du eingeladen bist und die du nicht abgesagt hast. Jedes Gerät erinnert einmal.
 notif-sound = Ton
 notif-message-sound = Ton für neue Nachrichten
 notif-message-sound-hint = Spielt auf diesem Gerät mit den Benachrichtigungen neuer Nachrichten, nicht während eines Anrufs.
@@ -362,18 +362,18 @@ notify-missed-call = Verpasster Anruf
 notify-missed-call-from = { $name } hat angerufen
 notify-action-call-back = Zurückrufen
 notify-meeting-soon = { $minutes ->
-    [one] Besprechung in 1 Minute
-   *[other] Besprechung in { $minutes } Minuten
+    [one] Meeting in 1 Minute
+   *[other] Meeting in { $minutes } Minuten
 }
-notify-meeting-now = Besprechung beginnt jetzt
+notify-meeting-now = Meeting beginnt jetzt
 notify-meeting-started = { $name } hat begonnen
-notify-meeting-started-unnamed = Eine Besprechung hat begonnen
+notify-meeting-started-unnamed = Ein Meeting hat begonnen
 notify-meeting-named-soon = { $name } beginnt in { $minutes } Min.
-notify-meeting-named-soon-unnamed = Eine Besprechung beginnt in { $minutes } Min.
+notify-meeting-named-soon-unnamed = Ein Meeting beginnt in { $minutes } Min.
 notify-meeting-co-host = Du bist jetzt Co-Gastgeber von { $name }
-notify-meeting-co-host-unnamed = Du bist jetzt Co-Gastgeber einer Besprechung
+notify-meeting-co-host-unnamed = Du bist jetzt Co-Gastgeber eines Meetings
 notify-meeting-handover = { $name } wurde an dich übergeben
-notify-meeting-handover-unnamed = Eine Besprechung wurde an dich übergeben
+notify-meeting-handover-unnamed = Ein Meeting wurde an dich übergeben
 
 # Workspace management
 settings-section-overview = Übersicht
@@ -514,8 +514,8 @@ settings-methods-sso = Nur SSO
 settings-methods-local = Nur E-Mail und Passwort
 settings-group-mail_texts = Einladungs- und Aktivierungsmail
 settings-group-mail_texts-hint = Texte der eigenen Mails des Servers. Platzhalter: inviter, space, role, url.
-settings-group-meeting_mail = Besprechungsmails
-settings-group-meeting_mail-hint = Besprechungseinladungen. Platzhalter: title, organizer, start, end, description, join_url.
+settings-group-meeting_mail = Meeting-Mails
+settings-group-meeting_mail-hint = Meeting-Einladungen. Platzhalter: title, organizer, start, end, description, join_url.
 settings-hint-bridge_public_url = Wo Quellen eine Integrations-Bridge auf einem eigenen Host erreichen, etwa https://bridge.example.com. Sie wird beim Verbinden einer Quelle mit einem Kanal angeboten. Leer lassen, wenn die Bridge neben dem Server oder bei den Quellen läuft. https verwenden; http nur für localhost. Ohne Benutzername, Query und #Fragment.
 
 ## Key names in keyboard shortcuts (the caps shown on a keyboard)
@@ -815,7 +815,7 @@ report-error-screenshot-type = Wähle ein PNG-, JPEG- oder WebP-Bild.
 report-error-screenshot-size = Wähle ein Bild bis 10 MB.
 report-error-screenshot-read = Das Bild konnte nicht gelesen werden. Wähle es noch einmal oder entferne es.
 report-error-no-recipients = Niemand ist als Empfänger von Problemmeldungen eingerichtet. Bitte eine Eigentümerin oder einen Eigentümer, unter Administration → Sicherheitsrichtlinie Empfänger zu wählen.
-report-error-wrong-conversation = Eine Problemmeldung wurde nicht gesendet: Der Server hat eine Unterhaltung genannt, die nicht die mit ihren Empfängern ist. Sag deinen Administratoren Bescheid.
+report-error-wrong-conversation = Eine Problemmeldung wurde nicht gesendet: Der Server hat eine Unterhaltung genannt, die nicht die mit ihren Empfängern ist. Sag deinen Admins Bescheid.
 report-error-queue-full = Fünf Meldungen warten noch darauf, gesendet zu werden. Versuche es wieder, sobald du online bist.
 
 settings-group-holidays = Feiertage
@@ -921,10 +921,13 @@ settings-calendar-sunday = Sonntag
 settings-calendar-saturday = Samstag
 settings-calendar-length = Dauer neuer Termine
 settings-calendar-reminders = Standard-Erinnerungen
-settings-calendar-reminders-hint = Gelten für neue Termine, Aufgaben und Besprechungen.
+settings-calendar-reminders-hint = Gelten für neue Termine, Aufgaben und Meetings.
 settings-calendar-reminders-timed = Termine mit Uhrzeit
 settings-calendar-reminders-all-day = Ganztägige Termine und Aufgaben
 settings-calendar-second-zone = Zweite Zeitzone
 settings-calendar-second-zone-hint = Zusätzliche Zeitspalte in Tages- und Wochenansicht, z. B. America/New_York. Leer lassen für keine.
 settings-calendar-zone-unknown = Diese Zeitzone ist unbekannt. Verwende einen Namen wie Europe/Berlin.
 calendar-connect-entry = Kalender-App verbinden …
+
+# Other words people search the settings by, as word:word on the page, separated by spaces.
+settings-search-synonyms = besprechung:meeting arbeitsbereich:workspace gespräch:unterhaltung channel:kanal benutzer:person

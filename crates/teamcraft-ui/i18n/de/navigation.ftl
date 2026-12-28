@@ -214,7 +214,7 @@ focus-30-minutes = Für 30 Minuten
 
 # Dateien-Ansicht und Einrichtungs-Checkliste (Issue #301)
 sidebar-shortcuts = Schnellzugriffe
-setup-title = Arbeitsbereich einrichten
+setup-title = Workspace einrichten
 setup-progress = { $done } von { $total }
 setup-dismiss = Checkliste ausblenden
 setup-picture = Profilbild hinzufügen
@@ -305,5 +305,5 @@ conversation-preview-empty = Noch nichts zu zeigen. Öffne die Unterhaltung, um 
 
 ## The calendar's place in the rail (its other texts load with it: calendar.ftl)
 rail-calendar = Kalender
-rail-calendar-tip = Deine Termine, Besprechungen und Aufgaben und die Teamkalender deiner Bereiche
+rail-calendar-tip = Deine Termine, Meetings und Aufgaben und die Teamkalender deiner Spaces
 calendar-title = Kalender

@@ -192,8 +192,8 @@ slash-not-found = Nichts gefunden für „{ $name }“.
 slash-leave-last-member = Du bist als Einzige:r in diesem Kanal: Beim Verlassen wird er gelöscht. Bestätige das im Menü des Kanals.
 slash-status-set = Status gesetzt.
 slash-status-cleared = Status gelöscht.
-slash-status-presets-only = Dein Arbeitsbereich erlaubt nur seine vorgegebenen Status. Wähle einen im Kontomenü.
-slash-status-disabled = Status sind in diesem Arbeitsbereich ausgeschaltet.
+slash-status-presets-only = Dein Workspace erlaubt nur seine vorgegebenen Status. Wähle einen im Kontomenü.
+slash-status-disabled = Status sind in diesem Workspace ausgeschaltet.
 slash-kicked = { $name } wurde aus dieser Unterhaltung entfernt.
 slash-invited = { $name } wurde zu dieser Unterhaltung hinzugefügt.
 slash-msg-send-there = Unterhaltung geöffnet. Schreibe deine Nachricht dort.
@@ -320,7 +320,7 @@ linked-message-from-thread = Aus einem Thread in { $conversation }
 linked-message-open = Zur Nachricht
 linked-message-deleted = Diese Nachricht wurde gelöscht
 linked-message-not-loaded = Nachricht nicht geladen
-linked-message-unavailable = Nachricht aus einem Gespräch, das du nicht sehen kannst
+linked-message-unavailable = Nachricht aus einer Unterhaltung, die du nicht sehen kannst
 
 ## Settings: sections, search and rows (#327)
 # Dateien-Ansicht und Einrichtungs-Checkliste (Issue #301)
