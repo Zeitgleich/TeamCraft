@@ -50,8 +50,11 @@ import uniffi.teamcraft_ffi.CallStateInfo
 /** How often the bar's clock ticks while it is on screen. */
 private const val TICK_MS = 1000L
 
-/** The in-call green of the system's own "back to the call" chip, dark enough for white text. */
-private val BAR_COLOR = Color(0xFF1E7A50)
+/**
+ * The in-call green of the system's own "back to the call" chip, dark enough for white text; also a
+ * running call's mark in the chat list.
+ */
+internal val CALL_GREEN = Color(0xFF1E7A50)
 
 /**
  * The bar at the top of the app while a call runs and its screen is put away (#2066): the call's
@@ -81,7 +84,7 @@ private fun BarContent(calls: CallController, state: CallStateInfo) {
   val haptics = LocalHapticFeedback.current
   val name by produceState("", state.conversationId) { value = calls.displayName(state.conversationId) }
   val returnLabel = stringResource(R.string.call_return_to, name)
-  Surface(color = BAR_COLOR, contentColor = Color.White, modifier = Modifier.fillMaxWidth()) {
+  Surface(color = CALL_GREEN, contentColor = Color.White, modifier = Modifier.fillMaxWidth()) {
     Row(
       Modifier.windowInsetsPadding(WindowInsets.statusBars).padding(start = 16.dp, end = 8.dp),
       horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -108,7 +111,7 @@ private fun BarContent(calls: CallController, state: CallStateInfo) {
         },
         colors = IconButtonDefaults.filledIconButtonColors(
           containerColor = if (state.isMuted) Color.White else Color.White.copy(alpha = 0.2f),
-          contentColor = if (state.isMuted) BAR_COLOR else Color.White,
+          contentColor = if (state.isMuted) CALL_GREEN else Color.White,
         ),
       ) {
         Icon(

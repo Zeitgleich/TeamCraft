@@ -29,7 +29,7 @@ fun GuestNoticeSection(guests: List<ExpiringGuest>, onExtend: (ExpiringGuest, Lo
   val dates = DateFormat.getDateInstance(DateFormat.MEDIUM)
   Column(Modifier.fillMaxWidth().padding(bottom = Spacing.s)) {
     Text(
-      stringResource(R.string.guest_notice_title).uppercase(),
+      stringResource(R.string.guest_notice_title),
       style = MaterialTheme.typography.labelMedium,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = Modifier.padding(horizontal = Spacing.l, vertical = Spacing.s).semantics { heading() },

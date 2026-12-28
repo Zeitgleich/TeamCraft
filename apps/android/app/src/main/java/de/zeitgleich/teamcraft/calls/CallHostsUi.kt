@@ -137,7 +137,8 @@ private fun HostRow(hosts: MeetingHosts, user: User, isEnabled: Boolean, onActio
     if (actions.isNotEmpty()) {
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         actions.forEach { action ->
-          OutlinedButton(onClick = { onAction(action) }, enabled = isEnabled) {
+          // Buttons share their line, so one that wraps fills its own.
+          OutlinedButton(onClick = { onAction(action) }, enabled = isEnabled, modifier = Modifier.weight(1f)) {
             Text(stringResource(hostActionText(action)))
           }
         }
