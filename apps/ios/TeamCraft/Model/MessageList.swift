@@ -288,16 +288,11 @@ struct FrameStats: Equatable {
   }
 }
 
-/// What scrolling the message list changes and no view shows (the rows on screen, the reactions
-/// reported seen): a reference the conversation keeps outside its state, so scrolling re-renders
-/// nothing (#2180).
+/// What scrolling the message list changes and no view shows (the reactions reported seen): a
+/// reference the conversation keeps outside its state, so scrolling re-renders nothing (#2180).
 @MainActor
 final class ListScrollState {
-  var rows = VisibleRows()
   var reactionMarks = ReactionMarks()
   /// Since when a read after a change waits for the list to rest.
   var maybeReadWaitsSince: Date?
-  /// The rows shown last came from a window away from the newest messages, or left one (issue
-  /// #2618): their newest row moved by paging, not by a new message.
-  var isWindowChange = false
 }

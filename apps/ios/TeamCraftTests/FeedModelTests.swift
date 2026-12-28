@@ -371,6 +371,21 @@ final class FeedModelTests: XCTestCase {
     await feed.quickPass(through: host)
   }
 
+  func testTheMessagesAreMarkedReadOnceTheyShow() async {
+    let host = FakeHost(count: 100)
+    let feed = feed()
+    let unread = conversation(unread: 2)
+    await feed.markRead(unread, through: host)
+    XCTAssertEqual(host.marksRead, 0)
+    let before = feed.readMarkKey(unread)
+    await reload(feed, host, unread: 2)
+    XCTAssertNotEqual(feed.readMarkKey(unread), before)
+    await feed.markRead(unread, through: host)
+    XCTAssertEqual(host.marksRead, 1)
+    await feed.markRead(conversation(), through: host)
+    XCTAssertEqual(host.marksRead, 1, "nothing is unread")
+  }
+
   func testAThreadNamesItsAuthorsAndAsksAgainOnlyForNewOnes() async {
     let host = FakeHost(count: 3)
     let feed = FeedModel(conversationId: conversationId, maybeThreadId: "1", sleep: { _ in })
@@ -458,6 +473,7 @@ private final class FakeHost: FeedHost {
   private(set) var actions: [String] = []
   private(set) var firstUnreadReads = 0
   private(set) var authorReads = 0
+  private(set) var marksRead = 0
 
   init(count: Int) { self.count = count }
 
@@ -540,6 +556,8 @@ private final class FakeHost: FeedHost {
     whileAsked()
     return nil
   }
+
+  func markRead(conversationId: String, maybeThroughMessageId: String?) async { marksRead += 1 }
 
   private func page(_ first: Int, _ last: Int) -> MessagePage {
     let hasNewer = last < count

@@ -19,6 +19,7 @@ protocol FeedHost: AnyObject {
   func readNotifiedConversation(_ conversationId: String) async -> Result<NotifiedConversation?, Error>
   func olderHistory(conversationId: String) async -> OlderHistory?
   func keyCatchUp() async -> KeyCatchUpItem?
+  func markRead(conversationId: String, maybeThroughMessageId: String?) async
 }
 
 extension AppModel: FeedHost {
@@ -29,8 +30,8 @@ extension AppModel: FeedHost {
 }
 
 /// The messages of one conversation, or of one of its threads: reading them, paging both ways, the
-/// holes in the history and the jump to a message (#2887). `ChatPane` draws them and scrolls
-/// the list, whose rows on screen it tells.
+/// holes in the history, the jump to a message and what is marked read (#2887). `ChatPane` draws
+/// them and scrolls the list, whose rows on screen it tells.
 ///
 /// The calls that follow a change get the conversation as their caller had it: a pass keeps the
 /// unread count and the catch-up mark it started with, however long it reads.
@@ -73,7 +74,7 @@ final class FeedModel {
   /// The rows shown last came from a window away from the newest messages, or left one (issue
   /// #2618): their newest row moved by paging, not by a new message.
   @ObservationIgnored private(set) var isWindowChange = false
-  @ObservationIgnored private var rowsOnScreen = VisibleRows()
+  @ObservationIgnored private(set) var rowsOnScreen = VisibleRows()
   /// Holes in the history among the messages (issue #1438): a catch-up read the newest ones first.
   @ObservationIgnored private var gaps: [HistoryGap] = []
   /// A page of a hole was asked for; the next read says how it stands.
@@ -157,6 +158,26 @@ final class FeedModel {
     guard next != laidOut else { return }
     next.revision = laidOut.revision &+ 1
     laidOut = next
+  }
+
+  /// The extras of the messages shown, read again.
+  func reloadExtras(through host: some FeedHost) async {
+    let read = await host.extras(conversationId: conversationId, messageIds: messages.map(\.id))
+    await warmThumbnails(of: read, through: host)
+    extras = read
+  }
+
+  // MARK: Read marks
+
+  /// What is shown is read: once the first messages show, and whenever the list says something
+  /// here is unread or a new message shows (`readMarkKey`).
+  func markRead(_ conversation: ConversationItem, through host: some FeedHost) async {
+    guard hasLoadedMessages, conversation.unreadCount > 0 else { return }
+    await host.markRead(conversationId: conversationId, maybeThroughMessageId: nil)
+  }
+
+  func readMarkKey(_ conversation: ConversationItem) -> ReadMarkKey {
+    ReadMarkKey(isLoaded: hasLoadedMessages, hasUnread: conversation.unreadCount > 0, maybeNewestId: messages.last?.id)
   }
 
   // MARK: The rows on screen
@@ -424,4 +445,11 @@ final class FeedModel {
     maybePaged = paged
     return paged
   }
+}
+
+/// When a conversation pane marks what it shows read.
+struct ReadMarkKey: Hashable {
+  let isLoaded: Bool
+  let hasUnread: Bool
+  let maybeNewestId: String?
 }
