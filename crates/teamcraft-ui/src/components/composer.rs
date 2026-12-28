@@ -1,6 +1,8 @@
 mod draft;
 mod draft_files;
 mod files;
+mod link_dialog;
+mod notice;
 mod send;
 mod suggestions;
 mod text;
@@ -16,7 +18,7 @@ use teamcraft_proto::{ClientMessageId, DEFAULT_MAX_MENTIONS_PER_MESSAGE};
 
 use crate::areas::{Place, lazy_area};
 use crate::clock::format_date_time;
-use crate::components::composer_commands::{self, CommandButton, Notice, NoticeEvent, Outcome};
+use crate::components::composer_commands::{self, CommandButton, NoticeEvent, Outcome};
 use crate::components::composer_editor;
 use crate::components::composer_toolbar::{
   FormatAction, FormatToolbar, SendOptionsMenu, format_action_for, move_focus_vertical,
@@ -54,6 +56,8 @@ use crate::voice_recorder::{ComposerKey, VoiceRecorder};
 
 use self::draft::Draft;
 use self::files::{AttachedPictureEditor, AttachmentChips, Attachments, OutgoingFiles};
+use self::link_dialog::{LinkDialog, LinkDialogForm};
+use self::notice::{ComposerNotice, NoticeText};
 use self::send::SendOptions;
 use self::suggestions::{SuggestionList, Suggestions};
 use self::text::ComposerText;
@@ -155,12 +159,7 @@ pub fn Composer(
   let media_input = NodeRef::<html::Input>::new();
   let camera_input = NodeRef::<html::Input>::new();
   let is_empty = RwSignal::new(true);
-  let notice = RwSignal::new(None::<Notice>);
-  let close_notice = move |event: NoticeEvent| {
-    if notice.with_untracked(|shown| shown.as_ref().is_some_and(|shown| shown.closes_on(event))) {
-      notice.set(None);
-    }
-  };
+  let notice = ComposerNotice::new();
   let has_just_composed = StoredValue::new(false);
   let on_composition_end = move |_| {
     has_just_composed.set_value(true);
@@ -172,13 +171,6 @@ pub fn Composer(
       std::time::Duration::ZERO,
     );
   };
-  // The link dialog: what was selected when it opened, and its fields.
-  let is_link_open = RwSignal::new(false);
-  let link_original = StoredValue::new(String::new());
-  let link_label = RwSignal::new(String::new());
-  let link_url = RwSignal::new(String::new());
-  let is_link_invalid = RwSignal::new(false);
-  let link_url_input = NodeRef::<html::Input>::new();
   let attach_menu = NodeRef::<html::Div>::new();
   let is_attach_menu_open = RwSignal::new(false);
   let is_send_menu_open = RwSignal::new(false);
@@ -246,7 +238,7 @@ pub fn Composer(
     if !attachments.has_files_untracked() {
       match slash::parse(&body) {
         Parsed::Invalid(error) => {
-          notice.set(Some(Notice::Text(composer_commands::explain_error(i18n, &error))));
+          notice.say(composer_commands::explain_error(i18n, &error));
           return;
         },
         Parsed::Command(command) => {
@@ -254,19 +246,19 @@ pub fn Composer(
           let sends = match outcome {
             Outcome::Send(sent) => {
               body = sent;
-              notice.set(None);
+              notice.clear();
               true
             },
             Outcome::Refused(reason) => {
-              notice.set(Some(Notice::Text(reason)));
+              notice.say(reason);
               return;
             },
             Outcome::Notice(shown) => {
-              notice.set(Some(shown));
+              notice.show(shown);
               false
             },
             Outcome::Done => {
-              notice.set(None);
+              notice.clear();
               false
             },
           };
@@ -313,7 +305,7 @@ pub fn Composer(
       });
     }
     text.clear();
-    close_notice(NoticeEvent::Sent);
+    notice.close(NoticeEvent::Sent);
     options.reset();
     attachments.clear();
     if maybe_thread.is_none() {
@@ -339,11 +331,11 @@ pub fn Composer(
     is_send_menu_open.set(false);
     let mut body = match slash::parse(&composer_editor::markdown(&element)) {
       Parsed::Invalid(error) => {
-        notice.set(Some(Notice::Text(composer_commands::explain_error(i18n, &error))));
+        notice.say(composer_commands::explain_error(i18n, &error));
         return;
       },
       Parsed::Command(_) => {
-        notice.set(Some(Notice::Text(i18n.t("schedule-no-command"))));
+        notice.say(i18n.t("schedule-no-command"));
         return;
       },
       Parsed::Message(message) => message,
@@ -361,7 +353,7 @@ pub fn Composer(
     }
     .refusals(&overview.policy);
     if let Some(refusal) = refusals.first() {
-      notice.set(Some(Notice::Text(refusal_text(i18n, *refusal, &overview.policy))));
+      notice.say(refusal_text(i18n, *refusal, &overview.policy));
       return;
     }
     if !is_confirmed && let Some(large) = large_mention(state, conversation, &body) {
@@ -389,9 +381,7 @@ pub fn Composer(
         text.clear();
         options.reset();
         let time = format_date_time(due_at, i18n.locale().tag());
-        notice.set(Some(Notice::Text(
-          i18n.t_with("schedule-done", &[("time", &time)]),
-        )));
+        notice.say(i18n.t_with("schedule-done", &[("time", &time)]));
       },
     );
   };
@@ -438,28 +428,7 @@ pub fn Composer(
 
   // The key press being handled is "paste without formatting"; its `paste` event follows at once.
   let is_plain_paste = StoredValue::new(false);
-  let open_link_dialog = move || {
-    let Some(element) = text.focus() else {
-      return;
-    };
-    text.save_selection(&element);
-    let selected = composer_editor::selected_text();
-    let maybe_url = markdown::is_allowed_link(selected.trim()).then(|| selected.trim().to_owned());
-    link_original.set_value(selected.clone());
-    link_label.set(if maybe_url.is_some() {
-      String::new()
-    } else {
-      selected
-    });
-    link_url.set(maybe_url.unwrap_or_default());
-    is_link_invalid.set(false);
-    is_link_open.set(true);
-    request_animation_frame(move || {
-      if let Some(input) = link_url_input.try_get_untracked().flatten() {
-        drop(input.focus());
-      }
-    });
-  };
+  let link_dialog = LinkDialog::new(text);
   let run_format = move |action: FormatAction| {
     let Some(element) = text.focus() else {
       return;
@@ -468,37 +437,13 @@ pub fn Composer(
       FormatAction::Inline(style) => composer_editor::toggle_inline(&element, style),
       FormatAction::Block(format) => composer_editor::set_block_format(&element, format),
       FormatAction::Link => {
-        open_link_dialog();
+        link_dialog.open();
         return;
       },
       FormatAction::Table => composer_editor::insert_table(&element),
     }
     text.after_edit();
   };
-  let save_link = move || {
-    let url = markdown::with_scheme(link_url.get_untracked().trim());
-    if !markdown::is_allowed_link(&url) {
-      is_link_invalid.set(true);
-      return;
-    }
-    is_link_open.set(false);
-    let Some(element) = editor.get_untracked() else {
-      return;
-    };
-    text.restore_selection(&element);
-    // An unchanged label keeps the selection's own formatting.
-    let label = link_label.get_untracked();
-    let keeps_selection = link_original.with_value(|original| !original.is_empty() && label == *original);
-    composer_editor::insert_link(&url, if keeps_selection { "" } else { &label });
-    text.after_edit();
-  };
-  let close_link_dialog = move || {
-    is_link_open.set(false);
-    if let Some(element) = editor.get_untracked() {
-      text.restore_selection(&element);
-    }
-  };
-
   // ↑ in the empty composer edits the user's newest message here (Slack, Teams, Mattermost).
   let edit_last_message = move || -> bool {
     let me = state.me().id;
@@ -589,8 +534,8 @@ pub fn Composer(
       return;
     }
     // Esc closes a notice first.
-    if key == "Escape" && !has_modifier && notice.with_untracked(Option::is_some) {
-      close_notice(NoticeEvent::Escape);
+    if key == "Escape" && !has_modifier && notice.is_shown_untracked() {
+      notice.close(NoticeEvent::Escape);
       return;
     }
     // Esc in the empty composer of a conversation marks it read, as in the feed (#321); a reply
@@ -662,8 +607,8 @@ pub fn Composer(
     let editor_element = element.clone();
     let settle = move || {
       is_empty.set(composer_editor::is_blank(&element));
-      if notice.with_untracked(|shown| matches!(shown, Some(Notice::Help))) {
-        close_notice(NoticeEvent::Edited(&composer_editor::markdown(&element)));
+      if notice.is_help_untracked() {
+        notice.close(NoticeEvent::Edited(&composer_editor::markdown(&element)));
       }
       text.announce_typing();
       draft.save();
@@ -829,20 +774,8 @@ pub fn Composer(
 
   let maybe_emoji_anchor = RwSignal::new_local(None::<web_sys::Element>);
   // The picker takes the focus; the saved selection puts the emoji where the caret was.
-  // A press outside the composer closes its notice. Removed with the composer: a late event must
-  // not reach its disposed signals.
   let composer_root = NodeRef::<html::Div>::new();
-  let outside_listener = window_event_listener(leptos::ev::pointerdown, move |ev| {
-    let is_inside = composer_root.try_get_untracked().flatten().is_some_and(|root| {
-      ev.target()
-        .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
-        .is_some_and(|node| root.contains(Some(&node)))
-    });
-    if !is_inside && notice.try_with_untracked(Option::is_some).unwrap_or(false) {
-      close_notice(NoticeEvent::PointerOutside);
-    }
-  });
-  on_cleanup(move || outside_listener.remove());
+  notice.close_on_outside_press(composer_root);
   let send_flags = move || {
     let mut flags = Vec::new();
     match options.priority.get() {
@@ -862,8 +795,6 @@ pub fn Composer(
     .and_then(|window| window.match_media("(pointer: coarse)").ok().flatten())
     .is_some_and(|query| query.matches());
 
-  // The link dialog's error, unique per composer (a thread's and the channel's can both be open).
-  let link_error_id = move || format!("{}-link-error", editor_id.get_value());
   view! {
     <div
       class="composer"
@@ -943,93 +874,13 @@ pub fn Composer(
             })
           }
         })}
-        {move || {
-          notice.get().map(|shown| match shown {
-            Notice::Text(message) => view! { <p class="composer-notice" role="status">{message}</p> }.into_any(),
-            Notice::Help => view! {
-              <div class="composer-notice composer-help" role="status">
-                <div class="composer-help-head">
-                  <p>{move || i18n.t("slash-help-title")}</p>
-                  <button
-                    type="button"
-                    class="icon-btn icon-btn-small"
-                    aria-label=move || i18n.t("close") title=move || i18n.t("close")
-                    on:mousedown=|ev| ev.prevent_default()
-                    on:click=move |_| close_notice(NoticeEvent::CloseButton)
-                  >
-                    <Icon name=IconName::Close />
-                  </button>
-                </div>
-                <ul>
-                  {slash::commands(composer_commands::context(state, conversation))
-                    .map(|(name, usage)| view! { <li><code>{format!("/{name} {usage}").trim_end().to_owned()}</code></li> })
-                    .collect_view()}
-                </ul>
-              </div>
-            }
-            .into_any(),
-          })
-        }}
+        <NoticeText notice=notice conversation=conversation />
         <SuggestionList suggestions=suggestions on_accept=Callback::new(move |index| suggestions.accept(index, move || text.after_edit())) />
         <div class="composer-box">
           <Show when=move || text.show_formatting.get() fallback=|| ()>
             <FormatToolbar active=text.active_formats on_action=Callback::new(run_format) />
           </Show>
-          {move || {
-            is_link_open.get().then(|| {
-              view! {
-                <form
-                  class="link-dialog"
-                  novalidate
-                  role="dialog"
-                  aria-label=move || i18n.t("format-link")
-                  on:submit=move |ev| {
-                    ev.prevent_default();
-                    save_link();
-                  }
-                  on:keydown=move |ev: web_sys::KeyboardEvent| {
-                    if ev.key() == "Escape" {
-                      ev.prevent_default();
-                      close_link_dialog();
-                    }
-                  }
-                >
-                  <label>
-                    <span>{move || i18n.t("composer-link-text")}</span>
-                    <input
-                      type="text"
-                      class="input"
-                      prop:value=move || link_label.get()
-                      on:input=move |ev| link_label.set(event_target_value(&ev))
-                    />
-                  </label>
-                  <label>
-                    <span>{move || i18n.t("composer-link-url")}</span>
-                    <input
-                      type="text"
-                      class="input"
-                      autocomplete="url"
-                      inputmode="url"
-                      placeholder="https://"
-                      node_ref=link_url_input
-                      prop:value=move || link_url.get()
-                      aria-invalid=move || is_link_invalid.get().then_some("true")
-                      aria-describedby=move || is_link_invalid.get().then(link_error_id)
-                      on:input=move |ev| {
-                        link_url.set(event_target_value(&ev));
-                        is_link_invalid.set(false);
-                      }
-                    />
-                  </label>
-                  {move || is_link_invalid.get().then(|| view! { <p id=link_error_id() class="composer-error small" role="alert">{move || i18n.t("composer-link-invalid")}</p> })}
-                  <div class="link-dialog-actions">
-                    <button type="button" class="btn btn-small" on:click=move |_| close_link_dialog()>{move || i18n.t("cancel")}</button>
-                    <button type="submit" class="btn btn-small btn-primary">{move || i18n.t("save")}</button>
-                  </div>
-                </form>
-              }
-            })
-          }}
+          <LinkDialogForm dialog=link_dialog error_id=format!("{}-link-error", editor_id.get_value()) />
           <div
             id=editor_id.get_value()
             class="composer-input composer-editor"
