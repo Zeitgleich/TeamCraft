@@ -1,6 +1,7 @@
 //! Meeting chats: setting one up, its members and removals.
 
-use super::{ChangeSource, conversation_members, dm_setup_key};
+use super::dm_setup::dm_setup_key;
+use super::{ChangeSource, conversation_members};
 use crate::api::ServerApi;
 use crate::client::Client;
 use crate::client::meeting_records::meeting_of_chat_key;
