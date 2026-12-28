@@ -773,11 +773,8 @@ mod tests {
 
   use super::*;
   use crate::clock::ManualClock;
-  use crate::records;
-  use crate::store::ConversationEvent;
   use crate::store::MemoryStore;
   use crate::store::MessageContent;
-  use crate::store::Table;
   use crate::store::Unreadable;
   use crate::ui_backend::tests::{id, plain};
   use teamcraft_client_api::model::OlderHistory;
@@ -1101,7 +1098,10 @@ mod tests {
     use crate::entry_tally::EntryNeed;
     #[cfg(feature = "sealed-sqlite")]
     use crate::notify_rules::MentionPreferences;
+    use crate::records;
+    use crate::store::ConversationEvent;
     use crate::store::StaticKeySource;
+    use crate::store::Table;
     use crate::workspace::WorkspaceState;
     #[cfg(feature = "sealed-sqlite")]
     use teamcraft_proto::ConversationKind as ConversationKindProto;
