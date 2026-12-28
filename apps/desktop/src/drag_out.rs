@@ -15,7 +15,7 @@
 //! the next start if the app was killed, as a logout of the desktop does.
 //!
 //! The name comes from the sender of the message, so the core makes it safe before it becomes a file
-//! (`sanitize_file_name`); the page names no path and learns none. The system's drag picture is the
+//! (`safe_file_name`); the page names no path and learns none. The system's drag picture is the
 //! app's icon, never the sender's picture: no decoder of the desktop sees that inside this process.
 
 use std::path::{Path, PathBuf};

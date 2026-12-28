@@ -8,6 +8,7 @@ use teamcraft_client_api::data_export::DataExportScope;
 use teamcraft_proto::{AttachmentId, ClientMessageId, ConversationId, MessageId, ThreadId, UserId};
 
 use crate::account_data::AccountData;
+use crate::file_name::safe_file_name;
 use crate::store::{MessageContent, Priority, StoredMessage, Unreadable};
 
 /// What a reader checks first in `manifest.json`.
@@ -15,6 +16,9 @@ pub const FORMAT: &str = "teamcraft-data-export";
 pub const FORMAT_VERSION: u32 = 1;
 /// Every path of the archive is below this folder, so unpacking it makes one folder.
 pub const ROOT: &str = "teamcraft-export";
+
+/// The longest name from someone else (a file, a calendar) inside the archive, in bytes.
+pub const MAX_NAME_BYTES: usize = 120;
 
 /// The paths of the archive's fixed files.
 pub fn personal_data_path() -> String {
@@ -50,33 +54,8 @@ pub fn messages_path(conversation: ConversationId, part: u32) -> String {
 pub fn file_path(conversation: ConversationId, attachment: AttachmentId, file_name: &str) -> String {
   format!(
     "{ROOT}/files/{conversation}/{attachment}/{}",
-    safe_file_name(file_name)
+    safe_file_name(file_name, MAX_NAME_BYTES)
   )
-}
-
-/// `name` as one path segment every file system takes: no separators, reserved or control
-/// characters, no leading or trailing dots and spaces, at most 120 bytes.
-pub fn safe_file_name(name: &str) -> String {
-  const MAX_BYTES: usize = 120;
-  let replaced: String = name
-    .chars()
-    .map(|character| match character {
-      '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
-      character if character.is_control() => '_',
-      character => character,
-    })
-    .collect();
-  let trimmed = replaced.trim_matches(|character: char| character == '.' || character == ' ');
-  let mut end = trimmed.len().min(MAX_BYTES);
-  while !trimmed.is_char_boundary(end) {
-    end -= 1;
-  }
-  let cut = &trimmed[..end];
-  if cut.is_empty() {
-    "file".to_owned()
-  } else {
-    cut.to_owned()
-  }
 }
 
 /// `manifest.json`: written last, it lists every other file with its size and checksum.
@@ -363,16 +342,20 @@ mod tests {
   use super::*;
 
   #[test]
-  fn file_names_become_one_safe_path_segment() {
-    assert_eq!(safe_file_name("report.pdf"), "report.pdf");
-    assert_eq!(safe_file_name("../../etc/passwd"), "_.._etc_passwd");
-    assert_eq!(safe_file_name(".."), "file");
-    assert_eq!(safe_file_name("a:b*c?.txt"), "a_b_c_.txt");
-    assert_eq!(safe_file_name("line\nbreak"), "line_break");
-    assert_eq!(safe_file_name(""), "file");
-    let long = "ä".repeat(100);
-    let cut = safe_file_name(&long);
-    assert!(cut.len() <= 120 && cut.chars().all(|character| character == 'ä'));
+  fn a_sent_file_keeps_its_name_in_the_archive_made_safe() {
+    let conversation: ConversationId =
+      teamcraft_proto::Id::from_snowflake(teamcraft_proto::Snowflake::new(1).unwrap());
+    let attachment: AttachmentId =
+      teamcraft_proto::Id::from_snowflake(teamcraft_proto::Snowflake::new(2).unwrap());
+    let named = |name: &str| file_path(conversation, attachment, name);
+    assert_eq!(named("report.pdf"), "teamcraft-export/files/1/2/report.pdf");
+    assert_eq!(
+      named("../..\\a:b?.txt"),
+      "teamcraft-export/files/1/2/_.._a_b_.txt"
+    );
+    assert_eq!(named(".."), "teamcraft-export/files/1/2/file");
+    let cut = named(&"ä".repeat(100));
+    assert_eq!(cut, format!("teamcraft-export/files/1/2/{}", "ä".repeat(60)));
   }
 
   #[test]

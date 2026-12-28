@@ -16,9 +16,10 @@ use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use teamcraft_client_api::remote::AttachmentPriority;
 use teamcraft_client_api::video_playback::VideoPlayback;
+use teamcraft_core::file_name::{MAX_SAVED_NAME_BYTES, safe_file_name};
 use teamcraft_proto::{ConversationId, MessageId};
 
-use crate::core::commands::{CoreHost, save_name};
+use crate::core::commands::CoreHost;
 use crate::private_files::{create_private_dir, create_private_file};
 
 /// The folder of videos handed to the system's player, inside the runtime or cache folder.
@@ -137,7 +138,7 @@ fn video_extension(media_type: &str) -> Option<&'static str> {
 
 /// The file's own name with the extension of its media type.
 fn opened_name(file_name: &str, extension: &str) -> String {
-  let name = save_name(file_name);
+  let name = safe_file_name(file_name, MAX_SAVED_NAME_BYTES);
   let stem = Path::new(&name)
     .file_stem()
     .and_then(|stem| stem.to_str())

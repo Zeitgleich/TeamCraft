@@ -15,6 +15,7 @@ use teamcraft_client_api::remote::{
 };
 use teamcraft_client_api::snapshot_changes::{SnapshotChanges, SnapshotCursor};
 use teamcraft_core::clock::{Clock, SystemClock};
+use teamcraft_core::file_name::{MAX_SAVED_NAME_BYTES, safe_file_name};
 use teamcraft_core::store::SecretVault;
 use teamcraft_crypto::backup::Argon2Settings;
 use teamcraft_media::effects::normalize_background_file;
@@ -617,7 +618,7 @@ pub(crate) async fn ask_save_path(
     .dialog()
     .file()
     .set_parent(window)
-    .set_file_name(save_name(file_name));
+    .set_file_name(safe_file_name(file_name, MAX_SAVED_NAME_BYTES));
   if let Ok(downloads) = window.path().download_dir() {
     dialog = dialog.set_directory(downloads);
   }
@@ -650,24 +651,6 @@ fn picked_path(answer: Result<Option<FilePath>, RecvError>) -> Result<Option<Pat
       .into_path()
       .map(Some)
       .map_err(|_| SaveDialogError::NotLocal),
-  }
-}
-
-/// The name the save dialog suggests: the sender's file name without path separators or control
-/// characters, so it can't point the dialog elsewhere.
-pub(crate) fn save_name(file_name: &str) -> String {
-  let cleaned: String = file_name
-    .chars()
-    .map(|character| match character {
-      '/' | '\\' | ':' => '_',
-      character if character.is_control() => '_',
-      character => character,
-    })
-    .collect();
-  let trimmed = cleaned.trim().trim_start_matches('.');
-  match trimmed.is_empty() {
-    true => "file".to_owned(),
-    false => trimmed.to_owned(),
   }
 }
 
@@ -817,16 +800,6 @@ mod tests {
     );
     let remote = FilePath::Url(url::Url::parse("https://example.com/picked.wav").unwrap());
     assert_eq!(picked_path(Ok(Some(remote))), Err(SaveDialogError::NotLocal));
-  }
-
-  #[test]
-  fn the_suggested_save_name_stays_a_file_name() {
-    assert_eq!(save_name("beach photo.jpg"), "beach photo.jpg");
-    assert_eq!(save_name("../../.bashrc"), "_.._.bashrc");
-    assert_eq!(save_name("C:\\Users\\a.txt"), "C__Users_a.txt");
-    assert_eq!(save_name("line\nbreak.txt"), "line_break.txt");
-    assert_eq!(save_name("..."), "file");
-    assert_eq!(save_name(""), "file");
   }
 
   /// A new device signs in and the UI starts the core at once, before any refresh loop copied the

@@ -91,6 +91,12 @@ teamcraft-export/
 
 IDs are the server's (decimal strings); times are Unix milliseconds (UTC).
 
+`<file name>` and `<name>` are names other people chose, made safe for every file system: path
+separators, `: * ? " < > |`, control characters and characters that change the direction of text
+become `_`, dots and spaces go at both ends, a name Windows keeps for a device (`CON`, `NUL.txt`)
+gets a `_` in front, and at most 120 bytes stay. A name with nothing left is `file`. The name as
+sent stays in the message and in `missing_files`.
+
 **`manifest.json`**
 
 | Field            | Meaning                                                                                   |
