@@ -41,7 +41,7 @@ ALLOWED = {
   "apps/desktop/src/core/dev_bridge.rs": "dev-only bridge sets demo custom statuses",
   "apps/ios/TeamCraft/Model/ChatActions.swift": "doc comment example of a custom status: user content",
   "apps/ios/TeamCraft/UI/ChatPane.swift": "quick reactions: reactions are user content",
-  "apps/android/app/src/main/java/de/zeitgleich/teamcraft/ui/screens/Conversation.kt": "quick reactions: reactions are user content",
+  "apps/android/app/src/main/java/de/zeitgleich/teamcraft/ui/screens/MessageActions.kt": "quick reactions: reactions are user content",
   "apps/android/app/src/main/java/de/zeitgleich/teamcraft/ui/screens/MessageFeed.kt": "quick reaction constant: reactions are user content",
 }
 

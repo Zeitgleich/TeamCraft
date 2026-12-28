@@ -21,7 +21,7 @@ ktlint_standard_spacing-between-declarations-with-annotations = disabled
 ktlint_standard_statement-wrapping = disabled
 # Enums end with `Last;`, not `Last,` and a `;` line of its own.
 ktlint_standard_trailing-comma-on-declaration-site = disabled
-# Files are named after their topic (`Conversation.kt` holds the conversation screen's parts).
+# Files are named after their topic (`Composer.kt` holds the composer's parts).
 ktlint_standard_filename = disabled
 # Imports are grouped by hand (platform, libraries, app, bindings); no order is enforced yet.
 ktlint_standard_import-ordering = disabled

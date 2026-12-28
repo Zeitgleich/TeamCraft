@@ -122,6 +122,7 @@ import uniffi.teamcraft_ffi.ConversationKind
 import uniffi.teamcraft_ffi.CreateOutcome
 import de.zeitgleich.teamcraft.ui.forms.AddPeopleFailure
 import de.zeitgleich.teamcraft.ui.forms.CreateResult
+import de.zeitgleich.teamcraft.ui.screens.ComposerHost
 import uniffi.teamcraft_ffi.LeaveChoice
 import uniffi.teamcraft_ffi.GroupMentionReachItem
 import uniffi.teamcraft_ffi.MentionableGroupItem
@@ -206,7 +207,7 @@ private const val REFRESH_MIN_MS = 600L
 // How confirming a device link ended. NOT_CONFIRMED: the keys went out but never arrived (#2445).
 enum class LinkConfirmation { CONFIRMED, WRONG_CODE, ATTEMPT_ENDED, NOT_CONFIRMED, FAILED }
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel(application: Application) : AndroidViewModel(application), ComposerHost {
   private val graph = TeamCraftApplication.graph(application)
   private val state = MutableStateFlow<AppState>(AppState.Starting)
   // Above the `init` blocks: the first refresh fills it from the start cache before it suspends.
@@ -304,21 +305,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val failures = MutableStateFlow<Int?>(null)
 
   /** Files picked in a composer and not sent yet, by conversation and thread ([pickedKey]). */
-  val pickedFiles = mutableStateMapOf<String, List<PickedFile>>()
+  override val pickedFiles = mutableStateMapOf<String, List<PickedFile>>()
 
   /**
    * Draft files the composers removed or sent (#1220): they don't show again while the core
    * catches up. IDs are random and few; the oldest go past [MAX_GONE_DRAFT_FILES].
    */
-  val goneDraftFiles = mutableStateListOf<String>()
+  override val goneDraftFiles = mutableStateListOf<String>()
 
   private val sendAttempts = SendAttemptPrefs(application)
 
   /** Where each composer's send stands (#1579): pending, failed with a retry, or nothing. */
-  val composerSend = ComposerSend(sendAttempts)
+  override val composerSend = ComposerSend(sendAttempts)
 
   /** Messages the list shows before the core listed them (#2530). */
-  val shownSends = ShownSends()
+  override val shownSends = ShownSends()
 
   /** Staged files whose draft copy is being made, so a second call doesn't attach them twice. */
   private val draftAttaching = mutableSetOf<String>()
@@ -1193,7 +1194,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
   /** Runs a `ChatAction` built with [ChatActions]; failures show as [lastFailure]. */
-  fun act(action: String, onRefused: () -> Unit = {}) = viewModelScope.launch {
+  override fun act(action: String, onRefused: () -> Unit) = viewModelScope.launch {
     try {
       chat.act(action)
     } catch (failure: TeamCraftException) {
@@ -1234,7 +1235,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * conversation doesn't stop it. [onSent] runs once the core has the message; a failure stays on
    * the composer ([ComposerSend]) with its reason, for a retry with the same message ID.
    */
-  fun sendFromComposer(key: String, attempt: SendAttempt, action: String, onFailed: () -> Unit = {}, onSent: () -> Unit) = viewModelScope.launch {
+  override fun sendFromComposer(key: String, attempt: SendAttempt, action: String, onFailed: () -> Unit, onSent: () -> Unit) = viewModelScope.launch {
     @StringRes val maybeFailure = try {
       tryAct(action)
     } catch (failure: CancellationException) {
@@ -1433,7 +1434,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   /** Shows a message once, like a failed action. */
-  fun showFailure(@StringRes message: Int) {
+  override fun showFailure(@StringRes message: Int) {
     failures.value = message
   }
 
@@ -1553,7 +1554,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun pickedKey(conversation: String, maybeThread: String?) = "$conversation/${maybeThread.orEmpty()}"
+  override fun pickedKey(conversation: String, maybeThread: String?) = "$conversation/${maybeThread.orEmpty()}"
 
   /**
    * Attaches the composer's picked files that aren't in its draft yet (#1220): the draft keeps them
@@ -1584,7 +1585,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   /** A picked file taken out of the composer: out of the draft too, and its staged copies go. */
-  fun removePicked(conversation: String, maybeThread: String?, file: PickedFile) {
+  override fun removePicked(conversation: String, maybeThread: String?, file: PickedFile) {
     file.maybeDraft?.let { removeDraftFile(conversation, maybeThread, it.id) }
     viewModelScope.launch(Dispatchers.IO) { DraftFiles.pathsOfRemoved(file).forEach { deleteStaged(it) } }
   }
@@ -1599,7 +1600,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
    * The composer's files went with a message: the draft's files don't show again while the core
    * catches up, and the composer's own names of those that went from the draft's copy go.
    */
-  fun pickedSent(sent: List<PickedFile>, draftIds: List<String>) {
+  override fun pickedSent(sent: List<PickedFile>, draftIds: List<String>) {
     forgetDraftFiles(sent.mapNotNull { it.maybeDraft?.id } + draftIds)
     val left = DraftFiles.leftAfterSend(sent)
     if (left.isNotEmpty()) viewModelScope.launch(Dispatchers.IO) { left.forEach { deleteStaged(it) } }
