@@ -72,12 +72,10 @@
 
 .key-banner > svg {
   flex: none;
-  align-self: flex-start;
-  margin-top: 1px;
 }
 
 .key-banner-text {
-  flex: 1 1 14rem;
+  flex: 999 1 14rem;
   min-width: 0;
   display: flex;
   flex-direction: column;
