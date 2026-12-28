@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 use teamcraft_client_api::calls::{
-  CallEndReason, CallMoveOffer, CallStatusSounds, CallsUnavailableReason, OrgBackgroundRule,
+  CallEndReason, CallMoveOffer, CallStatusSounds, CallsUnavailableReason, OrgBackgroundRule, OrgBackgrounds,
   RemoteVideoTrack, RingbackTone, ScreenContentMode, ScreenShareResolution, VideoQuality,
 };
 use teamcraft_proto::OrgBackgroundId;
@@ -345,6 +345,14 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
 
   fn space_conversations(&self, space: SpaceId) -> Vec<Conversation> {
     self.chat.space_conversations(space)
+  }
+
+  fn favorite_channels(&self) -> Vec<Conversation> {
+    self.chat.favorite_channels()
+  }
+
+  fn listed_conversations(&self) -> Vec<Conversation> {
+    self.chat.listed_conversations()
   }
 
   fn direct_conversations(&self) -> Vec<Conversation> {
@@ -696,6 +704,10 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
 
   fn delete_background_image(&self, id: BackgroundId) {
     self.chat.delete_background_image(id);
+  }
+
+  fn org_backgrounds(&self) -> OrgBackgrounds {
+    self.chat.org_backgrounds()
   }
 
   fn add_org_background(&self, name: &str, picture: Vec<u8>) {
@@ -1212,6 +1224,10 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
 
   fn download_file(&self, conversation: ConversationId, message: MessageId) {
     self.chat.download_file(conversation, message);
+  }
+
+  fn download_attachment(&self, conversation: ConversationId, message: MessageId, file_id: &str) {
+    self.chat.download_attachment(conversation, message, file_id);
   }
 
   fn create_share_link(
@@ -3055,6 +3071,7 @@ fn verified_key(user: UserId) -> String {
 mod tests {
   use std::cell::RefCell;
 
+  use teamcraft_client_api::calls::OrgBackgroundInfo;
   use teamcraft_client_api::model::{GapEdge, HistoryGap, OlderHistory, id_from_raw};
 
   use super::*;
@@ -3104,7 +3121,39 @@ mod tests {
     assert_eq!(hybrid.last_activity(id_from_raw(8)), None);
   }
 
-  /// A chat that notes the history requests and answers the rest from the mock.
+  /// The default fetched every file of the message (#2832).
+  #[test]
+  fn saving_one_file_of_an_album_asks_for_that_file_only() {
+    let hybrid = Hybrid::over_chat(Rc::new(Recorder::default()));
+
+    hybrid.download_attachment(id_from_raw(7), id_from_raw(70), "2");
+
+    assert_eq!(*hybrid.chat.calls.borrow(), ["download file 2 of 70"]);
+  }
+
+  /// The console's page showed no pictures and saved the rule with an empty order (#2832).
+  #[test]
+  fn the_organizations_backgrounds_come_from_the_chat() {
+    let hybrid = Hybrid::over_chat(Rc::new(Recorder::default()));
+
+    assert_eq!(hybrid.org_backgrounds(), Recorder::backgrounds());
+  }
+
+  /// The chat reads both lists in one pass; the trait's defaults go through every space (#2832).
+  #[test]
+  fn the_lists_over_all_spaces_are_the_chats_own() {
+    let hybrid = Hybrid::over_chat(Rc::new(Recorder::default()));
+
+    hybrid.favorite_channels();
+    hybrid.listed_conversations();
+
+    assert_eq!(
+      *hybrid.chat.calls.borrow(),
+      ["favorite channels", "listed conversations"]
+    );
+  }
+
+  /// A chat that notes some requests and answers the rest from the mock.
   struct Recorder {
     inner: MockBackend,
     calls: RefCell<Vec<String>>,
@@ -3116,6 +3165,16 @@ mod tests {
         after: id_from_raw(5),
         index: 3,
         status: OlderHistory::Available,
+      }
+    }
+
+    fn backgrounds() -> OrgBackgrounds {
+      OrgBackgrounds {
+        images: vec![OrgBackgroundInfo {
+          id: id_from_raw(3),
+          name: "Office".to_owned(),
+        }],
+        ..OrgBackgrounds::default()
       }
     }
   }
@@ -3130,6 +3189,27 @@ mod tests {
   }
 
   impl ChatBackend for Recorder {
+    fn favorite_channels(&self) -> Vec<Conversation> {
+      self.calls.borrow_mut().push("favorite channels".to_owned());
+      Vec::new()
+    }
+
+    fn listed_conversations(&self) -> Vec<Conversation> {
+      self.calls.borrow_mut().push("listed conversations".to_owned());
+      Vec::new()
+    }
+
+    fn org_backgrounds(&self) -> OrgBackgrounds {
+      Self::backgrounds()
+    }
+
+    fn download_attachment(&self, _conversation: ConversationId, message: MessageId, file_id: &str) {
+      self
+        .calls
+        .borrow_mut()
+        .push(format!("download file {file_id} of {message}"));
+    }
+
     fn request_history_at(&self, _conversation: ConversationId, at: i64) {
       self.calls.borrow_mut().push(format!("history at {at}"));
     }

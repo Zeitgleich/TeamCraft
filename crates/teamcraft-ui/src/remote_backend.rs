@@ -2556,6 +2556,13 @@ impl ChatBackend for RemoteChat {
     });
   }
 
+  fn org_backgrounds(&self) -> teamcraft_client_api::calls::OrgBackgrounds {
+    match self.ask(ChatQuery::OrgBackgrounds) {
+      Some(ChatAnswer::OrgBackgrounds { backgrounds }) => backgrounds,
+      _ => Default::default(),
+    }
+  }
+
   fn delete_background_image(&self, id: BackgroundId) {
     self.act(ChatAction::DeleteBackgroundImage { id });
   }
@@ -2954,6 +2961,13 @@ impl ChatBackend for RemoteChat {
     match self.ask(ChatQuery::GroupLeftovers) {
       Some(ChatAnswer::GroupLeftovers { leftovers }) => leftovers,
       _ => Vec::new(),
+    }
+  }
+
+  fn leavers_held_by_limit(&self) -> usize {
+    match self.ask(ChatQuery::LeaversHeldByLimit) {
+      Some(ChatAnswer::LeaversHeldByLimit { count }) => count as usize,
+      _ => 0,
     }
   }
 
@@ -3435,6 +3449,14 @@ impl ChatBackend for RemoteChat {
     self.act(ChatAction::DownloadFile {
       conversation,
       message,
+    });
+  }
+
+  fn download_attachment(&self, conversation: ConversationId, message: MessageId, file_id: &str) {
+    self.act(ChatAction::DownloadAttachment {
+      conversation,
+      message,
+      file_id: file_id.to_owned(),
     });
   }
 
@@ -6460,6 +6482,58 @@ mod tests {
       .err()
       .unwrap();
       assert!(error.contains("core_thread"), "{error}");
+    }
+  }
+
+  /// What the console reads from the core: without these the trait's defaults answered (#2832).
+  mod console_reads {
+    use teamcraft_client_api::calls::{OrgBackgroundInfo, OrgBackgrounds};
+
+    use super::refresh_plan::backend;
+    use super::*;
+
+    #[test]
+    fn the_organizations_backgrounds_are_the_cores() {
+      let backend = backend();
+      let backgrounds = OrgBackgrounds {
+        images: vec![OrgBackgroundInfo {
+          id: id_from_raw(3),
+          name: "Office".to_owned(),
+        }],
+        ..OrgBackgrounds::default()
+      };
+      answered(
+        &backend,
+        ChatQuery::OrgBackgrounds,
+        ChatAnswer::OrgBackgrounds {
+          backgrounds: backgrounds.clone(),
+        },
+      );
+
+      assert_eq!(backend.org_backgrounds(), backgrounds);
+    }
+
+    #[test]
+    fn the_leavers_held_by_the_limit_are_the_cores() {
+      let backend = backend();
+      answered(
+        &backend,
+        ChatQuery::LeaversHeldByLimit,
+        ChatAnswer::LeaversHeldByLimit { count: 4 },
+      );
+
+      assert_eq!(backend.leavers_held_by_limit(), 4);
+    }
+
+    fn answered(backend: &RemoteChat, query: ChatQuery, answer: ChatAnswer) {
+      backend.answers.borrow_mut().insert(
+        serde_json::to_string(&query).unwrap(),
+        Slot {
+          maybe_query: Some(query),
+          maybe_answer: Some(answer),
+          ..Slot::default()
+        },
+      );
     }
   }
 
