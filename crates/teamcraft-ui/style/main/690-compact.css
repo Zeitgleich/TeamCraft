@@ -342,6 +342,15 @@
   padding: 0 var(--space-1) 0 var(--space-1);
 }
 
+/* Icon buttons bring their own space to the edge; a title or a segmented control doesn't. */
+:root[data-layout="compact"] .panel-header:has(> .panel-title:first-child) {
+  padding-left: var(--space-4);
+}
+
+:root[data-layout="compact"] .panel-header:has(> .segmented:last-child) {
+  padding-right: var(--space-4);
+}
+
 :root[data-layout="compact"] .channel-header .header-main > :not(.header-identity):not(.compact-back),
 :root[data-layout="compact"] .channel-header .header-actions > .header-btn:not(.compact-keep) {
   display: none;
@@ -526,6 +535,33 @@
 
 :root[data-layout="compact"] .modal-foot > .grow {
   display: none;
+}
+
+/* The same for the rows of buttons on a page: side by side they share the width, and one that has
+   no room next to the others fills its line instead of hanging at one edge. */
+:root[data-layout="compact"] :is(
+  .accounts-actions,
+  .auth-actions,
+  .data-export-buttons,
+  .detail-actions,
+  .directory-invitation-actions,
+  .host-buttons,
+  .host-participant-actions,
+  .meeting-actions,
+  .policy-footer,
+  .profile-actions,
+  .retention-bulk-actions,
+  .row-actions,
+  .set-card-actions,
+  .set-device-actions,
+  .set-profile-actions,
+  .step-actions
+) > .btn:not(:only-child) {
+  flex: 1 1 auto;
+}
+
+:root[data-layout="compact"] :is(.policy-footer, .step-actions) {
+  flex-wrap: wrap;
 }
 
 /* They rise as sheets and fall back out (the lightbox fades, the switcher doesn't move). A sheet

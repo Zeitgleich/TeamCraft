@@ -43,7 +43,7 @@
   background: var(--accent);
   transform: scaleX(var(--setup-done, 0));
   transform-origin: left center;
-  transition: transform 240ms var(--ease-standard, ease-out);
+  transition: transform var(--dur-slow) var(--ease-standard);
 }
 
 .setup-steps {

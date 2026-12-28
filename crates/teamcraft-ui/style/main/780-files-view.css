@@ -124,7 +124,7 @@
   font-size: var(--text-md);
   font-weight: var(--weight-medium);
   -webkit-tap-highlight-color: transparent;
-  transition: background-color 120ms ease-out, color 120ms ease-out;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
 }
 
 .files-chip[aria-pressed="true"] {

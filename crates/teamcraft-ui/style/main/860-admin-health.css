@@ -83,6 +83,8 @@
 .menu-item .badge-count { margin-inline-start: auto; }
 
 .admin-content .instance-card + .instance-card { margin-top: 16px; }
+/* The grid has its own gap; a margin on top pushed every card but the first one down. */
+.admin-content .instance-grid .instance-card { margin-top: 0; }
 
 @media (max-width: 480px) {
   .health-check { flex-direction: column-reverse; align-items: flex-start; gap: 6px; }

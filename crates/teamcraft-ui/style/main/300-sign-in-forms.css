@@ -96,7 +96,7 @@
 /* The question before an action that can't be undone (setting a device up again). */
 .auth-card .auth-confirm-text {
   margin: 0 0 var(--space-3);
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
 }
 
 /* Side by side while both labels fit on one line, stacked (full width) when not. */
@@ -277,7 +277,7 @@
 /* The shared file's name on its download page. */
 .share-page-name {
   margin: var(--space-3) 0;
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
 }
 
@@ -548,9 +548,7 @@
   align-items: center;
   gap: var(--space-3);
   color: var(--text-muted);
-  font-size: var(--text-xs);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--text-sm);
 }
 
 .auth-divider::before,

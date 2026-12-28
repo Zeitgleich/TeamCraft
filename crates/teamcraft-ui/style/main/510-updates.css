@@ -11,7 +11,7 @@
   border-bottom: 1px solid var(--border);
   /* One banner changes its content (#1044): from "available" to its progress to "ready" the
      colours cross-fade, nothing moves. */
-  transition: background-color 200ms ease-out, color 200ms ease-out, border-color 200ms ease-out;
+  transition: background-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
 }
 /* On a phone the text stays next to its icon. One button sits beside it where it has room; two share
    the next line, so they never part. */
@@ -64,6 +64,10 @@
   gap: 8px;
 }
 .instance-card h3 { display: flex; align-items: center; gap: 8px; font-size: var(--text-md); margin: 0; }
+/* A hint belongs to the field above it: close to that one, further from the next. */
+.instance-card > .field { margin-bottom: 0; }
+.instance-card > p + .field { margin-top: var(--space-2); }
+.instance-card > .badge { justify-self: start; }
 .health-dot {
   display: inline-block;
   width: 10px;

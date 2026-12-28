@@ -2162,7 +2162,7 @@
 }
 
 .call-captions-speaker {
-  font-weight: 600;
+  font-weight: var(--weight-semibold);
 }
 
 /* A sentence still going on: its words may still change. */
