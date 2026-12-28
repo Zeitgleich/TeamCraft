@@ -686,6 +686,30 @@ pub fn VerifyContactDialog(user: UserId) -> impl IntoView {
   // Once verified there is nothing left to do here: closing is the main button, taking it back isn't.
   let is_verified = move || verification.with(|verification| verification.is_verified);
   let title_name = name.clone();
+  let close = view! {
+    <button class="btn" class:btn-primary=is_verified data-autofocus=is_verified on:click=move |_| state.close_overlay()>
+      {move || i18n.t("close")}
+    </button>
+  };
+  let mark = view! {
+    <button
+      class="btn"
+      class:btn-primary=move || !is_verified()
+      data-autofocus=move || !is_verified()
+      on:click=move |_| {
+        let is_verified = verification.get_untracked().is_verified;
+        state.write(|backend| backend.set_contact_verified(user, !is_verified));
+      }
+    >
+      {move || if is_verified() { i18n.t("contact-unmark") } else { i18n.t("key-mark-verified") }}
+    </button>
+  };
+  // The main button is the last one. The order is the one at opening: a press never moves the buttons.
+  let buttons = if verification.get_untracked().is_verified {
+    (mark, close).into_any()
+  } else {
+    (close, mark).into_any()
+  };
 
   view! {
     <Modal labelled_by="verify-contact-title" class="modal-small">
@@ -707,21 +731,7 @@ pub fn VerifyContactDialog(user: UserId) -> impl IntoView {
       </div>
       <footer class="modal-foot">
         <span class="grow"></span>
-        <button class="btn" class:btn-primary=is_verified data-autofocus=is_verified on:click=move |_| state.close_overlay()>
-          {move || i18n.t("close")}
-        </button>
-        <button
-          class="btn"
-          class:btn-primary=move || !is_verified()
-          class:btn-danger-quiet=is_verified
-          data-autofocus=move || !is_verified()
-          on:click=move |_| {
-            let is_verified = verification.get_untracked().is_verified;
-            state.write(|backend| backend.set_contact_verified(user, !is_verified));
-          }
-        >
-          {move || if verification.get().is_verified { i18n.t("contact-unmark") } else { i18n.t("key-mark-verified") }}
-        </button>
+        {buttons}
       </footer>
     </Modal>
   }
