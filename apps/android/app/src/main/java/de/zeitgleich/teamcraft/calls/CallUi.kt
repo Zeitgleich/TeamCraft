@@ -187,9 +187,17 @@ private val HAND_TINT = Color(0xFFFFD54F)
 /** The one other person's avatar when nobody shows video (Google Phone's in-call screen). */
 private val SOLO_AVATAR_SIZE = 144.dp
 
+/** Below this the avatar says nothing anymore: the name has the room alone. */
+private val SOLO_AVATAR_MIN = 32.dp
+private val SOLO_AVATAR_GAP = 24.dp
+private val SOLO_STATUS_GAP = 8.dp
+
 /** How far the speaking glow reaches beyond the avatar, at rest and at the pulse's peak. */
 private val GLOW_REST = 6.dp
 private val GLOW_PULSE = 10.dp
+
+/** The room around an avatar for its glow. */
+private val AVATAR_GLOW = GLOW_REST + GLOW_PULSE
 private val GLOW_RING = 3.dp
 private const val GLOW_ALPHA = 0.28f
 private const val GLOW_RING_ALPHA = 0.9f
@@ -592,23 +600,42 @@ private fun SpotlightStage(ui: CallUiState, chrome: ChromeRoom) {
 @Composable
 private fun SoloStage(ui: CallUiState, person: Person, status: CallStatus, chrome: ChromeRoom, reduceMotion: Boolean) {
   val padding = animatedRoom(chrome, reduceMotion)
-  Column(
+  val name = person.name.ifEmpty { ui.name }
+  val nameStyle = MaterialTheme.typography.headlineMedium
+  val statusStyle = MaterialTheme.typography.bodyLarge
+  val maybeOther = person.takeIf { it.userId.isNotEmpty() }
+  BoxWithConstraints(
     Modifier.fillMaxSize().safeDrawingPadding().padding(padding).padding(horizontal = 24.dp),
-    verticalArrangement = Arrangement.Center,
-    horizontalAlignment = Alignment.CenterHorizontally,
+    contentAlignment = Alignment.Center,
   ) {
-    val name = person.name.ifEmpty { ui.name }
-    SpeakingAvatar(person.userId, name, person.isSpeaking, SOLO_AVATAR_SIZE, reduceMotion, Modifier.alpha(if (person.isRejoining) 0.5f else 1f))
-    Spacer(Modifier.size(24.dp))
-    Text(
-      name,
-      style = MaterialTheme.typography.headlineMedium,
-      textAlign = TextAlign.Center,
-      maxLines = 2,
-      overflow = TextOverflow.Ellipsis,
-    )
-    Spacer(Modifier.size(8.dp))
-    StatusLine(status, person.takeIf { it.userId.isNotEmpty() }, MaterialTheme.typography.bodyLarge, hasTile = false)
+    val linesHeight = with(LocalDensity.current) { nameStyle.lineHeight.toDp() + statusStyle.lineHeight.toDp() } + SOLO_STATUS_GAP
+    if (maxHeight < linesHeight) {
+      // Large text in landscape with a notice or two: only the width is free.
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(name, Modifier.weight(1f, fill = false), style = nameStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        StatusLine(status, maybeOther, statusStyle, hasTile = false)
+      }
+      return@BoxWithConstraints
+    }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+      // Measured after the name and the status: it takes what they leave.
+      BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+        val room = minOf(maxWidth, maxHeight - SOLO_AVATAR_GAP) - AVATAR_GLOW * 2
+        if (room >= SOLO_AVATAR_MIN) {
+          SpeakingAvatar(
+            person.userId,
+            name,
+            person.isSpeaking,
+            minOf(room, SOLO_AVATAR_SIZE),
+            reduceMotion,
+            Modifier.padding(bottom = SOLO_AVATAR_GAP).alpha(if (person.isRejoining) 0.5f else 1f),
+          )
+        }
+      }
+      Text(name, style = nameStyle, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+      Spacer(Modifier.size(SOLO_STATUS_GAP))
+      StatusLine(status, maybeOther, statusStyle, hasTile = false)
+    }
   }
 }
 
@@ -771,7 +798,7 @@ private fun SpeakingAvatar(
   }
   Box(
     modifier
-      .size(avatarSize + (GLOW_REST + GLOW_PULSE) * 2)
+      .size(avatarSize + AVATAR_GLOW * 2)
       .drawBehind {
         val strength = level.value
         if (strength == 0f) return@drawBehind
