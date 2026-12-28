@@ -235,6 +235,52 @@ final class ComposerModelTests: XCTestCase {
     XCTAssertTrue(host.drafts.isEmpty)
   }
 
+  /// The user left while it was sent; the core refuses it: the draft has the text and the reply for
+  /// the next visit (#2888).
+  func testASendThatFailsAfterLeavingIsBackInTheDraft() async {
+    let host = FakeHost()
+    let left = composer()
+    await left.loadDraft(through: host)
+    type("lunch", left)
+    left.maybeReply = reply("77")
+    host.refuses = true
+    host.afterSending = { await self.leave(left, host) }
+    await send(left, host)
+    // Nothing draws the composer left behind: no change of it is told or stored any more.
+    let next = composer()
+    await next.loadDraft(through: host)
+    await next.loadReply(through: host)
+    XCTAssertEqual(next.draft, "lunch")
+    XCTAssertEqual(next.maybeReply, reply("77"))
+  }
+
+  func testAScheduleThatFailsAfterLeavingIsBackInTheDraft() async {
+    let host = FakeHost()
+    let left = composer()
+    await left.loadDraft(through: host)
+    type("lunch", left)
+    host.maybeScheduleFailure = .network
+    host.afterSending = { await self.leave(left, host) }
+    await left.schedule(dueAtMs: dueAt, through: host)
+    let next = composer()
+    await next.loadDraft(through: host)
+    XCTAssertEqual(next.draft, "lunch")
+  }
+
+  func testWhatWasWrittenOnReturningStaysWhenTheSendFails() async {
+    let host = FakeHost()
+    let left = composer()
+    await left.loadDraft(through: host)
+    type("lunch", left)
+    host.refuses = true
+    host.afterSending = {
+      await self.leave(left, host)
+      host.storedDraft = "the next one"
+    }
+    await send(left, host)
+    XCTAssertEqual(host.storedDraft, "the next one")
+  }
+
   func testAThreadsComposerReadsNoReplyOfTheConversation() async {
     let host = FakeHost()
     host.maybeStoredReply = reply("77")
@@ -270,6 +316,13 @@ final class ComposerModelTests: XCTestCase {
   private func type(_ text: String, _ composer: ComposerModel) {
     composer.draft = text
     composer.draftChanged(to: text)
+  }
+
+  /// As the view does on its way out: the emptied composer is told and stored.
+  private func leave(_ composer: ComposerModel, _ host: FakeHost) async {
+    composer.draftChanged(to: composer.draft)
+    host.maybeStoredReply = composer.maybeReply
+    await composer.saveDraft(through: host)
   }
 
   private func schedule(_ text: String, _ composer: ComposerModel, _ host: FakeHost) async {
@@ -315,7 +368,10 @@ private final class FakeHost: ComposerHost {
 
   func perform(_ action: ChatAction) async {
     switch action {
-    case .setDraft(_, _, let body): drafts.append(body)
+    case .setDraft(_, _, let body):
+      drafts.append(body)
+      storedDraft = body
+    case .setDraftReply(_, let reply): maybeStoredReply = reply
     case .editMessage(_, let id, let body): edits.append("\(id): \(body)")
     case .attachDraftFiles(_, _, let files): attached += files.map(\.fileName)
     default: break
@@ -332,6 +388,7 @@ private final class FakeHost: ComposerHost {
 
   func performReporting(_ action: ChatAction) async -> AppFailure? {
     if case .scheduleMessage(let request, let dueAtMs) = action { scheduled.append((request, dueAtMs)) }
+    await afterSending()
     return maybeScheduleFailure
   }
 

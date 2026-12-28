@@ -232,6 +232,7 @@ final class ComposerModel {
       maybeScheduleAttempt = (body, id)
       maybeReply = replying
       if failure == .tooLarge { isScheduleTooLarge = true } else { isSendFailed = true }
+      await storeReturned(body, reply: replying, through: host)
     }
   }
 
@@ -276,6 +277,22 @@ final class ComposerModel {
     goneDraftIds.subtract(sentIds)
     if maybeReply == nil { maybeReply = replying }
     if hasFiles { attachmentError = .sendFailed } else { isSendFailed = true }
+    if draft == body { await storeReturned(body, reply: replying, through: host) }
+  }
+
+  /// A refused message is the draft again, also when the user left meanwhile: nothing tells this
+  /// composer's changes any more then, and leaving stored the emptied field (#2888). A newer draft
+  /// in the core stays.
+  private func storeReturned(_ body: String, reply maybeReplying: ComposerReply?, through host: some ComposerHost) async {
+    guard !body.isEmpty else { return }
+    // Before anything waits: whatever still stores this composer's text stores this one.
+    draftSave.edit(body, conversationId: conversationId, threadId: maybeThreadId)
+    guard await host.draft(conversationId: conversationId, threadId: maybeThreadId).isEmpty else { return }
+    await saveDraft(through: host)
+    guard let reply = maybeReplying, maybeThreadId == nil else { return }
+    if await host.draftReply(conversationId: conversationId) == nil {
+      await host.perform(.setDraftReply(conversationId: conversationId, reply: reply))
+    }
   }
 
   /// The row a send shows before the core has it (#2532, #2729), under the ID of the core's outbox
