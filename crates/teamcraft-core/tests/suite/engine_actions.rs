@@ -117,7 +117,7 @@ mod backup {
     run(
       &mut alice,
       ChatAction::ChangePassphrase {
-        passphrase: passphrase.clone(),
+        passphrase: SecretText(passphrase.clone()),
       },
     )
     .await
@@ -141,9 +141,14 @@ mod backup {
     recover(&alice.api, with_kit(&kit)).await.unwrap();
     recover(&alice.api, options(PASSPHRASE)).await.unwrap();
 
-    run(&mut alice, ChatAction::SetRecoveryKey { recovery_key: text })
-      .await
-      .unwrap();
+    run(
+      &mut alice,
+      ChatAction::SetRecoveryKey {
+        recovery_key: SecretText(text),
+      },
+    )
+    .await
+    .unwrap();
     recover(&alice.api, with_kit(&kit)).await.unwrap();
     assert!(recover(&alice.api, options(PASSPHRASE)).await.is_err());
 
@@ -166,7 +171,9 @@ mod backup {
       ChatAction::StageRecoveryKey {
         recovery_key: SecretText(typo()),
       },
-      ChatAction::SetRecoveryKey { recovery_key: typo() },
+      ChatAction::SetRecoveryKey {
+        recovery_key: SecretText(typo()),
+      },
       ChatAction::RotateBackupKey {
         recovery_key: SecretText(typo()),
       },
@@ -345,7 +352,7 @@ mod parts {
     let user = alice.client.user_id();
     let secret = "a passphrase in the wrong place";
     let settings_action = || ChatAction::ChangePassphrase {
-      passphrase: secret.to_owned(),
+      passphrase: SecretText(secret.to_owned()),
     };
     let refusals = [
       alice.client.run_shared_action(settings_action()).await,
@@ -381,7 +388,7 @@ mod parts {
   #[test]
   fn each_place_of_the_app_has_its_own() {
     let user = UserId::from_snowflake(Snowflake::new(1).unwrap());
-    let passphrase = String::new();
+    let passphrase = SecretText(String::new());
     assert_eq!(
       engine_action_part(&ChatAction::OpenDm { user }),
       Some(CommandPart::Shared)

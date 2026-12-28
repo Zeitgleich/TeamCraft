@@ -90,7 +90,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
   ) -> Result<(), CoreError> {
     match action {
       ChatAction::ChangePassphrase { passphrase } => {
-        let passphrase = SecretBytes::new(passphrase.into_bytes());
+        let passphrase = SecretBytes::new(passphrase.0.as_bytes().to_vec());
         self.upload_key_bag_with(&passphrase, argon2).await
       },
       ChatAction::StageRecoveryKey { recovery_key } => {
@@ -98,7 +98,7 @@ impl<A: ServerApi, S: LocalStore> Client<A, S> {
         self.stage_recovery_key(&recovery_key).await
       },
       ChatAction::SetRecoveryKey { recovery_key } => {
-        let recovery_key = parse_recovery_key(&recovery_key)?;
+        let recovery_key = parse_recovery_key(&recovery_key.0)?;
         self.set_recovery_key(&recovery_key).await
       },
       ChatAction::RotateBackupKey { recovery_key } => {

@@ -13,6 +13,7 @@ use teamcraft_client_api::model::ConversationKind;
 use teamcraft_client_api::oidc_login::LoginRequest;
 use teamcraft_client_api::remote::{
   ChatAction, ChatAnswer, ChatQuery, ChatSnapshot, CoreStatus, EnrollRequest, EnrollSecret, LinkStatus,
+  SecretText,
 };
 use teamcraft_client_api::sign_in_look::SignInLook;
 use teamcraft_crypto::backup::Argon2Settings;
@@ -352,7 +353,7 @@ async fn the_recovery_passphrase_can_be_changed_and_the_new_one_recovers() {
   first
     .runtime
     .action(ChatAction::ChangePassphrase {
-      passphrase: NEW_PASSPHRASE.to_owned(),
+      passphrase: SecretText(NEW_PASSPHRASE.to_owned()),
     })
     .await
     .expect("change the passphrase");

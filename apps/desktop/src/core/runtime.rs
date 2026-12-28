@@ -1803,7 +1803,7 @@ impl Core {
         let result = match self.backend.as_ref() {
           Some(backend) => {
             if let Some(unhandled) = action.apply_to(backend) {
-              tracing::warn!(?unhandled, "chat action not handled");
+              tracing::warn!(kind = unhandled.kind_name(), "chat action not handled");
             }
             self.has_queued_sends = true;
             Ok(())
@@ -2385,7 +2385,7 @@ impl Core {
     let backend = self.backend.as_ref().ok_or("this device is not set up yet")?;
     // Everything else goes to the backend, which queues what needs the engine as commands.
     if let Some(unhandled) = action.apply_to(backend) {
-      tracing::warn!(?unhandled, "chat action not handled");
+      tracing::warn!(kind = unhandled.kind_name(), "chat action not handled");
     }
     let ran = self.run_queued_commands().await;
     // New messages go out right away; failures stay in the outbox for the periodic retry.
@@ -3309,7 +3309,7 @@ impl ReadsWhileBusy<'_> {
           return Answered::Done;
         };
         if let Some(unhandled) = action.apply_to(backend) {
-          tracing::warn!(?unhandled, "chat action not handled");
+          tracing::warn!(kind = unhandled.kind_name(), "chat action not handled");
         }
         drop(reply.send(Ok(())));
         return Answered::Queued;

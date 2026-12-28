@@ -2,6 +2,8 @@
 //! UI in the webview. The core owns the encrypted store and the network; the UI keeps a mirror of
 //! what it shows and asks for more through these messages.
 
+use std::fmt::Write as _;
+
 use serde::{Deserialize, Serialize};
 
 use teamcraft_proto::ScheduledMessageId;
@@ -833,8 +835,8 @@ pub struct PasskeyWire {
   pub prf_salt: String,
 }
 
-/// Text that is a secret (a recovery key, a passkey's PRF output): serialized as the plain string,
-/// never shown by `Debug`.
+/// Text that is a secret (a recovery key or passphrase, a passkey's PRF output): serialized as the
+/// plain string, never shown by `Debug`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SecretText(pub String);
@@ -848,6 +850,19 @@ impl std::fmt::Debug for SecretText {
 impl Drop for SecretText {
   fn drop(&mut self) {
     zeroize::Zeroize::zeroize(&mut self.0);
+  }
+}
+
+/// Takes the variant's name from an enum's derived `Debug` text and refuses the rest, so none of the
+/// content is formatted or copied.
+#[derive(Default)]
+struct VariantName(String);
+
+impl std::fmt::Write for VariantName {
+  fn write_str(&mut self, text: &str) -> std::fmt::Result {
+    let end = text.find(|c: char| !c.is_ascii_alphanumeric());
+    self.0.push_str(&text[..end.unwrap_or(text.len())]);
+    end.map_or(Ok(()), |_| Err(std::fmt::Error))
   }
 }
 
@@ -980,7 +995,7 @@ pub enum ChatAction {
   },
   /// Wraps the key backup with a new recovery passphrase (the old one stops working for recovery).
   ChangePassphrase {
-    passphrase: String,
+    passphrase: SecretText,
   },
   /// Adds a wrap of the key backup under the recovery key of a kit being made, before the kit is
   /// shown or saved: from then on the kit opens the backup, even if the setup never finishes. The
@@ -991,7 +1006,7 @@ pub enum ChatAction {
   /// Wraps the key backup with the recovery key of a new recovery kit the user saved; the previous
   /// kit and a legacy passphrase stop working for recovery (e2ee.md §6.5.7).
   SetRecoveryKey {
-    recovery_key: String,
+    recovery_key: SecretText,
   },
   /// Replaces the backup key with a fresh one protected by a new recovery kit the user saved
   /// (e2ee.md §6.6): the old kit, a passphrase and passkeys stop working; the user's other devices
@@ -1664,6 +1679,15 @@ impl ChatAction {
       } => Some((*conversation, *maybe_thread)),
       _ => None,
     }
+  }
+
+  /// What kind of action this is (`SendMessage`), for logs and errors: never what is in it, which can
+  /// be a message's text or a key.
+  pub fn kind_name(&self) -> String {
+    let mut name = VariantName::default();
+    // The error is how the writer ends at the first character after the name.
+    let _ = write!(name, "{self:?}");
+    name.0
   }
 
   /// Runs the action on a backend. The original actions are left to the host, which handles
@@ -3972,6 +3996,54 @@ mod tests {
   }
 
   #[test]
+  fn actions_with_a_secret_never_debug_print_it() {
+    let secret = || SecretText("TOP-SECRET".into());
+    let passkey = PasskeyWire {
+      credential_id: "Y3JlZA".into(),
+      prf_salt: "c2FsdA".into(),
+    };
+    for action in [
+      ChatAction::ChangePassphrase { passphrase: secret() },
+      ChatAction::StageRecoveryKey {
+        recovery_key: secret(),
+      },
+      ChatAction::SetRecoveryKey {
+        recovery_key: secret(),
+      },
+      ChatAction::RotateBackupKey {
+        recovery_key: secret(),
+      },
+      ChatAction::AddPasskey {
+        passkey,
+        prf_output: secret(),
+      },
+    ] {
+      let shown = format!("{action:?} {action:#?}");
+      assert!(!shown.contains("SECRET"), "{}", action.kind_name());
+    }
+    assert_eq!(
+      serde_json::to_string(&ChatAction::ChangePassphrase { passphrase: secret() }).expect("serialize"),
+      r#"{"action":"change_passphrase","passphrase":"TOP-SECRET"}"#
+    );
+  }
+
+  #[test]
+  fn an_actions_kind_name_has_nothing_of_its_content() {
+    let conversation = id_from_raw(1);
+    let post = ChatAction::PostMessage {
+      conversation,
+      maybe_thread: None,
+      body: "private words".into(),
+    };
+    assert_eq!(post.kind_name(), "PostMessage");
+    assert_eq!(ChatAction::RefreshOwnDevices.kind_name(), "RefreshOwnDevices");
+    assert_eq!(
+      ChatAction::SetActivity { is_idle: true }.kind_name(),
+      "SetActivity"
+    );
+  }
+
+  #[test]
   fn enroll_secrets_are_tagged_and_never_debug_printed() {
     let request = EnrollRequest {
       secret: EnrollSecret::RecoveryKey {
@@ -4007,7 +4079,7 @@ mod tests {
     assert!(!format!("{org:?}").contains("CCCC"));
     assert_eq!(
       serde_json::to_string(&ChatAction::SetRecoveryKey {
-        recovery_key: "K".into()
+        recovery_key: SecretText("K".into())
       })
       .expect("serialize"),
       r#"{"action":"set_recovery_key","recovery_key":"K"}"#

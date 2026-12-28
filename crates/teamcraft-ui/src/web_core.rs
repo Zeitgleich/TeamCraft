@@ -3838,7 +3838,7 @@ impl Core {
     let backend = self.backend.as_ref().ok_or_else(not_set_up)?;
     // The adapter queues what needs the engine as commands.
     if let Some(unhandled) = action.apply_to(backend) {
-      tracing::warn!(?unhandled, "chat action not handled");
+      tracing::warn!(kind = unhandled.kind_name(), "chat action not handled");
     }
     let ran = self.run_queued_commands().await;
     // New messages go out right away; failures stay in the outbox for the periodic retry.
@@ -4774,7 +4774,7 @@ impl SyncReads<'_> {
 /// Writes a change ([`ChatAction::is_outbox_write`]) into the outbox; the loop sends it.
 fn queue_send(backend: &CoreChatBackend<Store>, action: ChatAction) {
   if let Some(unhandled) = action.apply_to(backend) {
-    tracing::warn!(?unhandled, "chat action not handled");
+    tracing::warn!(kind = unhandled.kind_name(), "chat action not handled");
   }
 }
 

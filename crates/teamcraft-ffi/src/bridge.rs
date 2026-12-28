@@ -171,7 +171,8 @@ impl Reads {
     }
     match action.apply_to(backend) {
       Some(unhandled) => Err(TeamCraftError::InvalidInput(format!(
-        "unsupported action: {unhandled:?}"
+        "unsupported action: {}",
+        unhandled.kind_name()
       ))),
       None => Ok(()),
     }
@@ -375,7 +376,8 @@ impl Engine {
         "workspace administration is on desktop and web".into(),
       )),
       other => Err(TeamCraftError::InvalidInput(format!(
-        "unsupported action: {other:?}"
+        "unsupported action: {}",
+        other.kind_name()
       ))),
     }
   }
