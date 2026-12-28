@@ -1,7 +1,8 @@
 //! Direct messages: setting one up, retrying and giving up.
 
+use super::ChangeSource;
 use super::meeting_chat::MEETING_REMOVALS_PREFIX;
-use super::{ChangeSource, rejoin_key};
+use super::rejoin::rejoin_key;
 use crate::api::ServerApi;
 use crate::client::Client;
 use crate::convert;

@@ -1,7 +1,8 @@
 //! The MLS queue: welcomes, commits and proposals in order.
 
 use super::history_keys::add_sealed_keys;
-use super::{ADMIN_CHANGE_MAGIC, REJOIN_REQUEST_MAGIC, RejoinRecord, left_members, rejoin_key};
+use super::rejoin::{RejoinRecord, rejoin_key};
+use super::{ADMIN_CHANGE_MAGIC, REJOIN_REQUEST_MAGIC, left_members};
 use crate::api::ApiError;
 use crate::api::ServerApi;
 use crate::client::Client;

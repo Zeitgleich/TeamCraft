@@ -1,6 +1,6 @@
 //! Joining a group from a welcome, and claiming the key packages of new devices.
 
-use super::{RejoinRecord, rejoin_key};
+use super::rejoin::{RejoinRecord, rejoin_key};
 use crate::api::ServerApi;
 use crate::client::Client;
 use crate::client::strict_channels::StrictWelcome;
