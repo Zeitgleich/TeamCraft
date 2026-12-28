@@ -121,6 +121,8 @@ mod web_scroll_older;
 #[cfg(feature = "browser")]
 mod web_single_image;
 #[cfg(feature = "browser")]
+mod web_space_menu;
+#[cfg(feature = "browser")]
 mod web_split;
 #[cfg(feature = "browser")]
 mod web_video_stream;

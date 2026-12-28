@@ -63,7 +63,6 @@
   --sb-dim: #5c626c;
   /* White text on it needs 4.5:1 (WCAG AA). */
   --badge-bg: #c8441d;
-  /* The red of Apple's badges (#715) in its accessible shade: white text on it reads at 4.5:1 (#2287). */
 
   --lvl-debug: #7c8798;
   --lvl-info: #1b6fb4;
