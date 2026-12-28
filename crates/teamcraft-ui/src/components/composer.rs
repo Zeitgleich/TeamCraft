@@ -1,4 +1,5 @@
 mod draft_files;
+mod send;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -72,6 +73,7 @@ use crate::viewport::is_touch_primary;
 use crate::voice_recorder::{ComposerKey, VoiceRecorder};
 
 use self::draft_files::{DraftListing, draft_upload, from_draft, is_sendable, new_draft_id, status_key};
+use self::send::SendOptions;
 
 /// How long typing pauses before the draft is stored.
 const DRAFT_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
@@ -429,16 +431,7 @@ pub fn Composer(
   let is_archived = state
     .read(|backend| backend.conversation(conversation))
     .is_some_and(|found| found.is_archived);
-  // Thread replies can also be posted to the conversation itself.
-  let also_send_to_channel = RwSignal::new(false);
-  // Only a channel's thread reply can also go to the channel: in a direct or group conversation
-  // everybody already sees the thread, so the choice would mean nothing.
-  let maybe_channel_name = move || {
-    state
-      .read(|backend| backend.conversation(conversation))
-      .filter(|conv| conv.has_channel_settings())
-      .map(|conv| format!("#{}", conv.name))
-  };
+  let options = SendOptions::new(state, conversation, maybe_thread);
   let editor = NodeRef::<html::Div>::new();
   let file_input = NodeRef::<html::Input>::new();
   let media_input = NodeRef::<html::Input>::new();
@@ -488,9 +481,6 @@ pub fn Composer(
   let attach_menu = NodeRef::<html::Div>::new();
   let is_attach_menu_open = RwSignal::new(false);
   let is_send_menu_open = RwSignal::new(false);
-  let priority = RwSignal::new(MessagePriority::Normal);
-  let is_silent = RwSignal::new(false);
-  let wants_acknowledgement = RwSignal::new(false);
   let editor_id = format!(
     "composer-{conversation}-{}",
     maybe_thread.map_or_else(String::new, |thread| thread.to_string())
@@ -891,31 +881,9 @@ pub fn Composer(
     // The core compares the text sent with the one its preview is for: a link changed in the last
     // pause goes out without a preview, never with one nobody saw (#2073).
     state.write(|backend| backend.update_composer_link(conversation, maybe_thread, &body));
-    let maybe_reply = state
-      .reply_target
-      .get_untracked()
-      .filter(|target| target.conversation == conversation);
-    let maybe_reply_attachment = maybe_reply
-      .as_ref()
-      .and_then(|target| target.maybe_image.as_ref())
-      .map(|image| image.attachment);
-    let maybe_reply_to = maybe_reply.map(|target| target.message);
-    state.reply_target.set(None);
     let mut message = OutgoingMessage {
-      maybe_client_message_id: None,
-      conversation,
-      maybe_thread,
-      body,
-      maybe_reply_to,
-      maybe_reply_attachment,
-      priority: priority.get_untracked(),
-      wants_acknowledgement: wants_acknowledgement.get_untracked(),
-      is_silent: is_silent.get_untracked(),
-      also_send_to_channel: maybe_thread.is_some()
-        && maybe_channel_name().is_some()
-        && also_send_to_channel.get_untracked(),
       files,
-      link_preview: OutgoingLinkPreview::AsShown,
+      ..options.message(body)
     };
     if large.is_empty() {
       state.write(|backend| backend.send_message(message));
@@ -936,10 +904,7 @@ pub fn Composer(
     }
     clear_editor();
     close_notice(NoticeEvent::Sent);
-    also_send_to_channel.set(false);
-    priority.set(MessagePriority::Normal);
-    is_silent.set(false);
-    wants_acknowledgement.set(false);
+    options.reset();
     attachments.set(Vec::new());
     if maybe_thread.is_none() {
       state.jump_to_latest.update(|value| *value += 1);
@@ -996,15 +961,6 @@ pub fn Composer(
     }
     pending_confirm.set(None);
     pending_schedule.set(None);
-    let maybe_reply = state
-      .reply_target
-      .get_untracked()
-      .filter(|target| target.conversation == conversation);
-    let maybe_reply_attachment = maybe_reply
-      .as_ref()
-      .and_then(|target| target.maybe_image.as_ref())
-      .map(|image| image.attachment);
-    let maybe_reply_to = maybe_reply.map(|target| target.message);
     let id = schedule_attempt
       .get_value()
       .filter(|(attempted, _)| *attempted == text)
@@ -1013,31 +969,15 @@ pub fn Composer(
     state.write(|backend| backend.update_composer_link(conversation, maybe_thread, &text));
     let message = OutgoingMessage {
       maybe_client_message_id: Some(id),
-      conversation,
-      maybe_thread,
-      body: text,
-      maybe_reply_to,
-      maybe_reply_attachment,
-      priority: priority.get_untracked(),
-      wants_acknowledgement: wants_acknowledgement.get_untracked(),
-      is_silent: is_silent.get_untracked(),
-      also_send_to_channel: maybe_thread.is_some()
-        && maybe_channel_name().is_some()
-        && also_send_to_channel.get_untracked(),
-      files: Vec::new(),
-      link_preview: OutgoingLinkPreview::AsShown,
+      ..options.message(text)
     };
     // The server takes it or refuses it: the text stays here until it did.
     scheduling.run_and_then(
       || state.write(|backend| backend.schedule_message(message, due_at)),
       move || {
         schedule_attempt.set_value(None);
-        state.reply_target.set(None);
         clear_editor();
-        also_send_to_channel.set(false);
-        priority.set(MessagePriority::Normal);
-        is_silent.set(false);
-        wants_acknowledgement.set(false);
+        options.reset();
         let time = format_date_time(due_at, i18n.locale().tag());
         notice.set(Some(Notice::Text(
           i18n.t_with("schedule-done", &[("time", &time)]),
@@ -1058,40 +998,17 @@ pub fn Composer(
   // A thread panel that closes takes its recording's microphone along; the take stays.
   on_cleanup(move || state.voice.interrupt_for(voice_key, RecordingStop::Left));
   let send_voice = move || {
-    let maybe_reply = state
-      .reply_target
-      .get_untracked()
-      .filter(|target| target.conversation == conversation);
-    let maybe_reply_attachment = maybe_reply
-      .as_ref()
-      .and_then(|target| target.maybe_image.as_ref())
-      .map(|image| image.attachment);
     let mut message = OutgoingMessage {
-      maybe_client_message_id: None,
-      conversation,
-      maybe_thread,
-      body: String::new(),
-      maybe_reply_to: maybe_reply.map(|target| target.message),
-      maybe_reply_attachment,
-      priority: priority.get_untracked(),
-      wants_acknowledgement: wants_acknowledgement.get_untracked(),
-      is_silent: is_silent.get_untracked(),
-      also_send_to_channel: maybe_thread.is_some()
-        && maybe_channel_name().is_some()
-        && also_send_to_channel.get_untracked(),
-      files: Vec::new(),
       // A voice message has no text, and the draft's preview stays with the draft.
       link_preview: OutgoingLinkPreview::MadeOnSend,
+      ..options.message(String::new())
     };
     leptos::task::spawn_local(async move {
       match state.voice.take_file().await {
         Ok(None) => {},
         Ok(Some(file)) => {
           message.files.push(file);
-          state.reply_target.try_set(None);
-          priority.try_set(MessagePriority::Normal);
-          is_silent.try_set(false);
-          wants_acknowledgement.try_set(false);
+          options.reset_but_channel();
           state.try_write(|backend| backend.send_message(message));
           if maybe_thread.is_none() {
             state.jump_to_latest.try_update(|value| *value += 1);
@@ -1912,15 +1829,15 @@ pub fn Composer(
   };
   let send_flags = move || {
     let mut flags = Vec::new();
-    match priority.get() {
+    match options.priority.get() {
       MessagePriority::Important => flags.push(i18n.t("priority-important")),
       MessagePriority::Urgent => flags.push(i18n.t("priority-urgent")),
       _ => {},
     }
-    if is_silent.get() {
+    if options.is_silent.get() {
       flags.push(i18n.t("composer-flag-silent"));
     }
-    if wants_acknowledgement.get() {
+    if options.wants_acknowledgement.get() {
       flags.push(i18n.t("composer-flag-ack"));
     }
     flags
@@ -2478,9 +2395,9 @@ pub fn Composer(
               </button>
               <Show when=move || is_send_menu_open.get() fallback=|| ()>
                 <SendOptionsMenu
-                  priority=priority
-                  is_silent=is_silent
-                  wants_acknowledgement=wants_acknowledgement
+                  priority=options.priority
+                  is_silent=options.is_silent
+                  wants_acknowledgement=options.wants_acknowledgement
                   can_schedule=Signal::derive(move || !is_empty.get() && !has_files())
                   maybe_schedule_hint=Signal::derive(move || {
                     if has_files() {
@@ -2504,12 +2421,12 @@ pub fn Composer(
           </div>
         </div>
         // Slack and Mattermost: a thread reply can also go to the conversation.
-        {move || maybe_thread.and_then(|_| maybe_channel_name()).map(|name| view! {
+        {move || maybe_thread.and_then(|_| options.maybe_channel_name()).map(|name| view! {
           <label class="also-send">
             <input
               type="checkbox"
-              prop:checked=move || also_send_to_channel.get()
-              on:change=move |ev| also_send_to_channel.set(event_target_checked(&ev))
+              prop:checked=move || options.also_send_to_channel.get()
+              on:change=move |ev| options.also_send_to_channel.set(event_target_checked(&ev))
             />
             <span>{move || i18n.t_with("composer-also-send", &[("name", &name)])}</span>
           </label>
