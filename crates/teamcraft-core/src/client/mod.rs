@@ -67,6 +67,7 @@ mod key_history;
 mod key_packages;
 mod key_reask;
 mod leavers;
+mod link_code_check;
 mod linking;
 #[cfg(feature = "ui")]
 pub(crate) mod list_outcomes;
@@ -243,6 +244,7 @@ pub use identity_resets::identity_reset_overview;
 pub use join_requests::is_open_private_channel;
 pub use key_reask::ReaskTrigger;
 pub use leavers::{LeaverRound, leavers_held_by_limit};
+pub use link_code_check::{ApprovalAttempt, CodeCheck, MAX_APPROVAL_MISSES};
 pub use linking::{
   LinkAnnouncement, LinkApproval, LinkCodeKind, LinkOffer, LinkReceipt, LinkRequestInfo, LinkRequestList,
   LinkWait, LinkWaitCancel, LinkedSecrets, NewDeviceLink, ReceiptCancel,
