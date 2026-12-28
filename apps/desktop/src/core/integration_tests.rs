@@ -415,6 +415,7 @@ pub(super) async fn enroll(person: &Person) {
   assert!(matches!(person.runtime.status().await, CoreStatus::Ready { .. }));
 }
 
+/// Notes to self are a DM too, with one participant; everybody has them from the start.
 async fn has_dm_already(token: &str, config: &DesktopConfig) -> bool {
   let base = config.server_url.trim_end_matches('/');
   let listed: serde_json::Value = reqwest::Client::new()
@@ -426,9 +427,14 @@ async fn has_dm_already(token: &str, config: &DesktopConfig) -> bool {
     .json()
     .await
     .expect("conversations body");
-  listed["conversations"]
-    .as_array()
-    .is_some_and(|all| all.iter().any(|c| c["kind"] == "dm"))
+  listed["conversations"].as_array().is_some_and(|all| {
+    all.iter().any(|c| {
+      c["kind"] == "dm"
+        && c["participants"]
+          .as_array()
+          .is_some_and(|people| people.len() > 1)
+    })
+  })
 }
 
 pub(super) async fn create_space(owner_token: &str, member_token: &str, config: &DesktopConfig) -> SpaceId {
