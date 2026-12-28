@@ -37,7 +37,7 @@
   background: none;
   color: var(--text-muted);
   cursor: pointer;
-  transition: color 120ms ease-out, transform 100ms ease-out;
+  transition: color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
 .emoji-tab:hover {
@@ -164,7 +164,7 @@
   border: 1px solid var(--border);
   border-radius: 50%;
   cursor: pointer;
-  transition: transform 100ms ease-out;
+  transition: transform var(--dur-fast) var(--ease-out);
 }
 
 .emoji-tone-swatch:active {
@@ -259,8 +259,15 @@
   min-width: 12rem;
 }
 
+/* Next to the inputs, below the labels' line; on a phone the button has a line of its own. */
 .admin-emoji-add > .btn {
-  align-self: flex-end;
+  margin-top: calc(1lh + 4px);
+}
+
+@media (max-width: 600px) {
+  .admin-emoji-add > .btn {
+    margin-top: 0;
+  }
 }
 
 .admin-emoji-row {

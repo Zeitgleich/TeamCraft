@@ -334,3 +334,19 @@
   border-top: 1px solid var(--border);
 }
 
+/* On a phone the keys go below what they do: side by side they ran out of the page. */
+@media (max-width: 600px) {
+  .shortcut-table :is(tbody, tr, th, td) {
+    display: block;
+  }
+
+  .shortcut-table th {
+    padding-bottom: 0;
+  }
+
+  .shortcut-table td {
+    padding-top: var(--space-1);
+    text-align: left;
+    white-space: normal;
+  }
+}

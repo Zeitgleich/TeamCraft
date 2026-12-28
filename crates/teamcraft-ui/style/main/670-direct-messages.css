@@ -107,7 +107,7 @@
   font-size: var(--text-xs);
   letter-spacing: var(--tracking-xs);
   font-weight: var(--weight-semibold);
-  transition: background-color 120ms ease-out;
+  transition: background-color var(--dur-fast) var(--ease-out);
 }
 
 @media (hover: hover) and (pointer: fine) {

@@ -59,6 +59,13 @@
   white-space: normal;
 }
 
+/* On a phone the name and hosts keep a line of their own above the badges. */
+@media (max-width: 600px) {
+  .brand-row .admin-row-name {
+    flex-basis: 100%;
+  }
+}
+
 .brand-hosts .admin-row {
   justify-content: space-between;
 }

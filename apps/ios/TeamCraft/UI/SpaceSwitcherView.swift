@@ -141,7 +141,7 @@ struct SpaceBadgeMark: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 6)
         .frame(minWidth: 18, minHeight: 18)
-        .background(Color.red, in: .capsule)
+        .background(Theme.badge, in: .capsule)
         .accessibilityLabel(Text("chat_mentions \(space.mentionCount)"))
     } else if space.hasUnread {
       Circle().fill(Theme.accent).frame(width: 8, height: 8)

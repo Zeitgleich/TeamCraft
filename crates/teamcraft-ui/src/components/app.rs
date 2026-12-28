@@ -360,9 +360,9 @@ pub fn Shell(backend: Rc<dyn Backend>, settings: Settings) -> impl IntoView {
       <div class="app-banners" node_ref=banners inert=is_call_screen_up>
         // A minimized call stays in reach in every view (#1141).
         <crate::components::huddle_bar::MinimizedCallBar />
-        <OpenInAppButton />
         <BundleBanner />
         <ReleaseBanner />
+        <OpenInAppButton />
         <OfflineBanner />
         <StorageBanner />
         <BrowserSupportBanner />

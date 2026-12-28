@@ -224,7 +224,7 @@ html.call-window body {
 }
 
 .call-mini .round-btn {
-  transition: transform 100ms var(--ease-standard);
+  transition: transform var(--dur-fast) var(--ease-standard);
 }
 
 .call-mini .round-btn:active {

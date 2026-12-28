@@ -13,7 +13,6 @@ use teamcraft_proto::{
 use crate::clock::{format_date, format_relative, now_ms};
 use crate::components::admin_console::SectionHeader;
 use crate::components::admin_policy::{PolicyBlockerNote, PolicyFooter, SelectRow, use_policy_draft};
-use crate::components::icons::{Icon, IconName};
 use crate::form_errors::error_id;
 use crate::i18n::use_i18n;
 use crate::model::{SpaceId, UserId};
@@ -126,7 +125,7 @@ fn CalendarPolicyCard() -> impl IntoView {
   };
   view! {
     <section class="instance-card" aria-labelledby="calendar-policy">
-      <h3 id="calendar-policy"><Icon name=IconName::Key /> {move || i18n.t("admin-calendars-policy")}</h3>
+      <h3 id="calendar-policy">{move || i18n.t("admin-calendars-policy")}</h3>
       <PolicyBlockerNote policy=policy />
       <SelectRow
         id="calendar-caldav"
@@ -290,7 +289,7 @@ fn TeamCalendarsCard() -> impl IntoView {
   });
   view! {
     <section class="instance-card" aria-labelledby="team-calendars">
-      <h3 id="team-calendars"><Icon name=IconName::Calendar /> {move || i18n.t("admin-calendars-team")}</h3>
+      <h3 id="team-calendars">{move || i18n.t("admin-calendars-team")}</h3>
       <p class="muted-text small">{move || i18n.t("admin-calendars-team-hint")}</p>
       // No spaces: only the line below that says so, not an empty select.
       <div class="field inline" hidden=move || chosen.get().is_none()>
@@ -405,7 +404,7 @@ fn LeftBehindMeetingsCard() -> impl IntoView {
   let meetings = Memo::new(move |_| state.read(|backend| backend.admin_left_behind_meetings()));
   view! {
     <section class="instance-card" aria-labelledby="left-behind-meetings">
-      <h3 id="left-behind-meetings"><Icon name=IconName::Users /> {move || i18n.t("admin-calendars-left-behind")}</h3>
+      <h3 id="left-behind-meetings">{move || i18n.t("admin-calendars-left-behind")}</h3>
       <p class="muted-text small">{move || i18n.t("admin-calendars-left-behind-hint")}</p>
       {move || match meetings.get() {
         None => view! { <p class="muted-text" role="status">{move || i18n.t("admin-calendars-loading")}</p> }.into_any(),
@@ -510,7 +509,7 @@ fn CalendarAccessCard() -> impl IntoView {
   });
   view! {
     <section class="instance-card" aria-labelledby="calendar-access">
-      <h3 id="calendar-access"><Icon name=IconName::Link /> {move || i18n.t("admin-calendars-access")}</h3>
+      <h3 id="calendar-access">{move || i18n.t("admin-calendars-access")}</h3>
       <p class="muted-text small">{move || i18n.t("admin-calendars-access-hint")}</p>
       <div class="field">
         <label for="calendar-access-person">{move || i18n.t("admin-calendars-access-person")}</label>

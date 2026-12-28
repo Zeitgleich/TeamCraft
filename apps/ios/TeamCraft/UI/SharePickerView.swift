@@ -16,21 +16,21 @@ struct SharePickerView: View {
       List {
         switch model.shareImportError {
         case .tooLarge(let limit):
-          Text("attachment_too_large \(FileSizeText.format(limit))").font(.app(.footnote)).foregroundStyle(.red)
+          Text("attachment_too_large \(FileSizeText.format(limit))").font(.app(.footnote)).foregroundStyle(Theme.danger)
         case .unsupportedBundle:
-          Text("attachment_unsupported_bundle").font(.app(.footnote)).foregroundStyle(.red)
+          Text("attachment_unsupported_bundle").font(.app(.footnote)).foregroundStyle(Theme.danger)
         case .unreadable, .sendFailed, .draftFilesExpired:
-          Text("attachment_unreadable").font(.app(.footnote)).foregroundStyle(.red)
+          Text("attachment_unreadable").font(.app(.footnote)).foregroundStyle(Theme.danger)
         case nil:
           EmptyView()
         }
         if model.isShareDestinationGone {
-          Text("share_destination_gone").font(.app(.footnote)).foregroundStyle(.red)
+          Text("share_destination_gone").font(.app(.footnote)).foregroundStyle(Theme.danger)
         }
         if share.leftOut > 0 {
           Text("share_left_out \(share.leftOut)")
             .font(.app(.footnote))
-            .foregroundStyle(.red)
+            .foregroundStyle(Theme.danger)
         }
         let sections = ShareSections(targets: targets, filter: filter)
         if !sections.top.isEmpty {

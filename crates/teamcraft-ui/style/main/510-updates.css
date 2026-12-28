@@ -11,9 +11,19 @@
   border-bottom: 1px solid var(--border);
   /* One banner changes its content (#1044): from "available" to its progress to "ready" the
      colours cross-fade, nothing moves. */
-  transition: background-color 200ms ease-out, color 200ms ease-out, border-color 200ms ease-out;
+  transition: background-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
 }
+/* On a phone the text stays next to its icon. One button sits beside it where it has room; two share
+   the next line, so they never part. */
+:root[data-layout="compact"] .update-banner > .icon { flex: none; }
+:root[data-layout="compact"] .update-banner > .icon + span { flex: 999 1 14rem; }
+:root[data-layout="compact"] .update-banner:has(> .btn ~ .btn) > .icon + span { flex-basis: calc(100% - 3rem); }
+:root[data-layout="compact"] .update-banner > .btn { flex: 1 1 auto; }
 .update-banner-error { color: var(--danger); }
+/* Offers (a new version, the open app, notifications) come one at a time, in the order of the row, and
+   wait while a banner that needs an answer is up. */
+.app-banners > .update-banner.is-offer ~ .update-banner.is-offer,
+.app-banners:has(> .bundle-banner, > .update-banner:not(.is-offer)) > .update-banner.is-offer { display: none; }
 .update-banner[role="alert"] { background: var(--mention-bg); color: var(--mention-text); }
 /* A ready update (#729): the accent colour, the restart as a white button on it. It stays until
    the restart; in a call the button waits, disabled, and says so. */
@@ -54,6 +64,10 @@
   gap: 8px;
 }
 .instance-card h3 { display: flex; align-items: center; gap: 8px; font-size: var(--text-md); margin: 0; }
+/* A hint belongs to the field above it: close to that one, further from the next. */
+.instance-card > .field { margin-bottom: 0; }
+.instance-card > p + .field { margin-top: var(--space-2); }
+.instance-card > .badge { justify-self: start; }
 .health-dot {
   display: inline-block;
   width: 10px;

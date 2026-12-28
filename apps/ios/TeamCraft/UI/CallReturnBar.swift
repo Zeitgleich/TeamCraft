@@ -12,7 +12,7 @@ struct CallReturnBar: View {
   @State private var isCheckingLeave = false
 
   /// The in-call green of the system's own "back to the call" pill, dark enough for white text.
-  private static let barColor = Color(red: 0.12, green: 0.48, blue: 0.31)
+  private static let barColor = Theme.call
 
   var body: some View {
     HStack(spacing: 12) {

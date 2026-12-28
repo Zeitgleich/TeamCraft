@@ -36,7 +36,7 @@ button.msg-quote-jump:hover { color: var(--text); }
 .selection-bar { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; padding: .5rem 1rem; border-bottom: 1px solid var(--border); background: var(--surface-2); }
 .selection-bar .btn { display: inline-flex; align-items: center; gap: .35rem; }
 .selection-bar .btn .icon { width: 1rem; height: 1rem; }
-.selection-count { font-weight: 600; font-variant-numeric: tabular-nums; }
+.selection-count { font-weight: var(--weight-semibold); font-variant-numeric: tabular-nums; }
 .selection-hint { color: var(--text-muted); font-size: var(--text-xs); letter-spacing: var(--tracking-xs); }
 .msg-select-hit { position: absolute; inset: 0; z-index: 2; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .msg-selecting .msg-main { user-select: none; }

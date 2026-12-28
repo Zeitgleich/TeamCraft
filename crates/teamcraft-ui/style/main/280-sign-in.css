@@ -12,9 +12,7 @@
   display: grid;
   place-items: center;
   padding: var(--space-6) var(--space-4);
-  background:
-    radial-gradient(900px 480px at 50% -12%, var(--accent-soft), transparent 70%),
-    var(--bg);
+  background: var(--bg);
   overflow-y: auto;
 }
 

@@ -20,7 +20,7 @@ is in it and how it is configured, but never what is written in it.
   messages. Star a conversation to make it a favorite. **Saved** lists messages you saved for later.
 - **Quick switcher:** `Ctrl/Cmd+K`, type a name, press Enter. `Alt+Up` / `Alt+Down` moves to the
   previous or next conversation.
-- **Browse channels** lists the public channels of a space (also archived ones on request); choose
+- **Browse channels** (in the menu next to the space's name) lists the public channels of a space (also archived ones on request); choose
   **Join** or **Leave**.
 - **Unread badges** count unread messages; a stronger badge means you were mentioned.
 - The channel header shows the topic, members and the favorite star. A badge marks conversations
@@ -39,9 +39,9 @@ is in it and how it is configured, but never what is written in it.
   [Security basics](security-basics.md#channel-changes)).
 - **Add people** from the members panel. Choose whether to **share the earlier history** with them
   (the workspace default applies if you do not choose); guests never get earlier history.
-- **Invite people** to a space by e-mail, optionally **as guest** (limited access).
+- **Invite people** (same menu) to a space by e-mail, optionally **as guest** (limited access).
 - **Direct messages:** pick a person in the directory or use `/msg`. See [People](people-and-profiles.md).
-- **Space settings:** categories (create, rename, delete) and archiving the space.
+- **Space settings** (same menu): categories (create, rename, delete) and archiving the space.
 
 ## Roles inside a channel
 

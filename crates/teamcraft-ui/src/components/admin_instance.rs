@@ -4,7 +4,6 @@ use teamcraft_proto::{AdminInstanceResponse, PushProviderState};
 use crate::admin::format_bytes;
 use crate::clock::{format_relative, now_ms};
 use crate::components::admin_console::SectionHeader;
-use crate::components::icons::{Icon, IconName};
 use crate::i18n::use_i18n;
 use crate::state::use_app_state;
 
@@ -40,7 +39,7 @@ fn InstanceCards(instance: AdminInstanceResponse) -> impl IntoView {
   view! {
     <div class="instance-grid">
       <section class="instance-card" aria-labelledby="instance-sfu">
-        <h3 id="instance-sfu"><Icon name=IconName::Video /> {move || i18n.t("instance-sfu")}</h3>
+        <h3 id="instance-sfu">{move || i18n.t("instance-sfu")}</h3>
         <p>
           <span class=format!("health-dot health-{}", sfu_health.slug()) aria-hidden="true"></span>
           <strong>{move || i18n.t(&format!("instance-sfu-{}", sfu_health.slug()))}</strong>
@@ -65,7 +64,7 @@ fn InstanceCards(instance: AdminInstanceResponse) -> impl IntoView {
       </section>
 
       <section class="instance-card" aria-labelledby="instance-push">
-        <h3 id="instance-push"><Icon name=IconName::Bell /> {move || i18n.t("instance-push")}</h3>
+        <h3 id="instance-push">{move || i18n.t("instance-push")}</h3>
         // Scrolls inside the card: the table never runs over the cards beside it (#958).
         <div class="table-wrap">
           <table class="data-table">
@@ -123,7 +122,7 @@ fn InstanceCards(instance: AdminInstanceResponse) -> impl IntoView {
       </section>
 
       <section class="instance-card" aria-labelledby="instance-storage">
-        <h3 id="instance-storage"><Icon name=IconName::Layers /> {move || i18n.t("instance-storage")}</h3>
+        <h3 id="instance-storage">{move || i18n.t("instance-storage")}</h3>
         {if instance.storage.is_configured {
           view! {
             <dl class="meta-list">
@@ -141,7 +140,7 @@ fn InstanceCards(instance: AdminInstanceResponse) -> impl IntoView {
       </section>
 
       <section class="instance-card" aria-labelledby="instance-telephony">
-        <h3 id="instance-telephony"><Icon name=IconName::Phone /> {move || i18n.t("instance-telephony")}</h3>
+        <h3 id="instance-telephony">{move || i18n.t("instance-telephony")}</h3>
         <p class="muted-text">{move || i18n.t("instance-telephony-soon")}</p>
         <span class="badge">{move || i18n.t("instance-coming-soon")}</span>
       </section>
