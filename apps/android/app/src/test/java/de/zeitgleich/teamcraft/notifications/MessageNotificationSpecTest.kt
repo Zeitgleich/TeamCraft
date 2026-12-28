@@ -8,7 +8,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.teamcraft_ffi.NotificationContent
 import uniffi.teamcraft_ffi.NotificationGap
-import uniffi.teamcraft_ffi.NotificationSuppression
 import uniffi.teamcraft_ffi.PushNotificationKind
 
 class MessageNotificationSpecTest {
@@ -248,25 +247,10 @@ class MessageNotificationSpecTest {
   }
 
   @Test
-  fun aHoldHasABoundAndLongerInACar() {
-    assertEquals(20_000L, PushRetry.holdBoundMs(isInCar = false))
-    assertEquals(120_000L, PushRetry.holdBoundMs(isInCar = true))
-  }
-
-  /** Android Auto and bridges announce what alerts and isn't local-only: one alert, with the text. */
-  @Test
-  fun aHeldPlaceholderAlertsOnceItHasItsText() {
-    val filled = direct(line("1000", "Alice", "lunch?"))
-    assertEquals(NotificationAlerting.ALERT, MessageNotificationSpecs.alerting(false, held(NOW), filled, NOW))
-    assertEquals(NotificationAlerting.ALERT, MessageNotificationSpecs.alerting(false, held(NOW), filled, NOW, isInCar = true))
-  }
-
-  @Test
   fun aPlaceholderThatAlertedStaysSilentOnThePhoneUnlessInACar() {
-    val alerted = direct(line("1000", "Alice", "New message").copy(isPlaceholder = true, maybeArrivedAtMs = NOW))
     val filled = direct(line("1000", "Alice", "lunch?"))
-    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, alerted, filled, NOW))
-    assertEquals(NotificationAlerting.ALERT, MessageNotificationSpecs.alerting(false, alerted, filled, NOW, isInCar = true))
+    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, placeholder(NOW), filled, NOW))
+    assertEquals(NotificationAlerting.ALERT, MessageNotificationSpecs.alerting(false, placeholder(NOW), filled, NOW, isInCar = true))
   }
 
   /** A text that comes long after the message doesn't alert, in a car neither; bridges still get it. */
@@ -274,33 +258,18 @@ class MessageNotificationSpecTest {
   fun aLateTextNeverAlerts() {
     val filled = direct(line("1000", "Alice", "lunch?"))
     val late = NOW + 5 * 60_000L + 1
-    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, held(NOW), filled, late))
-    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, held(NOW), filled, late, isInCar = true))
+    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, placeholder(NOW), filled, late))
+    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, placeholder(NOW), filled, late, isInCar = true))
     // A restart: the clock it counts on began anew.
-    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, held(NOW), filled, NOW - 1))
+    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, placeholder(NOW), filled, NOW - 1))
   }
 
   @Test
   fun aSilentMessageOrAMuteKeepsAFilledInTextQuiet() {
     val filled = direct(line("1000", "Alice", "lunch?"))
-    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, held(NOW), filled, NOW, isSenderSilent = true))
-    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, held(NOW), filled, NOW, isInCar = true, isSenderSilent = true))
-    assertEquals(NotificationAlerting.SILENT, MessageNotificationSpecs.alerting(false, held(NOW), filled, NOW, isSuppressed = true))
-  }
-
-  @Test
-  fun aHoldEndsByWhatIsKnownThen() {
-    val push = PushDecisionTest.push(PushNotificationKind.MESSAGE)
-    assertEquals(HoldEnd.ALERT, PushRetry.holdEnd(push, NOW, NOW, isAppVisible = false))
-    assertEquals(HoldEnd.ALERT, PushRetry.holdEnd(null, NOW, NOW, isAppVisible = false))
-    assertEquals(HoldEnd.DROP, PushRetry.holdEnd(push.copy(isRead = true), NOW, NOW, isAppVisible = false))
-    assertEquals(
-      HoldEnd.SILENT,
-      PushRetry.holdEnd(push.copy(maybeSuppression = NotificationSuppression.DO_NOT_DISTURB), NOW, NOW, isAppVisible = false),
-    )
-    assertEquals(HoldEnd.SILENT, PushRetry.holdEnd(push, NOW, NOW + 5 * 60_000L + 1, isAppVisible = false))
-    assertEquals(HoldEnd.SILENT, PushRetry.holdEnd(push, null, NOW, isAppVisible = false))
-    assertEquals(HoldEnd.SILENT, PushRetry.holdEnd(push, NOW, NOW, isAppVisible = true))
+    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, placeholder(NOW), filled, NOW, isSenderSilent = true))
+    assertEquals(NotificationAlerting.REFRESH, MessageNotificationSpecs.alerting(false, placeholder(NOW), filled, NOW, isInCar = true, isSenderSilent = true))
+    assertEquals(NotificationAlerting.SILENT, MessageNotificationSpecs.alerting(false, placeholder(NOW), filled, NOW, isSuppressed = true))
   }
 
   /** One re-post at most, and never a second alert for a post that got through. */
@@ -485,8 +454,8 @@ class MessageNotificationSpecTest {
 
     const val NOW = 1_000_000L
 
-    fun held(arrivedAtMs: Long) =
-      direct(line("1000", "Alice", "New message").copy(isPlaceholder = true, isAlertHeld = true, maybeArrivedAtMs = arrivedAtMs))
+    fun placeholder(arrivedAtMs: Long) =
+      direct(line("1000", "Alice", "New message").copy(isPlaceholder = true, maybeArrivedAtMs = arrivedAtMs))
 
     fun direct(vararg lines: NotificationLine) =
       ConversationNotification(conversationId = CONVERSATION, isVerified = true, isDirect = true, lines = lines.toList())

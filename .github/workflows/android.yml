@@ -100,17 +100,18 @@ jobs:
         run: >
           apps/android/scripts/docker-build.sh
           assembleFullDebug testFullDebugUnitTest testLibreDebugUnitTest
-      # The Accessibility Test Framework over the main screen (#2287), on a headless emulator in the
-      # same image (emulator-test.sh): the system image is downloaded here, about a minute.
+      # The Accessibility Test Framework over the main screen (#2287) and what the system shows of
+      # our notifications (#2858, half a minute), on a headless emulator in the same image
+      # (emulator-test.sh): the system image is downloaded here, about a minute.
       - name: Enable KVM for the emulator
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Accessibility checks (Accessibility Test Framework, emulator)
+      - name: Accessibility checks and notifications (emulator)
         run: >
           apps/android/scripts/docker-build.sh --emulator
-          -Pandroid.testInstrumentationRunnerArguments.class=de.zeitgleich.teamcraft.ui.screens.AccessibilityChecksTest
+          -Pandroid.testInstrumentationRunnerArguments.class=de.zeitgleich.teamcraft.ui.screens.AccessibilityChecksTest,de.zeitgleich.teamcraft.NotificationsOnDeviceTest
       - name: Save cache
         id: save
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'

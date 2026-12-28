@@ -831,16 +831,7 @@ radio still waking up after Doze or a network change, which fails at once rather
 a phone: the second try came 16 ms after the first and failed the same way, #1249). Threema, which
 also gets only a wake-up, likewise waits up to 2 min and posts nothing until it has the message.
 The receiver's 8 s and then the expedited job (150 s) keep the process for the wait; no wakelock. A retry job is queued before the wait
-and taken back after it, so a process that dies meanwhile still shows the message later. Holds of
-earlier versions (a silent placeholder whose alert waited) still end as before:
-
-| At the end of a hold                                    | What happens                |
-|---------------------------------------------------------|-----------------------------|
-| Read meanwhile                                          | The line goes               |
-| Muted or DND meanwhile                                  | Silent; a text fills in too |
-| Older than 5 min (Doze stretched the job, or a restart) | Silent                      |
-| The user is in the app                                  | Silent                      |
-| Otherwise                                               | The phone alerts            |
+and taken back after it, so a process that dies meanwhile still shows the message later.
 
 Times on the device are on `elapsedRealtime`, so a wrong clock doesn't matter; a phone that restarted
 counts as too old. Past 5 min a text doesn't alert either, in a car neither: it is new to bridges and

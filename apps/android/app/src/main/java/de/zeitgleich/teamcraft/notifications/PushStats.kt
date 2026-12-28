@@ -112,9 +112,6 @@ enum class PushPath {
   FILLED_RETRY,
   FILLED_STORE,
 
-  /** A hold of an earlier version ended without the text: the phone alerted for the placeholder. */
-  ALERT_RELEASED,
-
   /** The last retry did not read it either; what the sync brings can still fill it. */
   GAVE_UP,
 

@@ -82,7 +82,7 @@ class PushHandler(
    * A later look at a wake-up shown as a placeholder ([PushRetry], [PlaceholderWatcher]), where
    * `path` says which one: fills in the message if it is still shown, silently if it was muted
    * meanwhile, or takes the line away if it was read or no message after all. Never posts anything
-   * new. Alerts only if the first alert was held.
+   * new. Alerts only while the phone projects to a car ([MessageNotificationSpecs.alerting]).
    */
   override fun handleRetry(notification: PushNotification, path: PushPath) {
     when (val decision = PushDecision.of(notification)) {
@@ -116,12 +116,6 @@ class PushHandler(
         handle(notification, payload, isVisible = false, isRingOver = true)
       }
     }
-  }
-
-  override fun heldLines(): List<HeldLine> = notifier.heldLines()
-
-  override fun endHold(payload: ByteArray, end: HoldEnd) {
-    if (notifier.endHold(payload, end) && end == HoldEnd.ALERT) stats.record(PushPath.ALERT_RELEASED)
   }
 
   /** Whether this notification's message still shows as a placeholder (a retry is worth making). */

@@ -4,28 +4,19 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import de.zeitgleich.teamcraft.core.NotSignedInException
-import de.zeitgleich.teamcraft.notifications.HeldLine
-import de.zeitgleich.teamcraft.notifications.HoldEnd
 import de.zeitgleich.teamcraft.notifications.PushPath
 import de.zeitgleich.teamcraft.notifications.PushRetry
 import uniffi.teamcraft_ffi.PushNotification
 
 /**
  * What happens after a wake-up could not be read at once: the tries before anything is posted
- * ([settle]), the later retries of a placeholder, and how a hold an earlier version left ends
- * (notifications.md, "Filling a placeholder in"). Apart from Android's classes, so failures,
- * timeouts and holds are unit-tested.
- *
- * A hold always ends: when the text comes, after any failed try, when the car goes, and at the next
- * process start. How it ends looks at the state then ([PushRetry.holdEnd]): a muted, read or old
- * message never alerts.
+ * ([settle]) and the later retries of a placeholder (notifications.md, "Mobile push delivery").
+ * Apart from Android's classes, so failures and timeouts are unit-tested.
  */
 class WakeUpRetries(
   private val opener: WakeUpOpener,
   private val target: RetryTarget,
   private val scheduler: RetryScheduler,
-  private val isInCar: () -> Boolean,
-  private val isAppVisible: () -> Boolean,
   private val isSigningOut: () -> Boolean,
   private val elapsedNow: () -> Long,
   /** Waits up to the given time for a usable network; whether there is one. */
@@ -109,52 +100,23 @@ class WakeUpRetries(
     if (!isSigningOut()) onFailed(payload, attempt, retryOf, arrivedAtMs)
   }
 
-  /**
-   * Ends holds past their bound, looking first whether the sync brought the text. `isForced`: all
-   * of them (the car went away). Returns whether any is left, so the job looks again.
-   */
-  suspend fun endHolds(isForced: Boolean = false): Boolean {
-    target.heldLines()
-      .filter { line -> isForced || isDue(line) }
-      .forEach { line ->
-        val maybeOpened = catching { opener.fromStore(line.payload) }.getOrNull()
-        maybeOpened?.let { target.handleRetry(it, PushPath.FILLED_STORE) }
-        endHold(line.payload, maybeOpened)
-      }
-    return target.heldLines().isNotEmpty()
-  }
-
   private fun afterRetry(payload: ByteArray, opened: PushNotification, attempt: Int, arrivedAtMs: Long) {
     if (!target.isPlaceholderShowing(opened)) return
-    if (!isInCar()) endHold(payload, opened)
     if (PushRetry.isWanted(opened, attempt + 1)) {
       // The gap is logged, never the content (notifications.md, "Mobile push delivery").
       log("message not read in time (${opened.maybeGap}); retry ${attempt + 1} scheduled")
       scheduler.enqueueRetry(payload, attempt + 1, RetryOf.PLACEHOLDER, arrivedAtMs)
     } else {
-      endHold(payload, opened)
       target.recordGaveUp()
     }
   }
 
   private fun onFailed(payload: ByteArray, attempt: Int, retryOf: RetryOf, arrivedAtMs: Long) {
-    endHold(payload, maybeOpened = null)
     if (attempt < PushRetry.MAX_ATTEMPTS) {
       scheduler.enqueueRetry(payload, attempt + 1, retryOf, arrivedAtMs)
     } else {
       target.recordGaveUp()
     }
-  }
-
-  private fun endHold(payload: ByteArray, maybeOpened: PushNotification?) {
-    val maybeLine = target.heldLines().firstOrNull { it.payload.contentEquals(payload) } ?: return
-    target.endHold(payload, PushRetry.holdEnd(maybeOpened, maybeLine.maybeArrivedAtMs, elapsedNow(), isAppVisible()))
-  }
-
-  private fun isDue(line: HeldLine): Boolean {
-    val arrivedAtMs = line.maybeArrivedAtMs ?: return true
-    val heldMs = elapsedNow() - arrivedAtMs
-    return heldMs < 0 || heldMs >= PushRetry.holdBoundMs(isInCar())
   }
 
   /** Whether the chain was started; false when the device's bound on chains refused it. */
@@ -181,9 +143,6 @@ interface WakeUpOpener {
 
   /** May fetch and catch up, and asks the server how far the user has read: can take seconds more. */
   suspend fun openLate(payload: ByteArray): PushNotification
-
-  /** Only what the store holds; no network. */
-  suspend fun fromStore(payload: ByteArray): PushNotification
 }
 
 /** What the retries do to what is shown. */
@@ -192,8 +151,6 @@ interface RetryTarget {
   fun handleOpenedLate(notification: PushNotification, payload: ByteArray, wasAnnounced: Boolean, arrivedAtMs: Long)
   fun isPlaceholderShowing(notification: PushNotification): Boolean
   fun hasPlaceholderFor(payload: ByteArray): Boolean
-  fun heldLines(): List<HeldLine>
-  fun endHold(payload: ByteArray, end: HoldEnd)
   fun recordGaveUp()
   fun recordCapped()
 

@@ -36,8 +36,6 @@ object WakeUpWork {
   private const val KEY_RETRY_OF = "retry_of"
   private const val KEY_ARRIVED_AT = "arrived_at"
   private const val RETRY_TAG = "wake-up-retry"
-  private const val HOLD_END_WORK = "wake-up-hold-end"
-  private const val HOLD_END_AGAIN_MS = 30_000L
   private const val WORK_PREFIX = "wake-up-"
   private const val RETRY_PREFIX = "wake-up-retry-"
   /** Past [PushRetry.SETTLE_BOUND_MS], so the wait for a message's text ends inside the job. */
@@ -136,21 +134,6 @@ object WakeUpWork {
       withTimeoutOrNull(WORK_BUDGET_MS) { push.retryWakeUp(payload, attempt, retryOf, arrivedAtMs) }
         ?: push.onRetryTimedOut(payload, attempt, retryOf, arrivedAtMs)
       // The next attempt, if any, is its own work: WorkManager's retry would not wait for a network.
-      return Result.success()
-    }
-  }
-
-  /** Ends the holds past their bound; held alerts are from earlier versions, this one posts none. */
-  class HoldEndWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result {
-      val isHoldLeft = TeamCraftApplication.graph(applicationContext).push.endHolds()
-      if (isHoldLeft) {
-        val request = OneTimeWorkRequestBuilder<HoldEndWorker>()
-          .setInitialDelay(HOLD_END_AGAIN_MS, TimeUnit.MILLISECONDS)
-          .build()
-        // This job is still running under the name: the next one takes over when it ended.
-        WorkManager.getInstance(applicationContext).enqueueUniqueWork(HOLD_END_WORK, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
-      }
       return Result.success()
     }
   }
