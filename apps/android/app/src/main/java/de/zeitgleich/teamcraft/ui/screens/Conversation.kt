@@ -169,7 +169,6 @@ import de.zeitgleich.teamcraft.calls.CallOptions
 import de.zeitgleich.teamcraft.core.Bookmark
 import de.zeitgleich.teamcraft.core.ChatActions
 import de.zeitgleich.teamcraft.core.ComposerLinkPreview
-import de.zeitgleich.teamcraft.core.LINK_PREVIEW_AS_SHOWN
 import de.zeitgleich.teamcraft.core.ChatQueries
 import de.zeitgleich.teamcraft.core.ChatSnapshot
 import de.zeitgleich.teamcraft.core.ReplyAttachmentPreview
@@ -182,11 +181,8 @@ import de.zeitgleich.teamcraft.core.MessageTail
 import de.zeitgleich.teamcraft.core.DraftFileItem
 import de.zeitgleich.teamcraft.core.ComposerSendState
 import de.zeitgleich.teamcraft.core.DraftFileState
-import de.zeitgleich.teamcraft.core.SendContent
 import de.zeitgleich.teamcraft.core.ShownSends
-import de.zeitgleich.teamcraft.core.DraftFiles
 import de.zeitgleich.teamcraft.core.PickedFile
-import de.zeitgleich.teamcraft.core.SendOptions
 import de.zeitgleich.teamcraft.core.UnseenReactions
 import de.zeitgleich.teamcraft.core.VoiceMessagePolicy
 import de.zeitgleich.teamcraft.ui.rememberThumbnail
@@ -236,7 +232,6 @@ import uniffi.teamcraft_ffi.JoinRequestItem
 import uniffi.teamcraft_ffi.KeyCatchUpItem
 import uniffi.teamcraft_ffi.NotifiedConversation
 import uniffi.teamcraft_ffi.CustomEmojiItem
-import uniffi.teamcraft_ffi.emojiConvert
 import uniffi.teamcraft_ffi.emojiSuggestions
 import uniffi.teamcraft_ffi.needsChannelConfirmation
 import uniffi.teamcraft_ffi.needsGroupConfirmation
@@ -1711,15 +1706,17 @@ internal fun Composer(
   onSent: () -> Unit = {},
 ) {
   val context = LocalContext.current
-  var text by rememberSaveable(conversationId, maybeThread) { mutableStateOf("") }
+  val textState = rememberSaveable(conversationId, maybeThread) { mutableStateOf("") }
+  val options = rememberSaveable(conversationId, saver = ComposerOptions.Saver) { ComposerOptions() }
+  val currentOnSent by rememberUpdatedState(onSent)
+  val state = remember(viewModel, conversationId, maybeThread) {
+    ComposerState(viewModel, conversationId, maybeThread, textState, options, onSent = { currentOnSent() })
+  }
   var isDraftLoaded by remember(conversationId, maybeThread) { mutableStateOf(false) }
-  val draftSave = remember(conversationId, maybeThread) { DraftSave() }
-  // Kept in the view model: picked files survive looking at another conversation (until sent).
-  var files by viewModel.pickedFiles.entry(viewModel.pickedKey(conversationId, maybeThread), emptyList())
   // Picked files join the draft as they come in (#1220): it keeps them after the app was killed.
   // They stay on this phone and go up on Send (#1585).
-  LaunchedEffect(files) {
-    if (files.any { it.maybeDraft == null }) viewModel.attachPickedToDraft(conversationId, maybeThread)
+  LaunchedEffect(state.files) {
+    if (state.files.any { it.maybeDraft == null }) viewModel.attachPickedToDraft(conversationId, maybeThread)
   }
   // The draft's files and link preview are the conversation's records and the shared transfers:
   // read again when those moved (#2533), not on every message of a busy channel elsewhere.
@@ -1727,27 +1724,19 @@ internal fun Composer(
   // The draft's files that weren't picked in this composer: from another device, or from before the
   // app last started.
   val draftRead = rememberRead(viewModel, key = conversationId to maybeThread, changes = draftChanges) { draftFiles(conversationId, maybeThread) }
-  // The draft's files of a send the list shows already (#2729): out of the composer until the core
-  // has the message, back in it when the core refused it.
-  var shownDraftIds by remember(conversationId, maybeThread) { mutableStateOf(emptySet<String>()) }
-  val otherFiles = DraftFiles.others(draftRead.maybeValue.orEmpty(), files, viewModel.goneDraftFiles + shownDraftIds)
+  val otherFiles = state.otherFiles(draftRead.maybeValue.orEmpty())
   // The draft's link preview (#2073), made by the core.
   val linkPreviewRead = rememberRead(viewModel, key = conversationId to maybeThread, changes = draftChanges) {
     composerLinkPreview(conversationId, maybeThread)
   }
   val sendableDraftFiles = otherFiles.filter { it.isSendable }
   // Where this composer's send stands (#1579): it keeps its content until the core has the message.
-  val sendKey = viewModel.pickedKey(conversationId, maybeThread)
   val sendStates by viewModel.composerSend.all.collectAsState()
-  val sendState = sendStates[sendKey] ?: ComposerSendState.Idle
+  val sendState = sendStates[state.key] ?: ComposerSendState.Idle
   // A message the list shows already (#2530) doesn't make the composer wait.
   val isSending = (sendState as? ComposerSendState.Sending)?.isShown == false
   // The draft's upload state of each picked file: a picture shows it's going up, or that it didn't.
   val draftStates = draftRead.maybeValue.orEmpty().associate { it.id to it.state }
-  var priority by rememberSaveable(conversationId) { mutableStateOf("normal") }
-  var wantsAcknowledgement by rememberSaveable(conversationId) { mutableStateOf(false) }
-  var isSilent by rememberSaveable(conversationId) { mutableStateOf(false) }
-  var alsoToChannel by rememberSaveable(conversationId) { mutableStateOf(false) }
   var isAttachOpen by remember { mutableStateOf(false) }
   var isPollOpen by remember { mutableStateOf(false) }
   var isStickerOpen by remember { mutableStateOf(false) }
@@ -1760,14 +1749,14 @@ internal fun Composer(
   val maybeReply = replyTarget?.takeIf { it.conversation == conversationId && maybeThread == null }
   // The camera, gallery and review flow (#1358); saved so it comes back after the app was killed.
   var maybeMediaFlow by rememberSaveable(conversationId, maybeThread, stateSaver = MediaFlowLaunch.saver) { mutableStateOf<MediaFlowLaunch?>(null) }
-  val pickers = rememberAttachmentPickers(viewModel, onMediaFlow = { maybeMediaFlow = it }) { picked -> files = files + picked }
+  val pickers = rememberAttachmentPickers(viewModel, onMediaFlow = { maybeMediaFlow = it }) { picked -> state.files += picked }
   val focus = remember { FocusRequester() }
   val chatDrop = LocalChatDrop.current
   val dropScope = rememberCoroutineScope()
   // Pasted files being copied; sending waits so the message doesn't leave without them.
   var pastingCount by remember { mutableIntStateOf(0) }
   DisposableEffect(chatDrop, viewModel) {
-    chatDrop?.maybeHandler = { event -> acceptDroppedFiles(context, event, dropScope) { uri -> viewModel.importFile(uri)?.let { files = files + it } } }
+    chatDrop?.maybeHandler = { event -> acceptDroppedFiles(context, event, dropScope) { uri -> viewModel.importFile(uri)?.let { state.files += it } } }
     onDispose { chatDrop?.maybeHandler = null }
   }
   val composerPrefs = remember { ComposerPrefs.prefs(context) }
@@ -1782,8 +1771,8 @@ internal fun Composer(
   LaunchedEffect(conversationId, maybeThread) {
     // A draft from this or another device of the user.
     val stored = viewModel.readChat { query(ChatQueries.draft(conversationId, maybeThread)).maybeBody }.orEmpty()
-    if (text.isEmpty()) text = stored
-    draftSave.stored(stored)
+    if (state.text.isEmpty()) state.text = stored
+    state.draftSave.stored(stored)
     // What the user was answering when the app was killed comes back with the text (#1115); a target
     // chosen here since then stays.
     if (maybeThread == null && ReplyTarget.current.value?.conversation != conversationId) {
@@ -1794,7 +1783,7 @@ internal fun Composer(
     }
     isDraftLoaded = true
     // A preview lost to a restart, or of a draft from another device, is made now.
-    if (text.isNotBlank()) viewModel.act(ChatActions.updateComposerLink(conversationId, maybeThread, text))
+    if (state.text.isNotBlank()) state.updateLinkPreview(state.text)
     // Opened from "Drafts & sent" to go on writing (#1220).
     if (OpenedDraft.current.value == OpenedDraft.Target(conversationId, maybeThread)) {
       OpenedDraft.current.value = null
@@ -1822,12 +1811,12 @@ internal fun Composer(
         .map { it to viewModel.importSharedFile(share, it) }
         .partition { (_, maybePicked) -> maybePicked != null }
       val imported = taken.mapNotNull { (_, maybePicked) -> maybePicked }
-      text = listOf(text, share.text).filter { it.isNotBlank() }.joinToString("\n")
-      files = files + imported
+      state.text = listOf(state.text, share.text).filter { it.isNotBlank() }.joinToString("\n")
+      state.files += imported
       // At once: when files failed the picker comes back right now, and the draft's pause never ends.
-      viewModel.act(ChatActions.setDraft(conversationId, maybeThread, text))
-      viewModel.act(ChatActions.updateComposerLink(conversationId, maybeThread, text))
-      draftSave.stored(text)
+      state.saveDraft(state.text)
+      state.updateLinkPreview(state.text)
+      state.draftSave.stored(state.text)
       val failedCount = failed.size
       if (failedCount > 0) {
         val failed = context.resources.getQuantityString(R.plurals.share_import_failed, failedCount, failedCount)
@@ -1839,211 +1828,43 @@ internal fun Composer(
       runCatching { focus.requestFocus() }
     }
   }
-  LaunchedEffect(text) {
+  LaunchedEffect(state.text) {
     if (!isDraftLoaded) return@LaunchedEffect
-    val edit = draftSave.edit(text)
+    val edit = state.draftSave.edit(state.text)
     delay(DRAFT_SAVE_DELAY_MS)
-    draftSave.takeDue(edit)?.let {
-      viewModel.act(ChatActions.setDraft(conversationId, maybeThread, it))
+    state.draftSave.takeDue(edit)?.let {
+      state.saveDraft(it)
       // The pause in typing is the link preview's debounce too (#2073).
-      viewModel.act(ChatActions.updateComposerLink(conversationId, maybeThread, it))
+      state.updateLinkPreview(it)
     }
   }
   // Leaving the app saves at once: the process may be killed before the pause is over (#158).
-  LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-    draftSave.takePending()?.let { viewModel.act(ChatActions.setDraft(conversationId, maybeThread, it)) }
-  }
+  LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.saveWaitingDraft() }
   // So does leaving the conversation or closing the thread: the pause's wait goes with it (#1220).
-  DisposableEffect(draftSave) {
-    val conversation = conversationId
-    val thread = maybeThread
-    onDispose { draftSave.takePending()?.let { viewModel.act(ChatActions.setDraft(conversation, thread, it)) } }
+  DisposableEffect(state) {
+    onDispose { state.saveWaitingDraft() }
   }
   // Where the caret is in this text, reported by the field; a text set from outside has it at the end.
   var maybeCaretAt by remember { mutableStateOf<Pair<String, Int>?>(null) }
-  val caret = maybeCaretAt?.takeIf { it.first == text }?.second ?: text.length
-  val maybeQuery = Mentions.activeQuery(text, caret)
+  val caret = maybeCaretAt?.takeIf { it.first == state.text }?.second ?: state.text.length
+  val maybeQuery = Mentions.activeQuery(state.text, caret)
   val members = snapshot?.conversation(conversationId)?.memberIds?.mapNotNull { snapshot.user(it) } ?: emptyList()
   // The groups the user may mention here (#206), read again whenever an `@` starts.
   val groups by produceState(emptyList<MentionableGroupItem>(), conversationId, maybeQuery != null) {
     value = viewModel.mentionableGroups(conversationId)
   }
   // Who the text's group mentions reach: the hint about members outside the conversation.
-  val reach by produceState(NO_REACH, conversationId, text) {
-    value = if ('@' in text) viewModel.groupMentionReach(conversationId, text) else NO_REACH
+  val reach by produceState(NO_REACH, conversationId, state.text) {
+    value = if ('@' in state.text) viewModel.groupMentionReach(conversationId, state.text) else NO_REACH
   }
   val mentionScope = rememberCoroutineScope()
-  fun sendOptions(sending: List<PickedFile>, fromDraft: List<DraftFileItem> = emptyList()) = SendOptions(
-    maybeThread = maybeThread,
-    maybeReplyTo = maybeReply?.messageId,
-    maybeReplyAttachment = maybeReply?.attachmentId,
-    priority = priority,
-    wantsAcknowledgement = wantsAcknowledgement,
-    isSilent = isSilent,
-    alsoSendToChannel = alsoToChannel,
-    files = sending,
-    draftFiles = fromDraft,
-  )
-
-  fun resetOptions() {
-    priority = "normal"
-    wantsAcknowledgement = false
-    isSilent = false
-    ReplyTarget.current.value = null
-    onSent()
-  }
-
-  /** A voice message goes alone, with the send options and the reply chosen (#204); the draft stays. */
-  fun sendVoice(voice: PickedFile) {
-    viewModel.act(ChatActions.send(conversationId, "", sendOptions(listOf(voice))))
-    resetOptions()
-  }
-
-  fun send() {
-    // A file the server held too long is gone: the user decides, nothing goes out without it unsaid.
-    if (otherFiles.any { it.state == DraftFileState.EXPIRED }) {
-      viewModel.showFailure(R.string.composer_draft_files_expired)
-      return
-    }
-    // `:)` and `:tada:` become emoji, as on desktop.
-    val body = emojiConvert(text.trim())
-    val sentText = text
-    val sending = files
-    val fromDraft = sendableDraftFiles
-    val isPlain = maybeThread == null && sending.isEmpty() && fromDraft.isEmpty()
-    val sentReply = maybeReply
-    val sentPriority = priority
-    val sentAcknowledgement = wantsAcknowledgement
-    val sentSilent = isSilent
-    val place = ShownSends.Place(conversationId, maybeThread)
-    // The message shows in the list in this frame, as on desktop (#2530), with what the core's row
-    // will show besides the text (#2729): the quote, the markers, the files with the draft's
-    // thumbnails. A send whose quote or files the composer can't draw yet waits for the core.
-    val maybeQuote = sentReply?.maybeShownQuote
-    val maybeShownItems = ShownSends.draftItemsOf(sending, fromDraft, draftRead.maybeValue.orEmpty())
-    val maybeMe = snapshot?.me?.id?.takeIf { (sentReply == null || maybeQuote != null) && maybeShownItems != null }
-    // Null while this composer's send runs: a second tap doesn't send twice.
-    val attempt = viewModel.composerSend.start(
-      sendKey,
-      SendContent(body, sending.map { it.path }, fromDraft.map { it.id }),
-      isShown = maybeMe != null,
-    ) ?: return
-    val maybeShown = maybeMe?.let { me ->
-      val id = ShownSends.pendingId(attempt.clientMessageId)
-      ShownSends.Row(
-        Message(id = id, conversation = conversationId, author = me, sentAt = System.currentTimeMillis(), body = body, maybeThread = maybeThread),
-        MessageExtras(
-          message = id,
-          maybeReply = maybeQuote,
-          priority = sentPriority,
-          wantsAcknowledgement = sentAcknowledgement,
-          isSilent = sentSilent,
-          files = maybeShownItems.orEmpty().map { ShownSends.fileOf(conversationId, id, it) },
-          maybeLinkPreview = linkPreviewRead.maybeValue?.maybeReady,
-          sendState = "queued",
-        ),
-      )
-    }
-    val sentPaths = sending.map { it.path }.toSet()
-    val sentDraftIds = maybeShownItems.orEmpty().map { it.id }.toSet()
-    val options = sendOptions(sending, fromDraft).copy(
-      maybeClientMessageId = attempt.clientMessageId,
-      linkPreview = LINK_PREVIEW_AS_SHOWN,
-    )
-    // The core compares the text sent with the one its preview is for: a link changed in the last
-    // pause goes out without a preview, never with one nobody saw (#2073).
-    viewModel.act(ChatActions.updateComposerLink(conversationId, maybeThread, body))
-    maybeShown?.let {
-      viewModel.shownSends.show(it)
-      text = ""
-      // The files go with the row; the draft keeps them until the core has the message.
-      files = files.filterNot { file -> file.path in sentPaths }
-      shownDraftIds = shownDraftIds + sentDraftIds
-      resetOptions()
-    }
-    // Otherwise the composer clears once the core has the message; until then it shows it's
-    // sending. A failure comes back here with "Try again" (#1579), with what a shown row took.
-    viewModel.sendFromComposer(
-      sendKey,
-      attempt,
-      ChatActions.send(conversationId, body, options),
-      onFailed = {
-        maybeShown?.let { shown ->
-          viewModel.shownSends.withdraw(place, shown.message.id)
-          if (text.isEmpty()) {
-            text = sentText
-            viewModel.act(ChatActions.setDraft(conversationId, maybeThread, sentText))
-          }
-          // The quote, the markers and the files come back with the text (#2729); what was chosen
-          // here since then stays.
-          if (sentReply != null && ReplyTarget.current.value == null) ReplyTarget.current.value = sentReply
-          if (priority == "normal") priority = sentPriority
-          if (!wantsAcknowledgement) wantsAcknowledgement = sentAcknowledgement
-          if (!isSilent) isSilent = sentSilent
-          files = sending + files.filterNot { file -> file.path in sentPaths }
-          shownDraftIds = shownDraftIds - sentDraftIds
-        }
-      },
-    ) {
-      // Performance data: from the queued message until the server took it (the feed has no
-      // pending message left, read below). Plain messages in the conversation only.
-      if (isPlain) Perf.begin(PerfMeasure.MESSAGE_SEND, conversationId)
-      // The core has it: the next read of the list has its row, under either ID.
-      maybeShown?.let { viewModel.shownSends.confirm(place, it.message.id) }
-      viewModel.pickedSent(sending, fromDraft.map { it.id })
-      shownDraftIds = shownDraftIds - sentDraftIds
-      files = files.filterNot { it.path in sentPaths }
-      // Typed on while it was sent: that is the next message, it stays.
-      if (maybeShown == null && text == sentText) {
-        viewModel.act(ChatActions.setDraft(conversationId, maybeThread, ""))
-        draftSave.stored("")
-        text = ""
-        resetOptions()
-      } else if (maybeShown != null && text.isEmpty()) {
-        viewModel.act(ChatActions.setDraft(conversationId, maybeThread, ""))
-        draftSave.stored("")
-      } else if (maybeShown == null) {
-        resetOptions()
-      }
-    }
-  }
+  fun send() = state.send(ShownInComposer(snapshot?.me?.id, draftRead.maybeValue.orEmpty(), linkPreviewRead.maybeValue?.maybeReady))
   var isSendLaterOpen by remember { mutableStateOf(false) }
   // The time while @channel waits for its confirmation; none for a plain send.
   var maybeSendLaterAt by remember { mutableStateOf<Long?>(null) }
-  // This text's message ID after a failed try, so a retry after a lost answer holds one message. Gone
-  // once the server took it or the text changes: a later message with the same words is another one.
-  var maybeScheduleAttempt by remember { mutableStateOf<Pair<String, String>?>(null) }
   fun schedule(dueAtMs: Long) {
-    val id = maybeScheduleAttempt?.takeIf { it.first == text }?.second
-      ?: java.util.UUID.randomUUID().toString().replace("-", "")
-    maybeScheduleAttempt = null
-    val options = SendOptions(
-      maybeThread = maybeThread,
-      maybeReplyTo = maybeReply?.messageId,
-      maybeReplyAttachment = maybeReply?.attachmentId,
-      priority = priority,
-      wantsAcknowledgement = wantsAcknowledgement,
-      isSilent = isSilent,
-      alsoSendToChannel = alsoToChannel,
-      maybeClientMessageId = id,
-      linkPreview = LINK_PREVIEW_AS_SHOWN,
-    )
-    val body = text
-    viewModel.act(ChatActions.updateComposerLink(conversationId, maybeThread, emojiConvert(body.trim())))
-    // The server may refuse it: the text comes back, and the failure shows like any other.
-    viewModel.act(ChatActions.schedule(conversationId, emojiConvert(body.trim()), options, dueAtMs)) {
-      text = body
-      maybeScheduleAttempt = body to id
-    }
-    viewModel.act(ChatActions.setDraft(conversationId, maybeThread, ""))
-    draftSave.stored("")
-    text = ""
-    priority = "normal"
-    wantsAcknowledgement = false
-    isSilent = false
-    ReplyTarget.current.value = null
+    state.schedule(dueAtMs)
     maybeSendLaterAt = null
-    onSent()
   }
   var isConfirmingChannel by remember { mutableStateOf(false) }
   // Group mentions that notify more people than the @channel setting allows unasked: how many.
@@ -2089,17 +1910,17 @@ internal fun Composer(
   fun confirmThenSend(maybeAt: Long?) {
     val confirmOver = viewModel.confirmChannelOver().toUInt()
     val go = { if (maybeAt != null) schedule(maybeAt) else send() }
-    if (needsChannelConfirmation(text, members.size.toUInt(), confirmOver)) {
+    if (needsChannelConfirmation(state.text, members.size.toUInt(), confirmOver)) {
       maybeSendLaterAt = maybeAt
       isConfirmingChannel = true
       return
     }
-    if ('@' !in text) return go()
-    val checked = text
+    if ('@' !in state.text) return go()
+    val checked = state.text
     mentionScope.launch {
       val notified = viewModel.groupMentionReach(conversationId, checked).notifiedCount
       // Typed on while it was read: the next tap asks again for the new text.
-      if (text != checked) return@launch
+      if (state.text != checked) return@launch
       if (needsGroupConfirmation(notified, confirmOver)) {
         maybeSendLaterAt = maybeAt
         maybeConfirmingGroups = notified
@@ -2128,7 +1949,7 @@ internal fun Composer(
       },
     )
   }
-  val canSend = (text.isNotBlank() || files.isNotEmpty() || sendableDraftFiles.isNotEmpty()) && pastingCount == 0
+  val canSend = (state.text.isNotBlank() || state.files.isNotEmpty() || sendableDraftFiles.isNotEmpty()) && pastingCount == 0
   val voice = rememberVoiceControls(viewModel, VoiceOwner(conversationId, maybeThread))
   val voicePolicy = snapshot?.security?.voiceMessagePolicy ?: VoiceMessagePolicy()
   // The record button stands in for the send button while there is nothing to send; a recording
@@ -2136,11 +1957,11 @@ internal fun Composer(
   val showsVoice = voice.isActive || (voicePolicy.enabled && !canSend && !isSending)
   fun trySend() = confirmThenSend(null)
   fun pick(done: Completion) {
-    text = done.text
+    state.text = done.text
     maybeCaretAt = done.text to done.caret
   }
   Column(Modifier.fillMaxWidth()) {
-    EmojiSuggestions(text, caret) { emoji -> pick(EmojiInput.complete(text, emoji, caret)) }
+    EmojiSuggestions(state.text, caret) { emoji -> pick(EmojiInput.complete(state.text, emoji, caret)) }
     if (maybeQuery != null) {
       val priority = Mentions.priority(
         viewModel.feedSeed(conversationId)?.messages.orEmpty(),
@@ -2158,7 +1979,7 @@ internal fun Composer(
             users.forEach { user ->
               SuggestionRow("@${user.username} · ${user.displayName}") {
                 composerPrefs.noteMention(user.username)
-                pick(Mentions.complete(text, user, caret))
+                pick(Mentions.complete(state.text, user, caret))
               }
             }
             shownGroups.forEach { group ->
@@ -2166,7 +1987,7 @@ internal fun Composer(
               SuggestionRow(
                 "@${group.handle} · ${Mentions.shownName(group, adminsName)} · " +
                   pluralStringResource(R.plurals.group_mention_people, notified, notified),
-              ) { pick(Mentions.complete(text, group.handle, caret)) }
+              ) { pick(Mentions.complete(state.text, group.handle, caret)) }
             }
           }
         }
@@ -2215,33 +2036,27 @@ internal fun Composer(
         }
       }
     }
-    if (files.isNotEmpty() || otherFiles.isNotEmpty()) {
+    if (state.files.isNotEmpty() || otherFiles.isNotEmpty()) {
       FlowRow(
         Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
-        for (file in files) {
+        for (file in state.files) {
           if (PictureEdits.isEditable(file.mediaType)) {
             // Pictures show as themselves: a tap opens the editor, the corner removes them.
             PictureAttachment(
               file = file,
               maybeUpload = file.maybeDraft?.id?.let(draftStates::get),
               onEdit = { maybeEditing = file },
-              onRemove = {
-                files = files - file
-                viewModel.removePicked(conversationId, maybeThread, file)
-              },
+              onRemove = { state.removeFile(file) },
             )
             continue
           }
           val removeLabel = stringResource(R.string.composer_remove_file, file.fileName)
           InputChip(
             selected = false,
-            onClick = {
-              files = files - file
-              viewModel.removePicked(conversationId, maybeThread, file)
-            },
+            onClick = { state.removeFile(file) },
             label = { Text(file.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             leadingIcon = { Icon(painterResource(R.drawable.ic_attach_file), contentDescription = null, modifier = Modifier.size(18.dp)) },
             trailingIcon = { Icon(Icons.Filled.Close, contentDescription = removeLabel, modifier = Modifier.size(18.dp)) },
@@ -2254,11 +2069,11 @@ internal fun Composer(
       }
     }
     val flags = listOfNotNull(
-      stringResource(R.string.priority_urgent).takeIf { priority == "urgent" },
-      stringResource(R.string.priority_important).takeIf { priority == "important" },
-      stringResource(R.string.option_acknowledge).takeIf { wantsAcknowledgement },
-      stringResource(R.string.option_silent).takeIf { isSilent },
-      stringResource(R.string.option_also_to_channel).takeIf { alsoToChannel },
+      stringResource(R.string.priority_urgent).takeIf { options.priority == "urgent" },
+      stringResource(R.string.priority_important).takeIf { options.priority == "important" },
+      stringResource(R.string.option_acknowledge).takeIf { options.wantsAcknowledgement },
+      stringResource(R.string.option_silent).takeIf { options.isSilent },
+      stringResource(R.string.option_also_to_channel).takeIf { options.alsoToChannel },
     )
     if (flags.isNotEmpty()) {
       // What the next send carries, as a chip that opens the options again.
@@ -2273,16 +2088,15 @@ internal fun Composer(
       SendFailure(
         reason = failed.reason,
         onRetry = ::trySend,
-        onDismiss = { viewModel.composerSend.dismiss(sendKey) },
+        onDismiss = { viewModel.composerSend.dismiss(state.key) },
       )
     }
     ComposerField(
-      text = text,
+      text = state.text,
       caret = caret,
-      onCaretChange = { maybeCaretAt = text to it },
+      onCaretChange = { maybeCaretAt = state.text to it },
       onTextChange = {
-        text = it
-        if (maybeScheduleAttempt?.first != it) maybeScheduleAttempt = null
+        state.type(it)
         val now = System.currentTimeMillis()
         if (isSharingTyping && shouldNotifyTyping(it, now, maybeLastTypingAt)) {
           maybeLastTypingAt = now
@@ -2301,7 +2115,7 @@ internal fun Composer(
               sources.forEach { source ->
                 try {
                   val maybePicked = viewModel.importPasted(source)
-                  if (maybePicked != null) files = files + maybePicked else viewModel.showFailure(R.string.composer_paste_failed)
+                  if (maybePicked != null) state.files += maybePicked else viewModel.showFailure(R.string.composer_paste_failed)
                 } finally {
                   source.close()
                   pastingCount -= 1
@@ -2334,7 +2148,7 @@ internal fun Composer(
         null
       },
       maybeTrailing = if (showsVoice) {
-        { modifier -> VoiceButton(viewModel, voice, voicePolicy, SEND_BUTTON_SIZE, ::sendVoice, modifier) }
+        { modifier -> VoiceButton(viewModel, voice, voicePolicy, SEND_BUTTON_SIZE, state::sendVoice, modifier) }
       } else {
         null
       },
@@ -2352,13 +2166,13 @@ internal fun Composer(
       key = MediaDraftKey(conversationId, maybeThread),
       launch = launch,
       conversationName = snapshot?.conversation(conversationId)?.name.orEmpty(),
-      initialCaption = text,
+      initialCaption = state.text,
       onClose = { maybeMediaFlow = null },
       onSend = { picked, caption ->
         maybeMediaFlow = null
         // The caption is the message's text: it goes with the pictures as one message.
-        files = files + picked
-        text = caption
+        state.files += picked
+        state.text = caption
         trySend()
       },
     )
@@ -2369,10 +2183,7 @@ internal fun Composer(
       file = editing,
       onCancel = { maybeEditing = null },
       onDone = { edited ->
-        // The edited picture replaces the one in the draft, which may have joined it meanwhile.
-        val replaced = files.firstOrNull { it.path == editing.path } ?: editing
-        files = files.map { if (it.path == editing.path) edited else it }
-        viewModel.removePicked(conversationId, maybeThread, replaced)
+        state.replaceFile(editing, edited)
         maybeEditing = null
       },
     )
@@ -2380,19 +2191,19 @@ internal fun Composer(
   if (isSendOptionsOpen) {
     SendOptionsSheet(onDismiss = { isSendOptionsOpen = false }) {
       SendOptionsSection(
-        priority = priority,
-        onPriority = { priority = it },
-        wantsAcknowledgement = wantsAcknowledgement,
-        onAcknowledgement = { wantsAcknowledgement = it },
-        isSilent = isSilent,
-        onSilent = { isSilent = it },
-        maybeAlsoToChannel = alsoToChannel.takeIf { maybeThread != null },
-        onAlsoToChannel = { alsoToChannel = it },
+        priority = options.priority,
+        onPriority = { options.priority = it },
+        wantsAcknowledgement = options.wantsAcknowledgement,
+        onAcknowledgement = { options.wantsAcknowledgement = it },
+        isSilent = options.isSilent,
+        onSilent = { options.isSilent = it },
+        maybeAlsoToChannel = options.alsoToChannel.takeIf { maybeThread != null },
+        onAlsoToChannel = { options.alsoToChannel = it },
       )
       SendLaterRow(
         viewModel = viewModel,
-        canSchedule = text.isNotBlank() && files.isEmpty() && sendableDraftFiles.isEmpty(),
-        hasFiles = files.isNotEmpty() || sendableDraftFiles.isNotEmpty(),
+        canSchedule = state.text.isNotBlank() && state.files.isEmpty() && sendableDraftFiles.isEmpty(),
+        hasFiles = state.files.isNotEmpty() || sendableDraftFiles.isNotEmpty(),
         onOpen = {
           isSendOptionsOpen = false
           isSendLaterOpen = true
