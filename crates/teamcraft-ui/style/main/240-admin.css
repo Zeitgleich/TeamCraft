@@ -235,6 +235,7 @@
 .admin-toolbar {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   margin-bottom: 12px;
@@ -242,6 +243,14 @@
 
 .admin-toolbar input[type="search"] {
   width: 260px;
+}
+
+/* On a phone the search takes a line of its own instead of shrinking to a few letters. */
+@media (max-width: 600px) {
+  .admin-toolbar input[type="search"] {
+    flex: 1 1 100%;
+    width: auto;
+  }
 }
 
 .admin-split {
