@@ -49,6 +49,7 @@ mod dpop;
 mod draft_files;
 mod email_reminders;
 mod encryption_reset;
+mod engine_actions;
 mod enrollment;
 mod failed_uploads;
 mod files;

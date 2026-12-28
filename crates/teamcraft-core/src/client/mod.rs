@@ -43,6 +43,8 @@ pub mod disk_downloads;
 pub mod draft_files;
 #[cfg(feature = "ui")]
 mod email_reminders;
+#[cfg(feature = "ui")]
+mod engine_actions;
 mod enroll;
 pub mod files;
 mod first_sync;
@@ -152,6 +154,8 @@ pub use calendars::ProtectionSwitchOutcome;
 pub use devices::OwnDeviceCheck;
 #[cfg(feature = "ui")]
 pub use email_reminders::{EMAIL_REMINDER_HORIZON, EmailReminderOutcome, email_reminder_availability};
+#[cfg(feature = "ui")]
+pub use engine_actions::engine_action_part;
 #[cfg(feature = "ui")]
 pub(crate) use enroll::{WRAPPED_KEYS_KEY, decode_wrapped_keys};
 #[cfg(feature = "ui")]

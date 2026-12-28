@@ -51,7 +51,7 @@ use teamcraft_core::canvas_presence::CanvasPresenceAnnouncer;
 use teamcraft_core::client::files::BlobUpload;
 use teamcraft_core::client::{
   CatchUpFocus, LinkAnnouncement, LinkApproval, LinkReceipt, LinkWait, LinkWaitCancel, LinkedSecrets,
-  OrgRecoveryFlow, ReceiptCancel, SIGN_OUT_REVOKE_PATIENCE,
+  OrgRecoveryFlow, ReceiptCancel, SIGN_OUT_REVOKE_PATIENCE, engine_action_part,
 };
 use teamcraft_core::clock::{Clock, SystemClock, rewound, sleep_ms_until};
 use teamcraft_core::connection::{ConnectionSettings, ConnectionStatus, ConnectionSupervisor};
@@ -92,7 +92,7 @@ use crate::core_worker::{self, StartFailure, WorkerEvent, WorkerLink, WorkerStar
 use crate::core_worker_messages;
 #[cfg(feature = "member")]
 use crate::engine_parts::part_not_loaded;
-use crate::engine_parts::{EnginePart, answer_calendar, member_rounds, run_command, run_engine_part};
+use crate::engine_parts::{answer_calendar, member_rounds, run_command, run_engine_action};
 use crate::remote_backend::{CoreRead, CoreReadAnswer};
 use crate::settings::{load_string, store_string};
 use crate::start_timing::{self, Part};
@@ -3814,24 +3814,13 @@ impl Core {
 
   async fn action(&mut self, action: ChatAction) -> Result<(), String> {
     let client = self.client.as_mut().ok_or_else(not_set_up)?;
-    // Engine operations of a member's places of the app run in those places' engine modules (#1413).
-    if let Some(part) = EnginePart::of(&action) {
-      return run_engine_part(client, part, action)
+    // What needs the client itself runs in the engine module of the place it comes from (#1413).
+    if let Some(part) = engine_action_part(&action) {
+      return run_engine_action(client, part, action)
         .await
         .map_err(describe_failure);
     }
-    // Structure changes are engine operations (they found or change encryption groups).
     match &action {
-      ChatAction::OpenDm { user } => {
-        return client.open_dm(*user).await.map(|_| ()).map_err(describe_failure);
-      },
-      ChatAction::OpenGroupDm { users } => {
-        return client
-          .open_group_dm(users)
-          .await
-          .map(|_| ())
-          .map_err(describe_failure);
-      },
       ChatAction::SetActivity { is_idle } => {
         self.send_activity(*is_idle).await;
         return Ok(());
@@ -3843,11 +3832,6 @@ impl Core {
           self.reconcile_calls().await;
         }
         return Ok(());
-      },
-      ChatAction::AcceptKeyChange { user, fingerprint } => {
-        return client
-          .accept_identity_change(*user, fingerprint)
-          .map_err(describe_failure);
       },
       _ => {},
     }
