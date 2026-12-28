@@ -70,6 +70,22 @@ final class GoldenWireTests: XCTestCase {
     }
   }
 
+  /// The feed's copy of the core's rule for which messages stand under one name (#2842).
+  func testMessagesStandUnderOneNameAsInTheCore() throws {
+    struct BlockCase: Decodable {
+      let name: String
+      let messages: [Message]
+      let continues: [Bool]
+    }
+    let cases = try XCTUnwrap(Wire.decode([BlockCase].self, from: try text("rules/message_blocks")))
+    var utc = Calendar(identifier: .gregorian)
+    utc.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+    for blockCase in cases {
+      let entries = feedSections(blockCase.messages, calendar: utc).flatMap(\.entries)
+      XCTAssertEqual(entries.map(\.isContinuation), blockCase.continues, blockCase.name)
+    }
+  }
+
   func testEveryActionIsBuiltAsTheCoreReadsIt() throws {
     try assertBuilt("actions", try Self.actions(), notSent: Self.actionsNotSent)
   }

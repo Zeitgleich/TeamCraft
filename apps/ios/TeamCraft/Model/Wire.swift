@@ -645,6 +645,8 @@ struct Message: Decodable, Equatable, Identifiable, Sendable {
   /// A call in the conversation, shown as a tile at its start (docs/notifications.md, "Calls in
   /// the timeline"); `authorId` is who started it.
   var maybeCall: CallTile?
+  /// Drawn as a line or tile of its own, without a name above it: a join, a change, a call.
+  var isLine = false
   /// Set while this device can't read the message: the bubble shows the placeholder's text
   /// instead of `body` (empty then). It fills in place once readable.
   var maybePlaceholder: Placeholder?
@@ -697,6 +699,7 @@ struct Message: Decodable, Equatable, Identifiable, Sendable {
     self.maybeThreadId = maybeThreadId
     self.reactions = reactions
     self.maybeSystemEvent = maybeSystemEvent
+    self.isLine = maybeSystemEvent != nil
     self.maybePlaceholder = maybePlaceholder
     self.maybeSource = maybeSource
     self.groupMentions = groupMentions
@@ -753,6 +756,7 @@ struct Message: Decodable, Equatable, Identifiable, Sendable {
     let maybeKind = try? container.decodeIfPresent(MessageKind.self, forKey: .kind)
     maybeSystemEvent = maybeKind?.maybeSystemEvent
     maybeCall = maybeKind?.maybeCall
+    isLine = maybeKind?.isLine ?? false
     maybePlaceholder = try container.decodeIfPresent(Placeholder.self, forKey: .maybePlaceholder)
     maybeSource = try? container.decodeIfPresent(Source.self, forKey: .maybeSource)
     maybeImported = try? container.decodeIfPresent(Imported.self, forKey: .maybeImported)
@@ -874,6 +878,7 @@ struct CallTile: Decodable, Equatable, Sendable {
 private struct MessageKind: Decodable {
   var maybeSystemEvent: Message.SystemEvent?
   var maybeCall: CallTile?
+  var isLine = false
 
   private struct Key: CodingKey {
     let stringValue: String
@@ -887,12 +892,14 @@ private struct MessageKind: Decodable {
     // "User" and "Change" are plain strings; "Log" carries a level.
     if let container = try? decoder.container(keyedBy: Key.self), container.contains(Key("Call")) {
       maybeCall = try? container.decode(CallTile.self, forKey: Key("Call"))
+      isLine = true
       return
     }
     guard let container = try? decoder.container(keyedBy: Key.self), container.contains(Key("System")) else {
-      maybeSystemEvent = nil
+      isLine = (try? decoder.singleValueContainer().decode(String.self)) == "Change"
       return
     }
+    isLine = true
     if let unit = try? container.decode(String.self, forKey: Key("System")) {
       maybeSystemEvent =
         switch unit {

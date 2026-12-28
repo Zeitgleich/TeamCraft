@@ -1,8 +1,10 @@
 package de.zeitgleich.teamcraft.core
 
 import java.io.File
+import java.time.ZoneOffset
 import java.util.Base64
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -12,6 +14,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
+import de.zeitgleich.teamcraft.ui.FeedItem
+import de.zeitgleich.teamcraft.ui.feedItems
 
 /**
  * The phone side of the core's golden wire files (`crates/teamcraft-client-api/golden`, written and
@@ -55,6 +59,16 @@ class GoldenWireTest {
     assertNotNull(tail.messages.firstNotNullOfOrNull { it.maybeCall })
   }
 
+  /** The feed's copy of the core's rule for which messages stand under one name (#2842). */
+  @Test
+  fun messagesStandUnderOneNameAsInTheCore() {
+    val cases = WireJson.decodeFromString(ListSerializer(BlockCase.serializer()), golden("rules/message_blocks").readText())
+    for (case in cases) {
+      val entries = feedItems(case.messages, maybeFirstUnread = null, zone = ZoneOffset.UTC).filterIsInstance<FeedItem.Entry>()
+      assertEquals(case.name, case.continues, entries.map { it.isContinuation })
+    }
+  }
+
   @Test
   fun everyActionIsBuiltAsTheCoreReadsIt() = assertBuilt("actions", actions(), ACTIONS_OF_OTHER_APPS)
 
@@ -66,6 +80,9 @@ class GoldenWireTest {
     assertBuilt("calendar_commands", calendarCommands(), emptySet())
     for ((name, request) in CALENDAR_REQUESTS) assertEquals(name, withoutNulls(parse(golden("calendar/$name"))), withoutNulls(request))
   }
+
+  @Serializable
+  private data class BlockCase(val name: String, val messages: List<Message>, val continues: List<Boolean>)
 
   private fun <T> read(file: File, serializer: KSerializer<T>, unread: MutableSet<String>) {
     val wire = parse(file)
