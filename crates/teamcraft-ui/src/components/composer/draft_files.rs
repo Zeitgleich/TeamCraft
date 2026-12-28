@@ -5,7 +5,7 @@ use teamcraft_client_api::actions::{FileSource, OutgoingFile};
 use teamcraft_client_api::drafts::{DraftFileItem, DraftFileState};
 use teamcraft_proto::ClientMessageId;
 
-use super::{FileContent, PendingFile};
+use super::files::{FileContent, PendingFile};
 use crate::large_files;
 
 /// Which of the composer's picked files the draft has listed, to tell a file removed or sent on
