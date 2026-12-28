@@ -119,7 +119,7 @@ async fn the_web_client_leaves_room_on_its_stack() {
   assert!(
     too_deep.is_empty(),
     "more than {MAX_USED_BYTES} of the {STACK_BYTES} bytes of stack in use: {too_deep:?}. \
-     Find the biggest frames and type-erase their views (`into_any`), see docs/performance.md"
+     Build the parts of the biggest view through `view_part`, see docs/performance.md"
   );
 }
 
