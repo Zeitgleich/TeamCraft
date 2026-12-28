@@ -58,6 +58,7 @@ mod first_sync;
 mod free_busy;
 mod group_mentions;
 mod guest_meetings;
+mod host_loops;
 mod import;
 mod inactivity_notice;
 mod key_changes;

@@ -1,0 +1,31 @@
+//! What the loops of all apps have to do (#2835): the phones run `SyncRunner`, the desktop app and
+//! the browser have loops of their own, which the fake server can't drive. What a duty does is
+//! tested where it is implemented; this only checks that no loop forgets one.
+
+const LOOPS: [(&str, &str); 3] = [
+  ("phones", include_str!("../../src/runner.rs")),
+  (
+    "desktop",
+    include_str!("../../../../apps/desktop/src/core/runtime.rs"),
+  ),
+  ("web", include_str!("../../../teamcraft-ui/src/web_core.rs")),
+];
+
+/// Without it the sender never sees the second tick.
+#[test]
+fn every_loop_reports_stored_messages_as_delivered() {
+  for (app, source) in LOOPS {
+    assert_eq!(calls(source, "self.report_delivered().await"), 1, "{app}");
+    assert_eq!(
+      calls(source, ".report_delivered(&mut self.connection,"),
+      1,
+      "{app}"
+    );
+  }
+}
+
+/// How often `source` makes `call`, whatever the line breaks.
+fn calls(source: &str, call: &str) -> usize {
+  let squeeze = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+  squeeze(source).matches(&squeeze(call)).count()
+}

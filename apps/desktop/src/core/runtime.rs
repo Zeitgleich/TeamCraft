@@ -1331,6 +1331,7 @@ impl Core {
       on_heap(|| self.start_upload()).await;
       on_heap(|| self.start_downloads()).await;
       self.report_progress();
+      on_heap(|| self.report_delivered()).await;
       self.report_background_failures();
     }
   }
@@ -3100,6 +3101,15 @@ impl Core {
     let message = GatewayClientMessage::SetActivity { activity };
     if self.connection.is_connected() && !self.connection.send(SystemClock.now_ms(), &message).await {
       tracing::warn!("could not report the device activity");
+    }
+  }
+
+  /// How far this device has the messages of DMs and group DMs (the sender's second tick, #598).
+  async fn report_delivered(&mut self) {
+    if let Some(client) = self.client.as_mut() {
+      client
+        .report_delivered(&mut self.connection, SystemClock.now_ms())
+        .await;
     }
   }
 
