@@ -168,7 +168,7 @@
 .media-tool svg { width: 16px; height: 16px; }
 .media-tool.is-active { color: var(--accent); }
 .file-menu-wrap { position: relative; }
-.file-menu { right: 0; left: auto; top: calc(100% + 4px); min-width: 14rem; }
+.file-menu { min-width: 14rem; overflow-y: auto; }
 /* Reduced motion: the toolbar still fades, without the 2px drop. */
 @media (prefers-reduced-motion: reduce) {
   .media-toolbar { transform: none; transition: opacity var(--dur-fast, .12s), visibility 0s linear var(--dur-fast, .12s); }

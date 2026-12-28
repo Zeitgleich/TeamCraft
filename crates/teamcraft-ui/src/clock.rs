@@ -153,20 +153,20 @@ fn local_year(ts: TimestampMs) -> i64 {
   civil_from_days(local_day(ts)).0
 }
 
-/// "5 minutes ago" / "in 3 days" in the user's locale, relative to `now`.
+/// "5 minutes ago" in the user's locale: how long before `now` something happened. A device whose
+/// clock runs behind the server's sees "now", never "in 3 minutes" for what is already there.
 pub fn format_relative(ts: TimestampMs, now: TimestampMs, locale: &str) -> String {
   format_relative_in(ts, now, locale, "long")
 }
 
-/// "5 min. ago" / "in 3 days": the abbreviated form, for tight places like the channel header.
+/// "5 min. ago": the abbreviated form, for tight places like the channel header.
 pub fn format_relative_short(ts: TimestampMs, now: TimestampMs, locale: &str) -> String {
   format_relative_in(ts, now, locale, "short")
 }
 
 /// `style` is an `Intl.RelativeTimeFormat` style: "long", "short" or "narrow".
 fn format_relative_in(ts: TimestampMs, now: TimestampMs, locale: &str, style: &str) -> String {
-  let delta = ts - now;
-  let (value, unit) = relative_parts(delta);
+  let (value, unit) = relative_parts((ts - now).min(0));
   #[cfg(target_arch = "wasm32")]
   {
     let options = js_sys::Object::new();
@@ -179,10 +179,9 @@ fn format_relative_in(ts: TimestampMs, now: TimestampMs, locale: &str, style: &s
   #[cfg(not(target_arch = "wasm32"))]
   {
     let _ = (locale, style);
-    if value < 0 {
-      format!("{} {unit}s ago", -value)
-    } else {
-      format!("in {value} {unit}s")
+    match value {
+      0 => "now".to_owned(),
+      _ => format!("{} {unit}s ago", -value),
     }
   }
 }
@@ -607,6 +606,15 @@ mod tests {
     assert_eq!(relative_parts(-3 * MS_PER_DAY), (-3, "day"));
     assert_eq!(relative_parts(2 * 3_600_000), (2, "hour"));
     assert_eq!(relative_parts(400), (0, "second"));
+  }
+
+  #[test]
+  fn a_clock_that_runs_behind_never_puts_the_past_into_the_future() {
+    let sent = 1_000 * MS_PER_MINUTE;
+    for format in [format_relative, format_relative_short] {
+      assert_eq!(format(sent, sent - 8 * MS_PER_MINUTE, "en"), "now");
+      assert_eq!(format(sent, sent + 8 * MS_PER_MINUTE, "en"), "8 minutes ago");
+    }
   }
 
   #[test]

@@ -147,8 +147,11 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 20px 24px;
+  --page-end: 20px;
+  padding: 20px 24px var(--page-end);
   overflow-y: auto;
+  /* What takes the focus stops above the save bar. */
+  scroll-padding-bottom: 5rem;
 }
 
 /* One width rule for every page (issue #958): wide enough for the tables, never a line that runs
@@ -649,11 +652,10 @@ p.row-actions {
 }
 
 /* The save bar at the foot of every console form (issue #958): its status on the left, the form's
-   actions on the right. It sticks to the bottom of the page while its form is in view; with unsaved
-   changes it lifts off the page as a translucent layer so the status can't be missed. */
+   actions on the right. An untouched form ends with it. With unsaved changes it sticks to the
+   bottom of the window and lifts off the page as a translucent layer, so the status can't be
+   missed; nothing shows below it. */
 .save-bar {
-  position: sticky;
-  bottom: 0;
   z-index: 2;
   display: flex;
   flex-wrap: wrap;
@@ -671,6 +673,8 @@ p.row-actions {
 }
 
 .save-bar.is-dirty {
+  position: sticky;
+  bottom: calc(-1 * var(--page-end, 0px));
   border-color: var(--border);
   background: color-mix(in srgb, var(--surface) 82%, transparent);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
@@ -701,6 +705,12 @@ p.row-actions {
 
 .save-bar.is-failed .save-status {
   color: var(--danger);
+}
+
+/* Nothing to say: no empty line above the buttons on a phone. */
+.save-bar:not(.is-dirty, .is-saved) .save-status {
+  flex-basis: 0;
+  min-height: 0;
 }
 
 .save-status .icon {

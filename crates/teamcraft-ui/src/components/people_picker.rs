@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
 use crate::components::avatar::{Avatar, AvatarSize};
+use crate::components::directory_people::device_setup_note;
 use crate::components::icons::{Icon, IconName};
 use crate::i18n::use_i18n;
 use crate::model::{SpaceId, User, UserId};
@@ -328,10 +329,14 @@ pub fn PeoplePicker(
               }
             >
               <Avatar user=user.clone() size=AvatarSize::Small show_presence=true />
-              <span class="person-name" translate="no">{user.display_name.clone()}</span>
-              {(!user.username.is_empty()).then(|| view! { <span class="muted-text person-handle" translate="no">{format!("@{}", user.username)}</span> })}
-              {(user.is_guest && state.shows_guest_markers()).then(|| view! { <span class="badge badge-guest">{move || i18n.t("badge-guest")}</span> })}
-              {crate::components::directory_people::device_setup_note(user.device_setup).map(|key| view! { <span class="muted-text">{move || i18n.t(key)}</span> })}
+              <span class="person-text">
+                <span class="person-line">
+                  <span class="person-name" translate="no">{user.display_name.clone()}</span>
+                  {(!user.username.is_empty()).then(|| view! { <span class="muted-text person-handle" translate="no">{format!("@{}", user.username)}</span> })}
+                  {(user.is_guest && state.shows_guest_markers()).then(|| view! { <span class="badge badge-guest">{move || i18n.t("badge-guest")}</span> })}
+                </span>
+                {device_setup_note(user.device_setup).map(|key| view! { <span class="muted-text person-state">{move || i18n.t(key)}</span> })}
+              </span>
               {is_already_in.then(|| view! { <span class="muted-text person-note">{move || i18n.t(already_in_key)}</span> })}
               <span class="person-check" aria-hidden="true">{is_checked.then(|| view! { <Icon name=IconName::Check /> })}</span>
             </li>

@@ -26,6 +26,7 @@ use crate::components::bundle_banner::BundleBanner;
 use crate::components::icons::{Icon, IconName};
 use crate::components::pending_button::PendingButton;
 use crate::components::tab_elsewhere::TabGate;
+use crate::components::technical_details::TechnicalDetails;
 use crate::feedback::PendingAction;
 use crate::hybrid::Hybrid;
 use crate::i18n::use_i18n;
@@ -404,14 +405,7 @@ fn ProblemCard(
       <div class="auth-problem-text">
         {maybe_title_key.map(|key| view! { <strong class="auth-problem-title">{move || i18n.t(&key)}</strong> })}
         <p>{move || i18n.t(&body_key)}</p>
-        {maybe_detail.map(|detail| {
-          view! {
-            <details class="auth-details">
-              <summary>{move || i18n.t("login-details")}</summary>
-              <p class="mono" translate="no">{detail}</p>
-            </details>
-          }
-        })}
+        {maybe_detail.map(|detail| view! { <TechnicalDetails text=detail /> })}
       </div>
     </div>
   }

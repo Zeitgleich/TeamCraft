@@ -16,13 +16,13 @@ use wasm_bindgen::JsCast;
 use crate::channel_access::ChannelAccess;
 use crate::components::emoji_picker::EmojiPicker;
 use crate::components::icons::{Icon, IconName};
+use crate::components::menu_placement::use_menu_placement;
 use crate::components::message_actions::{
   ActionContext, ActionSurface, MessageAction, message_actions, run_message_action, with_shortcut,
 };
 use crate::components::sheet::{PopoverBackdrop, Sheet};
 use crate::i18n::use_i18n;
 use crate::model::{Message, MessageId, thread_id_of};
-use crate::motion::PopoverSide;
 use crate::state::use_app_state;
 
 /// Quick reactions until the user has used emoji of their own.
@@ -35,11 +35,6 @@ const HIDE_GRACE: Duration = Duration::from_millis(120);
 const OVERLAP_PX: f64 = 16.0;
 /// Space kept between the bar and the top of the visible list.
 const EDGE_PX: f64 = 4.0;
-/// Room the "more" menu is assumed to need before it is measured, in rem (it grows with the text
-/// size).
-const MENU_HEIGHT_REM: f64 = 18.75;
-/// Space between the "more" button and its menu.
-const MENU_GAP_PX: f64 = 4.0;
 /// How long a finger rests on a message before its action sheet opens.
 pub const LONG_PRESS: Duration = Duration::from_millis(500);
 
@@ -74,6 +69,11 @@ enum OpenMenu {
 }
 
 impl ToolbarHost {
+  /// The scroll container of the list this toolbar belongs to.
+  pub fn container(&self) -> NodeRef<html::Div> {
+    self.container
+  }
+
   /// A host for the list whose scroll container is `container`; also provided as context for the
   /// rows below.
   pub fn provide(container: NodeRef<html::Div>) -> Self {
@@ -340,26 +340,12 @@ fn ToolbarBar(host: ToolbarHost, active: ActiveMessage) -> impl IntoView {
   let react_button = NodeRef::<html::Button>::new();
   let more_button = NodeRef::<html::Button>::new();
   let menu = NodeRef::<html::Div>::new();
-  let placement = RwSignal::new(MenuPlacement::default());
-  // Placed when it opens with an assumed height, then again with the height it really has.
-  Effect::new(move |_| {
-    if host.open.get() != OpenMenu::More {
-      return;
-    }
-    let Some(button) = more_button.get_untracked() else {
-      return;
-    };
-    let maybe_measured = menu
-      .get()
-      .map(|menu| f64::from(menu.scroll_height()))
-      .filter(|height| *height > 0.0);
-    let menu_height = maybe_measured.unwrap_or_else(|| MENU_HEIGHT_REM * crate::viewport::rem_px());
-    let maybe_bounds = host
-      .container
-      .get_untracked()
-      .map(|list| list.get_bounding_client_rect());
-    placement.set(menu_placement(&button, maybe_bounds.as_ref(), menu_height));
-  });
+  let placement = use_menu_placement(
+    Signal::derive(move || host.open.get() == OpenMenu::More),
+    more_button,
+    menu,
+    Some(host.container),
+  );
   let run = move |action: MessageAction| {
     host.close_menu();
     message.with_value(|message| run_message_action(action, message, extras.get_untracked().as_ref()));
@@ -545,62 +531,6 @@ fn ToolbarBar(host: ToolbarHost, active: ActiveMessage) -> impl IntoView {
       }}
     </div>
   }
-}
-
-/// Where the "more" menu goes: fixed to the window (the list would clip it), below its button or
-/// above it, whichever side of the visible list has room for `menu_height`; with room on neither,
-/// the roomier side, the menu scrolling. `maybe_bounds` is the list's box: its bottom edge is the
-/// composer's top, which the menu must not cover.
-fn menu_placement(
-  button: &web_sys::Element,
-  maybe_bounds: Option<&web_sys::DomRect>,
-  menu_height: f64,
-) -> MenuPlacement {
-  let rect = button.get_bounding_client_rect();
-  let (width, height) = web_sys::window()
-    .map(|window| {
-      let read = |value: Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>| {
-        value.ok().and_then(|value| value.as_f64()).unwrap_or(0.0)
-      };
-      (read(window.inner_width()), read(window.inner_height()))
-    })
-    .unwrap_or((1024.0, 768.0));
-  let (bounds_top, bounds_bottom) = maybe_bounds.map_or((0.0, height), |bounds| {
-    (bounds.top().max(0.0), bounds.bottom().min(height))
-  });
-  let right = format!("{}px", (width - rect.right()).max(0.0));
-  let room_below = (bounds_bottom - rect.bottom() - 2.0 * MENU_GAP_PX).max(0.0);
-  let room_above = (rect.top() - bounds_top - 2.0 * MENU_GAP_PX).max(0.0);
-  if room_below >= menu_height || (room_above < menu_height && room_below >= room_above) {
-    MenuPlacement {
-      right,
-      top: format!("{}px", rect.bottom() + MENU_GAP_PX),
-      bottom: "auto".into(),
-      max_height: format!("{room_below}px"),
-      side: PopoverSide::Below,
-    }
-  } else {
-    MenuPlacement {
-      right,
-      top: "auto".into(),
-      bottom: format!("{}px", height - rect.top() + MENU_GAP_PX),
-      max_height: format!("{room_above}px"),
-      side: PopoverSide::Above,
-    }
-  }
-}
-
-/// Where the "More" menu sits, as CSSOM values: the CSP (`style-src 'self'`) blocks `style`
-/// attributes.
-#[derive(Clone, Default)]
-struct MenuPlacement {
-  right: String,
-  top: String,
-  bottom: String,
-  /// What fits on that side; a longer menu scrolls.
-  max_height: String,
-  /// The side it opens on, so it grows out of the button (#359).
-  side: PopoverSide,
 }
 
 /// Arrow keys, Home and End move between the entries of a menu (and not between the messages

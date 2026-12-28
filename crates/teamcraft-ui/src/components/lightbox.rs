@@ -379,13 +379,9 @@ pub fn Lightbox(conversation: ConversationId, start: MediaKey) -> impl IntoView 
       .unwrap_or_default()
   });
   let sent_at = move || current_file.get().and_then(|file| file.maybe_sent_at);
-  // A clock that runs behind must not make a fresh image "in 3 minutes".
   let relative = move || {
     sent_at()
-      .map(|ts| {
-        let now = now_ms();
-        format_relative(ts.min(now), now, i18n.locale().tag())
-      })
+      .map(|ts| format_relative(ts, now_ms(), i18n.locale().tag()))
       .unwrap_or_default()
   };
   let absolute = move || {
