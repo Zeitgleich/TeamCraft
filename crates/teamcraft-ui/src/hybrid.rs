@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 use teamcraft_client_api::calls::{
-  CallEndReason, CallMoveOffer, CallStatusSounds, CallsUnavailableReason, OrgBackgroundRule,
+  CallEndReason, CallMoveOffer, CallStatusSounds, CallsUnavailableReason, OrgBackgroundRule, OrgBackgrounds,
   RemoteVideoTrack, RingbackTone, ScreenContentMode, ScreenShareResolution, VideoQuality,
 };
 use teamcraft_proto::OrgBackgroundId;
@@ -247,13 +247,19 @@ impl<C: ChatBackend> Hybrid<C> {
   }
 }
 
-impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
-  /// The chat's own: the counts are the core's (docs/unread-model.md §4.6), so a change of the
-  /// server's counts reaches the UI as a change of the conversations whose hint moved.
-  fn conversation_changes(&self, since: u64) -> ConversationChanges {
-    self.chat.conversation_changes(since)
-  }
+/// Methods of [`ChatBackend`] that [`Hybrid`] passes to its chat as they are, one signature each.
+macro_rules! forward {
+  ($($(#[$doc:meta])* fn $method:ident(&self $(, $argument:ident: $kind:ty)* $(,)?) $(-> $answer:ty)?;)*) => {
+    $(
+      $(#[$doc])*
+      fn $method(&self $(, $argument: $kind)*) $(-> $answer)? {
+        self.chat.$method($($argument),*)
+      }
+    )*
+  };
+}
 
+impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
   fn set_change_notifier(&self, notify: Rc<dyn Fn()>) {
     if let Some(calls) = &self.maybe_calls {
       calls.set_change_notifier(notify.clone());
@@ -305,14 +311,6 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     live.queue_refresh();
   }
 
-  fn meetings_revision(&self) -> u64 {
-    self.chat.meetings_revision()
-  }
-
-  fn meeting_notice_dismissals(&self) -> Vec<teamcraft_client_api::live::LiveMeetingNoticeDismissal> {
-    self.chat.meeting_notice_dismissals()
-  }
-
   fn me(&self) -> User {
     self.with_live_presence(self.chat.me(), &self.chat.presence_policy(), now_ms())
   }
@@ -328,80 +326,8 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     self.with_live_presences(self.chat.users())
   }
 
-  fn mentionable_groups(
-    &self,
-    conversation: ConversationId,
-  ) -> Vec<teamcraft_client_api::model::MentionableGroup> {
-    self.chat.mentionable_groups(conversation)
-  }
-
   fn search_people(&self, query: &str) -> Vec<User> {
     self.with_live_presences(self.chat.search_people(query))
-  }
-
-  fn spaces(&self) -> Vec<Space> {
-    self.chat.spaces()
-  }
-
-  fn space_conversations(&self, space: SpaceId) -> Vec<Conversation> {
-    self.chat.space_conversations(space)
-  }
-
-  fn direct_conversations(&self) -> Vec<Conversation> {
-    self.chat.direct_conversations()
-  }
-
-  fn conversation(&self, id: ConversationId) -> Option<Conversation> {
-    self.chat.conversation(id)
-  }
-
-  fn message_count(&self, conversation: ConversationId) -> usize {
-    self.chat.message_count(conversation)
-  }
-
-  fn last_activity(&self, conversation: ConversationId) -> Option<TimestampMs> {
-    self.chat.last_activity(conversation)
-  }
-
-  fn rows_prepended(&self, conversation: ConversationId) -> usize {
-    self.chat.rows_prepended(conversation)
-  }
-
-  fn older_history(&self, conversation: ConversationId) -> teamcraft_client_api::model::OlderHistory {
-    self.chat.older_history(conversation)
-  }
-
-  fn load_older_history(&self, conversation: ConversationId) {
-    self.chat.load_older_history(conversation);
-  }
-
-  fn request_history_at(&self, conversation: ConversationId, at: i64) {
-    self.chat.request_history_at(conversation, at);
-  }
-
-  fn is_history_loaded(&self, conversation: ConversationId, at: i64) -> bool {
-    self.chat.is_history_loaded(conversation, at)
-  }
-
-  fn history_gaps(&self, conversation: ConversationId) -> Vec<teamcraft_client_api::model::HistoryGap> {
-    self.chat.history_gaps(conversation)
-  }
-
-  fn fill_history_gap(
-    &self,
-    conversation: ConversationId,
-    gap: teamcraft_client_api::model::HistoryGap,
-    edge: teamcraft_client_api::model::GapEdge,
-  ) {
-    self.chat.fill_history_gap(conversation, gap, edge);
-  }
-
-  fn prefetch_messages(&self, conversation: ConversationId, start: usize, len: usize) {
-    self.chat.prefetch_messages(conversation, start, len);
-  }
-
-  fn held_recent_messages(&self, conversation: ConversationId, len: usize) -> Vec<Message> {
-    self.chat.held_recent_messages(conversation, len)
   }
 
   fn messages(&self, conversation: ConversationId, start: usize, len: usize) -> Vec<Message> {
@@ -410,18 +336,6 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
 
   fn newest_rows(&self, conversation: ConversationId, len: usize) -> Vec<Message> {
     self.as_shown(conversation, self.chat.newest_rows(conversation, len))
-  }
-
-  fn feed_position(
-    &self,
-    conversation: ConversationId,
-    message: MessageId,
-  ) -> teamcraft_client_api::model::FeedPosition {
-    self.chat.feed_position(conversation, message)
-  }
-
-  fn thread(&self, conversation: ConversationId, thread: ThreadId) -> Vec<Message> {
-    self.chat.thread(conversation, thread)
   }
 
   fn followed_threads(&self) -> Vec<ThreadSummary> {
@@ -435,126 +349,6 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
       .collect();
     summaries.sort_by_key(|summary| std::cmp::Reverse(summary.last_reply_at));
     summaries
-  }
-
-  fn post_message(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, body: &str) {
-    self.chat.post_message(conversation, maybe_thread, body);
-  }
-
-  fn toggle_reaction(&self, conversation: ConversationId, message: MessageId, emoji: &str) {
-    self.chat.toggle_reaction(conversation, message, emoji);
-  }
-
-  fn mark_read(&self, conversation: ConversationId) {
-    self.chat.mark_read(conversation);
-  }
-
-  fn mark_read_through(&self, conversation: ConversationId, message: MessageId) {
-    self.chat.mark_read_through(conversation, message);
-  }
-
-  fn set_bookmarks(
-    &self,
-    conversation: ConversationId,
-    bookmarks: Vec<teamcraft_client_api::model::Bookmark>,
-  ) {
-    self.chat.set_bookmarks(conversation, bookmarks);
-  }
-
-  fn canvas(
-    &self,
-    conversation: ConversationId,
-    maybe_page: Option<&teamcraft_proto::CanvasPageId>,
-  ) -> teamcraft_client_api::canvas::CanvasState {
-    self.chat.canvas(conversation, maybe_page)
-  }
-
-  fn edit_canvas(
-    &self,
-    conversation: ConversationId,
-    maybe_page: Option<&teamcraft_proto::CanvasPageId>,
-    update: Vec<u8>,
-    is_snapshot: bool,
-    mentions: Vec<teamcraft_proto::UserId>,
-  ) {
-    self
-      .chat
-      .edit_canvas(conversation, maybe_page, update, is_snapshot, mentions);
-  }
-
-  fn note_canvas_pages(
-    &self,
-    conversation: ConversationId,
-    listed: &[teamcraft_proto::CanvasPageId],
-    deleted: &[teamcraft_proto::CanvasPageId],
-  ) {
-    self.chat.note_canvas_pages(conversation, listed, deleted);
-  }
-
-  fn canvas_peers(
-    &self,
-    conversation: ConversationId,
-    maybe_page: Option<&teamcraft_proto::CanvasPageId>,
-  ) -> Vec<teamcraft_client_api::model::CanvasPeer> {
-    self.chat.canvas_peers(conversation, maybe_page)
-  }
-
-  fn page_mentions(&self) -> Vec<teamcraft_client_api::model::PageMention> {
-    self.chat.page_mentions()
-  }
-
-  fn announce_canvas(
-    &self,
-    conversation: ConversationId,
-    note: teamcraft_client_api::model::CanvasPresenceNote,
-  ) {
-    self.chat.announce_canvas(conversation, note);
-  }
-
-  fn compact_canvas(
-    &self,
-    conversation: ConversationId,
-    maybe_page: Option<&teamcraft_proto::CanvasPageId>,
-    revision: u64,
-    merged: Vec<u8>,
-    history: Vec<teamcraft_client_api::canvas::CanvasMark>,
-  ) {
-    self
-      .chat
-      .compact_canvas(conversation, maybe_page, revision, merged, history);
-  }
-
-  fn conversation_file(
-    &self,
-    conversation: ConversationId,
-    message: MessageId,
-    file_id: &str,
-  ) -> Option<FileInfo> {
-    self.chat.conversation_file(conversation, message, file_id)
-  }
-
-  fn remove_member(&self, conversation: ConversationId, user: UserId) {
-    self.chat.remove_member(conversation, user);
-  }
-
-  fn open_dm(&self, user: UserId) {
-    self.chat.open_dm(user);
-  }
-
-  fn open_group_dm(&self, users: Vec<UserId>) {
-    self.chat.open_group_dm(users);
-  }
-
-  fn set_favorite(&self, conversation: ConversationId, is_favorite: bool) {
-    self.chat.set_favorite(conversation, is_favorite);
-  }
-
-  fn set_presence(&self, presence: PresenceStatus) {
-    self.chat.set_presence(presence);
-  }
-
-  fn set_presence_until(&self, presence: PresenceStatus, maybe_until: Option<TimestampMs>) {
-    self.chat.set_presence_until(presence, maybe_until);
   }
 
   /// The end is resolved here, where the user's time zone is known. With a client core the core
@@ -573,54 +367,6 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     }
   }
 
-  fn presence_policy(&self) -> PresencePolicy {
-    self.chat.presence_policy()
-  }
-
-  fn screen_share_policy(&self) -> teamcraft_proto::ScreenSharePolicy {
-    self.chat.screen_share_policy()
-  }
-
-  fn voice_message_policy(&self) -> teamcraft_proto::VoiceMessagePolicy {
-    self.chat.voice_message_policy()
-  }
-
-  fn call_recording_policy(&self) -> teamcraft_proto::CallRecordingPolicy {
-    self.chat.call_recording_policy()
-  }
-
-  fn legal_hold(&self, conversation: ConversationId) -> Option<teamcraft_proto::LegalHold> {
-    self.chat.legal_hold(conversation)
-  }
-
-  fn set_activity(&self, is_idle: bool) {
-    self.chat.set_activity(is_idle);
-  }
-
-  fn focus_conversation(&self, conversation: ConversationId) {
-    self.chat.focus_conversation(conversation);
-  }
-
-  fn set_attention(&self, is_attentive: bool) {
-    self.chat.set_attention(is_attentive);
-  }
-
-  fn search_backend(&self) -> Option<&dyn SearchBackend> {
-    self.chat.search_backend()
-  }
-
-  fn send_message(&self, message: OutgoingMessage) {
-    self.chat.send_message(message);
-  }
-
-  fn show_before_send(&self, message: &mut OutgoingMessage) {
-    self.chat.show_before_send(message);
-  }
-
-  fn withdraw_before_send(&self, message: &OutgoingMessage) {
-    self.chat.withdraw_before_send(message);
-  }
-
   fn message_extras(&self, conversation: ConversationId, messages: &[MessageId]) -> Vec<MessageExtras> {
     let mut extras = self.chat.message_extras(conversation, messages);
     if let Some(live) = self.maybe_live.as_ref() {
@@ -629,961 +375,11 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     extras
   }
 
-  fn edit_message(&self, conversation: ConversationId, message: MessageId, body: &str) {
-    self.chat.edit_message(conversation, message, body);
-  }
-
-  fn delete_message(&self, conversation: ConversationId, message: MessageId) {
-    self.chat.delete_message(conversation, message);
-  }
-
-  fn forward_message(&self, from: ConversationId, message: MessageId, to: ConversationId, comment: &str) {
-    self.chat.forward_message(from, message, to, comment);
-  }
-
-  fn forward_attachment(
-    &self,
-    from: ConversationId,
-    message: MessageId,
-    attachment: AttachmentId,
-    to: ConversationId,
-    comment: &str,
-  ) {
-    self
-      .chat
-      .forward_attachment(from, message, attachment, to, comment);
-  }
-
-  fn set_pinned(&self, conversation: ConversationId, message: MessageId, is_pinned: bool) {
-    self.chat.set_pinned(conversation, message, is_pinned);
-  }
-
-  fn post_poll(&self, conversation: ConversationId, poll: teamcraft_client_api::polls::NewPoll) {
-    self.chat.post_poll(conversation, poll);
-  }
-
-  fn vote_in_poll(&self, conversation: ConversationId, message: MessageId, choices: Vec<u32>) {
-    self.chat.vote_in_poll(conversation, message, choices);
-  }
-
-  fn close_poll(&self, conversation: ConversationId, message: MessageId) {
-    self.chat.close_poll(conversation, message);
-  }
-
-  fn pinned_messages(&self, conversation: ConversationId) -> Vec<Message> {
-    self.chat.pinned_messages(conversation)
-  }
-
-  fn set_saved(&self, conversation: ConversationId, message: MessageId, is_saved: bool) {
-    self.chat.set_saved(conversation, message, is_saved);
-  }
-
-  fn mark_voice_played(&self, conversation: ConversationId, message: MessageId) {
-    self.chat.mark_voice_played(conversation, message);
-  }
-
-  fn saved_items(&self) -> Vec<SavedItem> {
-    self.chat.saved_items()
-  }
-
-  fn background_images(&self) -> Vec<BackgroundImageInfo> {
-    self.chat.background_images()
-  }
-
-  fn add_background_image(&self, name: &str, picture: Vec<u8>) {
-    self.chat.add_background_image(name, picture);
-  }
-
-  fn delete_background_image(&self, id: BackgroundId) {
-    self.chat.delete_background_image(id);
-  }
-
-  fn add_org_background(&self, name: &str, picture: Vec<u8>) {
-    self.chat.add_org_background(name, picture);
-  }
-
-  fn delete_org_background(&self, id: OrgBackgroundId) {
-    self.chat.delete_org_background(id);
-  }
-
-  fn set_org_background_rule(&self, rule: OrgBackgroundRule) {
-    self.chat.set_org_background_rule(rule);
-  }
-
-  fn custom_emoji(&self) -> teamcraft_client_api::custom_emoji::CustomEmojiSet {
-    self.chat.custom_emoji()
-  }
-
-  fn custom_emoji_picture(&self, sha256: teamcraft_proto::CustomEmojiHash) -> Option<Vec<u8>> {
-    self.chat.custom_emoji_picture(sha256)
-  }
-
-  fn want_custom_emoji(&self) {
-    self.chat.want_custom_emoji();
-  }
-
-  fn add_custom_emoji(&self, shortcode: &str, picture: Vec<u8>) {
-    self.chat.add_custom_emoji(shortcode, picture);
-  }
-
-  fn rename_custom_emoji(&self, id: teamcraft_proto::CustomEmojiId, shortcode: &str) {
-    self.chat.rename_custom_emoji(id, shortcode);
-  }
-
-  fn delete_custom_emoji(&self, id: teamcraft_proto::CustomEmojiId) {
-    self.chat.delete_custom_emoji(id);
-  }
-
-  fn sticker_packs(&self) -> teamcraft_proto::StickerSet {
-    self.chat.sticker_packs()
-  }
-
-  fn sticker_picture(&self, sha256: teamcraft_proto::CustomEmojiHash) -> Option<Vec<u8>> {
-    self.chat.sticker_picture(sha256)
-  }
-
-  fn want_sticker_packs(&self) {
-    self.chat.want_sticker_packs();
-  }
-
-  fn post_sticker(
-    &self,
-    conversation: ConversationId,
-    maybe_thread: Option<ThreadId>,
-    sticker: teamcraft_proto::StickerRef,
-    fallback: String,
-  ) {
-    self
-      .chat
-      .post_sticker(conversation, maybe_thread, sticker, fallback);
-  }
-
-  fn create_sticker_pack(&self, name: &str) {
-    self.chat.create_sticker_pack(name);
-  }
-
-  fn add_sticker(&self, pack: teamcraft_proto::StickerPackKey, name: &str, alt: &str, picture: Vec<u8>) {
-    self.chat.add_sticker(pack, name, alt, picture);
-  }
-
-  fn change_sticker_pack(
-    &self,
-    pack: teamcraft_proto::StickerPackKey,
-    change: teamcraft_proto::StickerPackChange,
-  ) {
-    self.chat.change_sticker_pack(pack, change);
-  }
-
-  fn delete_sticker_pack(&self, pack: teamcraft_proto::StickerPackKey) {
-    self.chat.delete_sticker_pack(pack);
-  }
-
-  fn permalink(&self, conversation: ConversationId, message: MessageId) -> Option<String> {
-    self.chat.permalink(conversation, message)
-  }
-
-  fn resolve_permalink(&self, link: &str) -> Option<PermalinkTarget> {
-    self.chat.resolve_permalink(link)
-  }
-
-  fn linked_message(&self, link: &str) -> Option<LinkedMessage> {
-    self.chat.linked_message(link)
-  }
-
-  fn mark_unread(&self, conversation: ConversationId, from: MessageId) {
-    self.chat.mark_unread(conversation, from);
-  }
-
-  fn first_unread(&self, conversation: ConversationId) -> Option<MessageId> {
-    self.chat.first_unread(conversation)
-  }
-
-  fn unseen_reactions(&self, conversation: ConversationId) -> UnseenReactions {
-    self.chat.unseen_reactions(conversation)
-  }
-
-  fn mark_reactions_seen(&self, conversation: ConversationId, messages: Vec<MessageId>) {
-    self.chat.mark_reactions_seen(conversation, messages);
-  }
-
-  fn newest_message(&self, conversation: ConversationId) -> Option<MessageId> {
-    self.chat.newest_message(conversation)
-  }
-
-  fn is_waiting_for_device(&self, conversation: ConversationId) -> bool {
-    self.chat.is_waiting_for_device(conversation)
-  }
-
-  fn first_sync(&self) -> Option<teamcraft_client_api::model::FirstSync> {
-    self.chat.first_sync()
-  }
-
-  fn key_catch_up(&self) -> Option<teamcraft_client_api::model::KeyCatchUp> {
-    self.chat.key_catch_up()
-  }
-
-  fn membership_issues(
-    &self,
-    conversation: ConversationId,
-  ) -> Vec<teamcraft_client_api::model::MembershipIssue> {
-    self.chat.membership_issues(conversation)
-  }
-
-  fn retry_removal(&self, conversation: ConversationId, user: UserId) {
-    self.chat.retry_removal(conversation, user);
-  }
-
-  fn retry_dm_setup(&self, conversation: ConversationId) {
-    self.chat.retry_dm_setup(conversation);
-  }
-
-  fn set_up_meeting_chat(
-    &self,
-    conversation: ConversationId,
-    meeting: teamcraft_proto::MeetingId,
-    invitees: teamcraft_client_api::meeting_invitees::ChatInvitees,
-  ) {
-    self.chat.set_up_meeting_chat(conversation, meeting, invitees);
-  }
-
-  fn update_meeting_chat_members(
-    &self,
-    conversation: ConversationId,
-    meeting: teamcraft_proto::MeetingId,
-    invitees: teamcraft_client_api::meeting_invitees::ChatInvitees,
-    removed: Vec<UserId>,
-  ) {
-    self
-      .chat
-      .update_meeting_chat_members(conversation, meeting, invitees, removed);
-  }
-
-  fn add_people_to_call(
-    &self,
-    from: ConversationId,
-    in_call: Vec<UserId>,
-    added: Vec<UserId>,
-    maybe_title: Option<String>,
-    key: teamcraft_proto::IdempotencyKey,
-  ) {
-    self
-      .chat
-      .add_people_to_call(from, in_call, added, maybe_title, key);
-  }
-
-  fn let_into_meeting_chat(&self, conversation: ConversationId, user: UserId) {
-    self.chat.let_into_meeting_chat(conversation, user);
-  }
-
-  fn prepare_guest_link(&self, conversation: ConversationId, meeting: teamcraft_proto::MeetingId) {
-    self.chat.prepare_guest_link(conversation, meeting);
-  }
-
-  fn guest_link_fragment(&self, meeting: teamcraft_proto::MeetingId) -> Option<String> {
-    self.chat.guest_link_fragment(meeting)
-  }
-
-  fn let_guest_into_meeting_chat(
-    &self,
-    conversation: ConversationId,
-    guest: UserId,
-    knock_fingerprint: String,
-    access_ends_at_ms: i64,
-  ) {
-    self
-      .chat
-      .let_guest_into_meeting_chat(conversation, guest, knock_fingerprint, access_ends_at_ms);
-  }
-
-  fn prepare_guest_key_code(&self, guest: UserId) {
-    self.chat.prepare_guest_key_code(guest);
-  }
-
-  fn guest_key_code(&self, guest: UserId) -> Option<String> {
-    self.chat.guest_key_code(guest)
-  }
-
-  fn is_signed_member(&self, user: UserId) -> bool {
-    self.chat.is_signed_member(user)
-  }
-
-  fn is_meeting_guest(&self, conversation: ConversationId, user: UserId) -> bool {
-    self.chat.is_meeting_guest(conversation, user)
-  }
-
-  fn note_meeting_lobby(&self, meeting: teamcraft_proto::MeetingId, has_lobby: bool) {
-    self.chat.note_meeting_lobby(meeting, has_lobby);
-  }
-
-  fn is_open_by_own_record(&self, meeting: teamcraft_proto::MeetingId) -> bool {
-    self.chat.is_open_by_own_record(meeting)
-  }
-
-  fn note_meeting_schedule(
-    &self,
-    meeting: teamcraft_proto::MeetingId,
-    note: teamcraft_client_api::meeting_schedule::ScheduleNote,
-  ) {
-    self.chat.note_meeting_schedule(meeting, note);
-  }
-
-  fn forget_meeting_records(&self, meeting: teamcraft_proto::MeetingId) {
-    self.chat.forget_meeting_records(meeting);
-  }
-
-  fn reopen_meeting_records(&self, meeting: teamcraft_proto::MeetingId, organizer: UserId) {
-    self.chat.reopen_meeting_records(meeting, organizer);
-  }
-
-  fn sync_meeting_admitters(
-    &self,
-    meeting: teamcraft_proto::MeetingId,
-    conversation: ConversationId,
-    server_times: teamcraft_client_api::meeting_schedule::MeetingTimes,
-  ) {
-    self
-      .chat
-      .sync_meeting_admitters(meeting, conversation, server_times);
-  }
-
-  fn check_meeting_admission(&self, conversation: ConversationId) {
-    self.chat.check_meeting_admission(conversation);
-  }
-
-  fn admits_link_arrivals(&self, conversation: ConversationId, now_ms: i64) -> bool {
-    self.chat.admits_link_arrivals(conversation, now_ms)
-  }
-
-  fn change_meeting_hosts(&self, change: teamcraft_client_api::meeting_hosts::MeetingHostsChange) {
-    self.chat.change_meeting_hosts(change);
-  }
-
-  fn meeting_hosts_change(
-    &self,
-    conversation: ConversationId,
-  ) -> Option<teamcraft_client_api::meeting_hosts::HostsChangeState> {
-    self.chat.meeting_hosts_change(conversation)
-  }
-
-  fn discard_removal(&self, conversation: ConversationId, user: UserId) {
-    self.chat.discard_removal(conversation, user);
-  }
-
-  fn unconfirmed_removals(&self) -> Vec<(ConversationId, UserId)> {
-    self.chat.unconfirmed_removals()
-  }
-
-  fn group_leftovers(&self) -> Vec<(ConversationId, UserId)> {
-    self.chat.group_leftovers()
-  }
-
-  fn leavers_held_by_limit(&self) -> usize {
-    self.chat.leavers_held_by_limit()
-  }
-
-  fn draft(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>) -> Option<String> {
-    self.chat.draft(conversation, maybe_thread)
-  }
-
-  fn set_draft(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, body: &str) {
-    self.chat.set_draft(conversation, maybe_thread, body);
-  }
-
-  fn update_composer_link(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, body: &str) {
-    self.chat.update_composer_link(conversation, maybe_thread, body);
-  }
-
-  fn composer_link_preview(
-    &self,
-    conversation: ConversationId,
-    maybe_thread: Option<ThreadId>,
-  ) -> teamcraft_client_api::actions::ComposerLinkPreview {
-    self.chat.composer_link_preview(conversation, maybe_thread)
-  }
-
-  fn remove_composer_link_preview(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>) {
-    self.chat.remove_composer_link_preview(conversation, maybe_thread);
-  }
-
-  fn attach_draft_files(
-    &self,
-    conversation: ConversationId,
-    maybe_thread: Option<ThreadId>,
-    files: Vec<teamcraft_client_api::actions::OutgoingFile>,
-    travel: teamcraft_client_api::drafts::DraftFileTravel,
-  ) {
-    self
-      .chat
-      .attach_draft_files(conversation, maybe_thread, files, travel);
-  }
-
-  fn draft_files(
-    &self,
-    conversation: ConversationId,
-    maybe_thread: Option<ThreadId>,
-  ) -> Vec<teamcraft_client_api::drafts::DraftFileItem> {
-    self.chat.draft_files(conversation, maybe_thread)
-  }
-
-  fn remove_draft_file(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, id: &str) {
-    self.chat.remove_draft_file(conversation, maybe_thread, id);
-  }
-
-  fn discard_draft(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>) {
-    self.chat.discard_draft(conversation, maybe_thread);
-  }
-
-  fn calendar_mark(&self) -> u64 {
-    self.chat.calendar_mark()
-  }
-
-  fn calendar_reminders_mark(&self) -> u64 {
-    self.chat.calendar_reminders_mark()
-  }
-
-  fn calendars(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarView> {
-    self.chat.calendars()
-  }
-
-  fn calendar_range(
-    &self,
-    query: &teamcraft_client_api::calendar::view::RangeQuery,
-  ) -> teamcraft_client_api::calendar::view::CalendarRange {
-    self.chat.calendar_range(query)
-  }
-
-  fn calendar_tasks(&self) -> Vec<teamcraft_client_api::calendar::view::OccurrenceView> {
-    self.chat.calendar_tasks()
-  }
-
-  fn calendar_entry(
-    &self,
-    entry: &teamcraft_client_api::calendar::view::EntryRef,
-  ) -> Option<teamcraft_client_api::calendar::view::EntryDetailsView> {
-    self.chat.calendar_entry(entry)
-  }
-
-  fn personal_calendar_settings(&self) -> teamcraft_client_api::calendar::settings::CalendarSettings {
-    self.chat.personal_calendar_settings()
-  }
-
-  fn calendar_change_notices(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarChangeNotice> {
-    self.chat.calendar_change_notices()
-  }
-
-  fn free_busy(
-    &self,
-    lookup: &teamcraft_client_api::calendar::busy::FreeBusyLookup,
-  ) -> teamcraft_client_api::calendar::busy::FreeBusyView {
-    self.chat.free_busy(lookup)
-  }
-
-  fn space_pending_removals(&self, space: SpaceId) -> Vec<UserId> {
-    self.chat.space_pending_removals(space)
-  }
-
-  fn calendar_access_rules(&self) -> teamcraft_client_api::calendar::access::CalendarAccessRules {
-    self.chat.calendar_access_rules()
-  }
-
-  fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice> {
-    self.chat.calendar_conflicts()
-  }
-
-  fn next_calendar_reminders(
-    &self,
-    now_ms: TimestampMs,
-    maybe_missed_since_ms: Option<TimestampMs>,
-    maybe_zone: Option<&str>,
-    max: u32,
-  ) -> Vec<teamcraft_client_api::calendar::view::ReminderView> {
-    self
-      .chat
-      .next_calendar_reminders(now_ms, maybe_missed_since_ms, maybe_zone, max)
-  }
-
-  fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand) {
-    self.chat.calendar_command(command);
-  }
-
-  fn reminder_overview(&self) -> teamcraft_client_api::reminders::ReminderOverview {
-    self.chat.reminder_overview()
-  }
-
-  fn reminders_mark(&self) -> u64 {
-    self.chat.reminders_mark()
-  }
-
-  fn reminder_command(&self, command: teamcraft_client_api::reminders::ReminderCommand) {
-    self.chat.reminder_command(command);
-  }
-
-  fn scheduled_overview(&self) -> ScheduledOverview {
-    self.chat.scheduled_overview()
-  }
-
-  fn schedule_message(&self, message: OutgoingMessage, due_at: TimestampMs) {
-    self.chat.schedule_message(message, due_at);
-  }
-
-  fn update_scheduled(&self, id: ScheduledMessageId, body: &str, due_at: TimestampMs) {
-    self.chat.update_scheduled(id, body, due_at);
-  }
-
-  fn cancel_scheduled(&self, id: ScheduledMessageId) {
-    self.chat.cancel_scheduled(id);
-  }
-
-  fn send_scheduled_now(&self, id: ScheduledMessageId) {
-    self.chat.send_scheduled_now(id);
-  }
-
-  fn send_bug_report(&self, report: teamcraft_client_api::bug_report::BugReport) {
-    self.chat.send_bug_report(report);
-  }
-
-  fn bug_report_recipients(&self) -> Vec<UserId> {
-    self.chat.bug_report_recipients()
-  }
-
-  fn drafts(&self, maybe_space: Option<SpaceId>) -> Vec<teamcraft_client_api::drafts::DraftItem> {
-    self.chat.drafts(maybe_space)
-  }
-
-  fn sent_messages(&self, maybe_space: Option<SpaceId>) -> Vec<teamcraft_client_api::drafts::SentItem> {
-    self.chat.sent_messages(maybe_space)
-  }
-
-  fn retry_send(&self, conversation: ConversationId, message: MessageId) {
-    self.chat.retry_send(conversation, message);
-  }
-
-  fn discard_unsent(&self, conversation: ConversationId, message: MessageId) {
-    self.chat.discard_unsent(conversation, message);
-  }
-
-  fn cancel_upload(&self, conversation: ConversationId, message: MessageId, file_id: &str) {
-    self.chat.cancel_upload(conversation, message, file_id);
-  }
-
-  fn cancel_message_upload(&self, conversation: ConversationId, message: MessageId) {
-    self.chat.cancel_message_upload(conversation, message);
-  }
-
-  fn acknowledge(&self, conversation: ConversationId, message: MessageId) {
-    self.chat.acknowledge(conversation, message);
-  }
-
-  fn conversation_files(&self, conversation: ConversationId) -> Vec<FileInfo> {
-    self.chat.conversation_files(conversation)
-  }
-
-  fn files_page(
-    &self,
-    query: &teamcraft_client_api::files_query::FilesQuery<'_>,
-  ) -> Option<teamcraft_client_api::files_query::FilesPage> {
-    self.chat.files_page(query)
-  }
-
-  fn conversation_files_page(
-    &self,
-    conversation: ConversationId,
-    limit: usize,
-  ) -> Option<teamcraft_client_api::files_query::FilesPage> {
-    self.chat.conversation_files_page(conversation, limit)
-  }
-
-  fn conversation_media(
-    &self,
-    conversation: ConversationId,
-    anchor: MediaAnchor,
-    max_messages: usize,
-  ) -> Option<MediaPage> {
-    self.chat.conversation_media(conversation, anchor, max_messages)
-  }
-
-  fn conversation_links(
-    &self,
-    conversation: ConversationId,
-    limit: usize,
-  ) -> Option<teamcraft_client_api::links::LinkPage> {
-    self.chat.conversation_links(conversation, limit)
-  }
-
-  fn download_file(&self, conversation: ConversationId, message: MessageId) {
-    self.chat.download_file(conversation, message);
-  }
-
-  fn create_share_link(
-    &self,
-    conversation: ConversationId,
-    message: MessageId,
-    file_id: &str,
-    options: ShareLinkOptions,
-  ) {
-    self
-      .chat
-      .create_share_link(conversation, message, file_id, options);
-  }
-
-  fn share_links(&self, conversation: ConversationId, message: MessageId, file_id: &str) -> Vec<ShareLink> {
-    self.chat.share_links(conversation, message, file_id)
-  }
-  fn revoke_share_link(
-    &self,
-    conversation: ConversationId,
-    message: MessageId,
-    file_id: &str,
-    share_id: &str,
-  ) {
-    self
-      .chat
-      .revoke_share_link(conversation, message, file_id, share_id);
-  }
-  fn refresh_share_links(&self, conversation: ConversationId, message: MessageId, file_id: &str) {
-    self.chat.refresh_share_links(conversation, message, file_id);
-  }
-
-  fn max_upload_bytes(&self) -> Option<u64> {
-    self.chat.max_upload_bytes()
-  }
-
-  fn poll_limits(&self) -> teamcraft_client_api::polls::PollLimits {
-    self.chat.poll_limits()
-  }
-
-  fn downloads(&self) -> Option<Vec<teamcraft_client_api::actions::DownloadEntry>> {
-    self.chat.downloads()
-  }
-
-  fn control_download(&self, file_id: &str, control: teamcraft_client_api::actions::DownloadControl) {
-    self.chat.control_download(file_id, control);
-  }
-
-  fn create_space(&self, space: NewSpace) {
-    self.chat.create_space(space);
-  }
-
-  fn update_space(&self, space: SpaceId, changes: SpaceChanges) {
-    self.chat.update_space(space, changes);
-  }
-
-  fn create_channel_with(&self, channel: NewChannel) {
-    self.chat.create_channel_with(channel);
-  }
-
-  fn update_channel(&self, conversation: ConversationId, changes: ChannelChanges) {
-    self.chat.update_channel(conversation, changes);
-  }
-
-  fn browse_channels(&self, space: SpaceId) -> Vec<BrowsableChannel> {
-    self.chat.browse_channels(space)
-  }
-
-  fn expiring_guests(&self) -> Vec<teamcraft_proto::ExpiringGuestResponse> {
-    self.chat.expiring_guests()
-  }
-
-  fn extend_guest(&self, space: SpaceId, user: UserId, expires_at_ms: i64) {
-    self.chat.extend_guest(space, user, expires_at_ms);
-  }
-
-  fn new_sponsorships(&self) -> Vec<teamcraft_proto::NewSponsorshipResponse> {
-    self.chat.new_sponsorships()
-  }
-
-  fn acknowledge_sponsorships(&self, through_ms: i64) {
-    self.chat.acknowledge_sponsorships(through_ms);
-  }
-
-  fn join_channel(&self, conversation: ConversationId) {
-    self.chat.join_channel(conversation);
-  }
-
-  fn snooze_channel_inactivity(&self, conversation: ConversationId) {
-    self.chat.snooze_channel_inactivity(conversation);
-  }
-
-  fn joinable_spaces(&self) -> Vec<teamcraft_client_api::model::JoinableSpace> {
-    self.chat.joinable_spaces()
-  }
-
-  fn join_space(&self, space: SpaceId) {
-    self.chat.join_space(space);
-  }
-
-  fn leave_channel(&self, conversation: ConversationId, deletes_if_last: bool) {
-    self.chat.leave_channel(conversation, deletes_if_last);
-  }
-
-  fn suspect_deletions(&self) -> u32 {
-    self.chat.suspect_deletions()
-  }
-
-  fn dismiss_suspect_deletions(&self) {
-    self.chat.dismiss_suspect_deletions();
-  }
-
-  fn delete_channel(&self, conversation: ConversationId) {
-    self.chat.delete_channel(conversation);
-  }
-
-  fn delete_space(&self, space: SpaceId) {
-    self.chat.delete_space(space);
-  }
-
-  fn prepare_space_deletion(&self, space: SpaceId) {
-    self.chat.prepare_space_deletion(space);
-  }
-
-  fn space_deletion_preview(
-    &self,
-    space: SpaceId,
-  ) -> Option<teamcraft_client_api::model::SpaceDeletionPreview> {
-    self.chat.space_deletion_preview(space)
-  }
-
-  fn categories(&self, space: SpaceId) -> Vec<CategoryInfo> {
-    self.chat.categories(space)
-  }
-
-  fn create_category(&self, space: SpaceId, name: &str) {
-    self.chat.create_category(space, name);
-  }
-
-  fn rename_category(&self, space: SpaceId, category: CategoryId, name: &str) {
-    self.chat.rename_category(space, category, name);
-  }
-
-  fn delete_category(&self, space: SpaceId, category: CategoryId) {
-    self.chat.delete_category(space, category);
-  }
-
-  fn add_member_with_history(&self, conversation: ConversationId, user: UserId, history: HistoryPolicy) {
-    self.chat.add_member_with_history(conversation, user, history);
-  }
-
-  fn invite_to_space(&self, invite: SpaceInvite) {
-    self.chat.invite_to_space(invite);
-  }
-
-  fn space_members(&self, space: SpaceId) -> teamcraft_client_api::model::SpaceRoster {
-    self.chat.space_members(space)
-  }
-
-  fn integration_sources(
-    &self,
-    conversation: ConversationId,
-  ) -> Vec<teamcraft_client_api::model::IntegrationSource> {
-    self.chat.integration_sources(conversation)
-  }
-
-  fn can_manage_integration_sources(&self) -> bool {
-    self.chat.can_manage_integration_sources()
-  }
-
   fn bridge_public_url(&self, conversation: ConversationId) -> Option<String> {
     self
       .maybe_live
       .as_ref()
       .and_then(|live| live.bridge_public_url(conversation))
-  }
-
-  fn add_integration_source(
-    &self,
-    conversation: ConversationId,
-    source: teamcraft_client_api::model::NewIntegrationSource,
-  ) {
-    self.chat.add_integration_source(conversation, source);
-  }
-
-  fn revoke_integration_source(&self, conversation: ConversationId, source: teamcraft_proto::SourceId) {
-    self.chat.revoke_integration_source(conversation, source);
-  }
-
-  fn rename_integration_source(
-    &self,
-    conversation: ConversationId,
-    source: teamcraft_proto::SourceId,
-    name: String,
-  ) {
-    self.chat.rename_integration_source(conversation, source, name);
-  }
-
-  fn set_integration_source_picture(
-    &self,
-    conversation: ConversationId,
-    source: teamcraft_proto::SourceId,
-    maybe_picture: Option<Vec<u8>>,
-  ) {
-    self
-      .chat
-      .set_integration_source_picture(conversation, source, maybe_picture);
-  }
-
-  fn integration_source_picture(
-    &self,
-    conversation: ConversationId,
-    sha256: teamcraft_proto::SourcePictureHash,
-  ) -> Option<Vec<u8>> {
-    self.chat.integration_source_picture(conversation, sha256)
-  }
-
-  fn notetaker_policy(&self) -> Option<teamcraft_proto::NotetakerPolicy> {
-    self.chat.notetaker_policy()
-  }
-
-  fn request_notetaker(&self, conversation: ConversationId, request: teamcraft_proto::NotetakerRequest) {
-    self.chat.request_notetaker(conversation, request);
-  }
-
-  fn channel_roles(&self, conversation: ConversationId) -> Vec<teamcraft_client_api::model::ChannelMember> {
-    self.chat.channel_roles(conversation)
-  }
-
-  fn channel_roles_review(
-    &self,
-    conversation: ConversationId,
-  ) -> Option<teamcraft_client_api::model::ChannelRolesReview> {
-    self.chat.channel_roles_review(conversation)
-  }
-
-  fn channel_role_alarms(&self) -> Vec<ConversationId> {
-    self.chat.channel_role_alarms()
-  }
-
-  fn sign_reviewed_channel_roles(
-    &self,
-    conversation: ConversationId,
-    roles: Vec<(UserId, teamcraft_client_api::model::ChannelRole)>,
-    at_cursor: u64,
-  ) {
-    self
-      .chat
-      .sign_reviewed_channel_roles(conversation, roles, at_cursor);
-  }
-
-  fn refresh_channel_roles(&self, conversation: ConversationId) {
-    self.chat.refresh_channel_roles(conversation);
-  }
-
-  fn channel_anchor_marks(
-    &self,
-    conversation: ConversationId,
-  ) -> Option<teamcraft_client_api::model::ChannelAnchorMarks> {
-    self.chat.channel_anchor_marks(conversation)
-  }
-
-  fn refresh_channel_anchor(&self, conversation: ConversationId) {
-    self.chat.refresh_channel_anchor(conversation);
-  }
-
-  fn set_channel_role(
-    &self,
-    conversation: ConversationId,
-    user: UserId,
-    role: teamcraft_client_api::model::ChannelRole,
-  ) {
-    self.chat.set_channel_role(conversation, user, role);
-  }
-
-  fn space_invites(&self, space: SpaceId) -> Vec<teamcraft_client_api::model::PendingInvite> {
-    self.chat.space_invites(space)
-  }
-
-  fn add_people_to_channel(
-    &self,
-    conversation: ConversationId,
-    people: Vec<(UserId, bool)>,
-    history: HistoryPolicy,
-    joins_space: bool,
-  ) {
-    self
-      .chat
-      .add_people_to_channel(conversation, people, history, joins_space);
-  }
-
-  fn refresh_space_roster(&self, space: SpaceId) {
-    self.chat.refresh_space_roster(space);
-  }
-
-  fn set_space_role(&self, space: SpaceId, user: UserId, role: teamcraft_client_api::model::SpaceRole) {
-    self.chat.set_space_role(space, user, role);
-  }
-
-  fn remove_space_member(&self, space: SpaceId, user: UserId) {
-    self.chat.remove_space_member(space, user);
-  }
-
-  fn revoke_space_invite(&self, space: SpaceId, invite: teamcraft_client_api::model::InviteId) {
-    self.chat.revoke_space_invite(space, invite);
-  }
-
-  fn resend_space_invite(&self, space: SpaceId, invite: teamcraft_client_api::model::InviteId) {
-    self.chat.resend_space_invite(space, invite);
-  }
-
-  fn add_space_members(&self, space: SpaceId, users: Vec<UserId>, is_guest: bool) {
-    self.chat.add_space_members(space, users, is_guest);
-  }
-
-  fn call_move_offer(&self, from: ConversationId, to: ConversationId) -> Option<CallMoveOffer> {
-    self.chat.call_move_offer(from, to)
-  }
-
-  fn moved_call(&self, conversation: ConversationId) -> Option<teamcraft_client_api::notetaker::MovedCall> {
-    self.chat.moved_call(conversation)
-  }
-
-  fn accept_call_move(&self, from: ConversationId, to: ConversationId) {
-    self.chat.accept_call_move(from, to);
-  }
-
-  fn has_external_people(&self, conversation: ConversationId) -> bool {
-    self.chat.has_external_people(conversation)
-  }
-
-  fn activity(&self) -> teamcraft_client_api::activity::ActivityFeed {
-    self.chat.activity()
-  }
-
-  fn join_requests(&self) -> Vec<teamcraft_client_api::activity::JoinRequest> {
-    self.chat.join_requests()
-  }
-
-  fn mark_activity_read(&self) {
-    self.chat.mark_activity_read();
-  }
-
-  fn last_seen(&self, user: UserId) -> Option<TimestampMs> {
-    self.chat.last_seen(user)
-  }
-
-  fn privacy(&self) -> teamcraft_client_api::privacy::PrivacySettings {
-    self.chat.privacy()
-  }
-
-  fn set_last_seen_visibility(&self, visibility: teamcraft_client_api::privacy::LastSeenVisibility) {
-    self.chat.set_last_seen_visibility(visibility);
-  }
-
-  fn call_history(&self) -> Vec<teamcraft_client_api::calls::CallHistoryItem> {
-    self.chat.call_history()
-  }
-
-  fn refresh_call_history(&self) {
-    self.chat.refresh_call_history();
-  }
-
-  fn list_load(
-    &self,
-    list: &teamcraft_client_api::list_load::LoadingList,
-  ) -> teamcraft_client_api::list_load::ListLoad {
-    self.chat.list_load(list)
-  }
-
-  fn retry_list(&self, list: &teamcraft_client_api::list_load::LoadingList) {
-    self.chat.retry_list(list);
   }
 
   fn is_in_call(&self, user: UserId) -> bool {
@@ -1630,38 +426,6 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     live.mark_thread_read(conversation, thread, latest);
   }
 
-  fn maybe_push_content_mode(&self) -> Option<teamcraft_proto::PushContentMode> {
-    self.chat.maybe_push_content_mode()
-  }
-
-  fn owner_roster(&self) -> Option<teamcraft_client_api::admin::OwnerRosterStatus> {
-    self.chat.owner_roster()
-  }
-
-  fn can_sign_workspace(&self) -> bool {
-    self.chat.can_sign_workspace()
-  }
-
-  fn admin_add_self(&self, conversation: ConversationId) {
-    self.chat.admin_add_self(conversation);
-  }
-
-  fn request_admin_join(&self, conversation: ConversationId) {
-    self.chat.request_admin_join(conversation);
-  }
-
-  fn withdraw_admin_join(&self, conversation: ConversationId) {
-    self.chat.withdraw_admin_join(conversation);
-  }
-
-  fn approve_admin_join(&self, conversation: ConversationId, user: UserId, history: HistoryPolicy) {
-    self.chat.approve_admin_join(conversation, user, history);
-  }
-
-  fn decline_admin_join(&self, conversation: ConversationId, user: UserId) {
-    self.chat.decline_admin_join(conversation, user);
-  }
-
   fn current_announcement(&self) -> Option<AnnouncementResponse> {
     self.maybe_live.as_ref().and_then(LiveServer::announcement)
   }
@@ -1670,26 +434,6 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
     if let Some(live) = &self.maybe_live {
       live.dismiss_announcement(id);
     }
-  }
-
-  fn link_request_mark(&self) -> u64 {
-    self.chat.link_request_mark()
-  }
-
-  fn settings_mark(&self) -> u64 {
-    self.chat.settings_mark()
-  }
-
-  fn key_bag_refused_mark(&self) -> u64 {
-    self.chat.key_bag_refused_mark()
-  }
-
-  fn account_settings(&self) -> teamcraft_proto::synced_settings::SyncedSettings {
-    self.chat.account_settings()
-  }
-
-  fn write_settings(&self, writes: Vec<teamcraft_proto::synced_settings::SettingWrite>) {
-    self.chat.write_settings(writes);
   }
 
   fn seen_by(&self, conversation: ConversationId, message: MessageId) -> Vec<UserId> {
@@ -1706,16 +450,487 @@ impl<C: ChatBackend + 'static> ChatBackend for Hybrid<C> {
       .and_then(|live| live.delivered_to_others(conversation))
   }
 
-  fn typing_users(&self, conversation: ConversationId) -> Vec<UserId> {
-    self.chat.typing_users(conversation)
-  }
-
-  fn typing_now(&self) -> Vec<crate::model::TypingNow> {
-    self.chat.typing_now()
-  }
-
-  fn notify_typing(&self, conversation: ConversationId, maybe_thread: Option<crate::model::ThreadId>) {
-    self.chat.notify_typing(conversation, maybe_thread);
+  // The rest is the chat's own, unchanged.
+  forward! {
+    /// The chat's own: the counts are the core's (docs/unread-model.md §4.6), so a change of the
+    /// server's counts reaches the UI as a change of the conversations whose hint moved.
+    fn conversation_changes(&self, since: u64) -> ConversationChanges;
+    fn meetings_revision(&self) -> u64;
+    fn meeting_notice_dismissals(&self) -> Vec<teamcraft_client_api::live::LiveMeetingNoticeDismissal>;
+    fn mentionable_groups(
+      &self,
+      conversation: ConversationId,
+    ) -> Vec<teamcraft_client_api::model::MentionableGroup>;
+    fn spaces(&self) -> Vec<Space>;
+    fn space_conversations(&self, space: SpaceId) -> Vec<Conversation>;
+    fn favorite_channels(&self) -> Vec<Conversation>;
+    fn listed_conversations(&self) -> Vec<Conversation>;
+    fn direct_conversations(&self) -> Vec<Conversation>;
+    fn conversation(&self, id: ConversationId) -> Option<Conversation>;
+    fn message_count(&self, conversation: ConversationId) -> usize;
+    fn last_activity(&self, conversation: ConversationId) -> Option<TimestampMs>;
+    fn rows_prepended(&self, conversation: ConversationId) -> usize;
+    fn older_history(&self, conversation: ConversationId) -> teamcraft_client_api::model::OlderHistory;
+    fn load_older_history(&self, conversation: ConversationId);
+    fn request_history_at(&self, conversation: ConversationId, at: i64);
+    fn is_history_loaded(&self, conversation: ConversationId, at: i64) -> bool;
+    fn history_gaps(&self, conversation: ConversationId) -> Vec<teamcraft_client_api::model::HistoryGap>;
+    fn fill_history_gap(
+      &self,
+      conversation: ConversationId,
+      gap: teamcraft_client_api::model::HistoryGap,
+      edge: teamcraft_client_api::model::GapEdge,
+    );
+    fn prefetch_messages(&self, conversation: ConversationId, start: usize, len: usize);
+    fn held_recent_messages(&self, conversation: ConversationId, len: usize) -> Vec<Message>;
+    fn feed_position(
+      &self,
+      conversation: ConversationId,
+      message: MessageId,
+    ) -> teamcraft_client_api::model::FeedPosition;
+    fn thread(&self, conversation: ConversationId, thread: ThreadId) -> Vec<Message>;
+    fn post_message(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, body: &str);
+    fn toggle_reaction(&self, conversation: ConversationId, message: MessageId, emoji: &str);
+    fn mark_read(&self, conversation: ConversationId);
+    fn mark_read_through(&self, conversation: ConversationId, message: MessageId);
+    fn set_bookmarks(
+      &self,
+      conversation: ConversationId,
+      bookmarks: Vec<teamcraft_client_api::model::Bookmark>,
+    );
+    fn canvas(
+      &self,
+      conversation: ConversationId,
+      maybe_page: Option<&teamcraft_proto::CanvasPageId>,
+    ) -> teamcraft_client_api::canvas::CanvasState;
+    fn edit_canvas(
+      &self,
+      conversation: ConversationId,
+      maybe_page: Option<&teamcraft_proto::CanvasPageId>,
+      update: Vec<u8>,
+      is_snapshot: bool,
+      mentions: Vec<teamcraft_proto::UserId>,
+    );
+    fn note_canvas_pages(
+      &self,
+      conversation: ConversationId,
+      listed: &[teamcraft_proto::CanvasPageId],
+      deleted: &[teamcraft_proto::CanvasPageId],
+    );
+    fn canvas_peers(
+      &self,
+      conversation: ConversationId,
+      maybe_page: Option<&teamcraft_proto::CanvasPageId>,
+    ) -> Vec<teamcraft_client_api::model::CanvasPeer>;
+    fn page_mentions(&self) -> Vec<teamcraft_client_api::model::PageMention>;
+    fn announce_canvas(
+      &self,
+      conversation: ConversationId,
+      note: teamcraft_client_api::model::CanvasPresenceNote,
+    );
+    fn compact_canvas(
+      &self,
+      conversation: ConversationId,
+      maybe_page: Option<&teamcraft_proto::CanvasPageId>,
+      revision: u64,
+      merged: Vec<u8>,
+      history: Vec<teamcraft_client_api::canvas::CanvasMark>,
+    );
+    fn conversation_file(
+      &self,
+      conversation: ConversationId,
+      message: MessageId,
+      file_id: &str,
+    ) -> Option<FileInfo>;
+    fn remove_member(&self, conversation: ConversationId, user: UserId);
+    fn open_dm(&self, user: UserId);
+    fn open_group_dm(&self, users: Vec<UserId>);
+    fn set_favorite(&self, conversation: ConversationId, is_favorite: bool);
+    fn set_presence(&self, presence: PresenceStatus);
+    fn set_presence_until(&self, presence: PresenceStatus, maybe_until: Option<TimestampMs>);
+    fn presence_policy(&self) -> PresencePolicy;
+    fn screen_share_policy(&self) -> teamcraft_proto::ScreenSharePolicy;
+    fn voice_message_policy(&self) -> teamcraft_proto::VoiceMessagePolicy;
+    fn call_recording_policy(&self) -> teamcraft_proto::CallRecordingPolicy;
+    fn legal_hold(&self, conversation: ConversationId) -> Option<teamcraft_proto::LegalHold>;
+    fn set_activity(&self, is_idle: bool);
+    fn focus_conversation(&self, conversation: ConversationId);
+    fn set_attention(&self, is_attentive: bool);
+    fn search_backend(&self) -> Option<&dyn SearchBackend>;
+    fn send_message(&self, message: OutgoingMessage);
+    fn show_before_send(&self, message: &mut OutgoingMessage);
+    fn withdraw_before_send(&self, message: &OutgoingMessage);
+    fn edit_message(&self, conversation: ConversationId, message: MessageId, body: &str);
+    fn delete_message(&self, conversation: ConversationId, message: MessageId);
+    fn forward_message(&self, from: ConversationId, message: MessageId, to: ConversationId, comment: &str);
+    fn forward_attachment(
+      &self,
+      from: ConversationId,
+      message: MessageId,
+      attachment: AttachmentId,
+      to: ConversationId,
+      comment: &str,
+    );
+    fn set_pinned(&self, conversation: ConversationId, message: MessageId, is_pinned: bool);
+    fn post_poll(&self, conversation: ConversationId, poll: teamcraft_client_api::polls::NewPoll);
+    fn vote_in_poll(&self, conversation: ConversationId, message: MessageId, choices: Vec<u32>);
+    fn close_poll(&self, conversation: ConversationId, message: MessageId);
+    fn pinned_messages(&self, conversation: ConversationId) -> Vec<Message>;
+    fn set_saved(&self, conversation: ConversationId, message: MessageId, is_saved: bool);
+    fn mark_voice_played(&self, conversation: ConversationId, message: MessageId);
+    fn saved_items(&self) -> Vec<SavedItem>;
+    fn background_images(&self) -> Vec<BackgroundImageInfo>;
+    fn add_background_image(&self, name: &str, picture: Vec<u8>);
+    fn delete_background_image(&self, id: BackgroundId);
+    fn org_backgrounds(&self) -> OrgBackgrounds;
+    fn add_org_background(&self, name: &str, picture: Vec<u8>);
+    fn delete_org_background(&self, id: OrgBackgroundId);
+    fn set_org_background_rule(&self, rule: OrgBackgroundRule);
+    fn custom_emoji(&self) -> teamcraft_client_api::custom_emoji::CustomEmojiSet;
+    fn custom_emoji_picture(&self, sha256: teamcraft_proto::CustomEmojiHash) -> Option<Vec<u8>>;
+    fn want_custom_emoji(&self);
+    fn add_custom_emoji(&self, shortcode: &str, picture: Vec<u8>);
+    fn rename_custom_emoji(&self, id: teamcraft_proto::CustomEmojiId, shortcode: &str);
+    fn delete_custom_emoji(&self, id: teamcraft_proto::CustomEmojiId);
+    fn sticker_packs(&self) -> teamcraft_proto::StickerSet;
+    fn sticker_picture(&self, sha256: teamcraft_proto::CustomEmojiHash) -> Option<Vec<u8>>;
+    fn want_sticker_packs(&self);
+    fn post_sticker(
+      &self,
+      conversation: ConversationId,
+      maybe_thread: Option<ThreadId>,
+      sticker: teamcraft_proto::StickerRef,
+      fallback: String,
+    );
+    fn create_sticker_pack(&self, name: &str);
+    fn add_sticker(&self, pack: teamcraft_proto::StickerPackKey, name: &str, alt: &str, picture: Vec<u8>);
+    fn change_sticker_pack(
+      &self,
+      pack: teamcraft_proto::StickerPackKey,
+      change: teamcraft_proto::StickerPackChange,
+    );
+    fn delete_sticker_pack(&self, pack: teamcraft_proto::StickerPackKey);
+    fn permalink(&self, conversation: ConversationId, message: MessageId) -> Option<String>;
+    fn resolve_permalink(&self, link: &str) -> Option<PermalinkTarget>;
+    fn linked_message(&self, link: &str) -> Option<LinkedMessage>;
+    fn mark_unread(&self, conversation: ConversationId, from: MessageId);
+    fn first_unread(&self, conversation: ConversationId) -> Option<MessageId>;
+    fn unseen_reactions(&self, conversation: ConversationId) -> UnseenReactions;
+    fn mark_reactions_seen(&self, conversation: ConversationId, messages: Vec<MessageId>);
+    fn newest_message(&self, conversation: ConversationId) -> Option<MessageId>;
+    fn is_waiting_for_device(&self, conversation: ConversationId) -> bool;
+    fn first_sync(&self) -> Option<teamcraft_client_api::model::FirstSync>;
+    fn key_catch_up(&self) -> Option<teamcraft_client_api::model::KeyCatchUp>;
+    fn membership_issues(
+      &self,
+      conversation: ConversationId,
+    ) -> Vec<teamcraft_client_api::model::MembershipIssue>;
+    fn retry_removal(&self, conversation: ConversationId, user: UserId);
+    fn retry_dm_setup(&self, conversation: ConversationId);
+    fn set_up_meeting_chat(
+      &self,
+      conversation: ConversationId,
+      meeting: teamcraft_proto::MeetingId,
+      invitees: teamcraft_client_api::meeting_invitees::ChatInvitees,
+    );
+    fn update_meeting_chat_members(
+      &self,
+      conversation: ConversationId,
+      meeting: teamcraft_proto::MeetingId,
+      invitees: teamcraft_client_api::meeting_invitees::ChatInvitees,
+      removed: Vec<UserId>,
+    );
+    fn add_people_to_call(
+      &self,
+      from: ConversationId,
+      in_call: Vec<UserId>,
+      added: Vec<UserId>,
+      maybe_title: Option<String>,
+      key: teamcraft_proto::IdempotencyKey,
+    );
+    fn let_into_meeting_chat(&self, conversation: ConversationId, user: UserId);
+    fn prepare_guest_link(&self, conversation: ConversationId, meeting: teamcraft_proto::MeetingId);
+    fn guest_link_fragment(&self, meeting: teamcraft_proto::MeetingId) -> Option<String>;
+    fn let_guest_into_meeting_chat(
+      &self,
+      conversation: ConversationId,
+      guest: UserId,
+      knock_fingerprint: String,
+      access_ends_at_ms: i64,
+    );
+    fn prepare_guest_key_code(&self, guest: UserId);
+    fn guest_key_code(&self, guest: UserId) -> Option<String>;
+    fn is_signed_member(&self, user: UserId) -> bool;
+    fn is_meeting_guest(&self, conversation: ConversationId, user: UserId) -> bool;
+    fn note_meeting_lobby(&self, meeting: teamcraft_proto::MeetingId, has_lobby: bool);
+    fn is_open_by_own_record(&self, meeting: teamcraft_proto::MeetingId) -> bool;
+    fn note_meeting_schedule(
+      &self,
+      meeting: teamcraft_proto::MeetingId,
+      note: teamcraft_client_api::meeting_schedule::ScheduleNote,
+    );
+    fn forget_meeting_records(&self, meeting: teamcraft_proto::MeetingId);
+    fn reopen_meeting_records(&self, meeting: teamcraft_proto::MeetingId, organizer: UserId);
+    fn sync_meeting_admitters(
+      &self,
+      meeting: teamcraft_proto::MeetingId,
+      conversation: ConversationId,
+      server_times: teamcraft_client_api::meeting_schedule::MeetingTimes,
+    );
+    fn check_meeting_admission(&self, conversation: ConversationId);
+    fn admits_link_arrivals(&self, conversation: ConversationId, now_ms: i64) -> bool;
+    fn change_meeting_hosts(&self, change: teamcraft_client_api::meeting_hosts::MeetingHostsChange);
+    fn meeting_hosts_change(
+      &self,
+      conversation: ConversationId,
+    ) -> Option<teamcraft_client_api::meeting_hosts::HostsChangeState>;
+    fn discard_removal(&self, conversation: ConversationId, user: UserId);
+    fn unconfirmed_removals(&self) -> Vec<(ConversationId, UserId)>;
+    fn group_leftovers(&self) -> Vec<(ConversationId, UserId)>;
+    fn leavers_held_by_limit(&self) -> usize;
+    fn draft(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>) -> Option<String>;
+    fn set_draft(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, body: &str);
+    fn update_composer_link(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, body: &str);
+    fn composer_link_preview(
+      &self,
+      conversation: ConversationId,
+      maybe_thread: Option<ThreadId>,
+    ) -> teamcraft_client_api::actions::ComposerLinkPreview;
+    fn remove_composer_link_preview(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>);
+    fn attach_draft_files(
+      &self,
+      conversation: ConversationId,
+      maybe_thread: Option<ThreadId>,
+      files: Vec<teamcraft_client_api::actions::OutgoingFile>,
+      travel: teamcraft_client_api::drafts::DraftFileTravel,
+    );
+    fn draft_files(
+      &self,
+      conversation: ConversationId,
+      maybe_thread: Option<ThreadId>,
+    ) -> Vec<teamcraft_client_api::drafts::DraftFileItem>;
+    fn remove_draft_file(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>, id: &str);
+    fn discard_draft(&self, conversation: ConversationId, maybe_thread: Option<ThreadId>);
+    fn calendar_mark(&self) -> u64;
+    fn calendar_reminders_mark(&self) -> u64;
+    fn calendars(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarView>;
+    fn calendar_range(
+      &self,
+      query: &teamcraft_client_api::calendar::view::RangeQuery,
+    ) -> teamcraft_client_api::calendar::view::CalendarRange;
+    fn calendar_tasks(&self) -> Vec<teamcraft_client_api::calendar::view::OccurrenceView>;
+    fn calendar_entry(
+      &self,
+      entry: &teamcraft_client_api::calendar::view::EntryRef,
+    ) -> Option<teamcraft_client_api::calendar::view::EntryDetailsView>;
+    fn personal_calendar_settings(&self) -> teamcraft_client_api::calendar::settings::CalendarSettings;
+    fn calendar_change_notices(&self) -> Vec<teamcraft_client_api::calendar::view::CalendarChangeNotice>;
+    fn free_busy(
+      &self,
+      lookup: &teamcraft_client_api::calendar::busy::FreeBusyLookup,
+    ) -> teamcraft_client_api::calendar::busy::FreeBusyView;
+    fn space_pending_removals(&self, space: SpaceId) -> Vec<UserId>;
+    fn calendar_access_rules(&self) -> teamcraft_client_api::calendar::access::CalendarAccessRules;
+    fn calendar_conflicts(&self) -> Vec<teamcraft_client_api::calendar::view::ConflictNotice>;
+    fn next_calendar_reminders(
+      &self,
+      now_ms: TimestampMs,
+      maybe_missed_since_ms: Option<TimestampMs>,
+      maybe_zone: Option<&str>,
+      max: u32,
+    ) -> Vec<teamcraft_client_api::calendar::view::ReminderView>;
+    fn calendar_command(&self, command: teamcraft_client_api::calendar::view::CalendarCommand);
+    fn reminder_overview(&self) -> teamcraft_client_api::reminders::ReminderOverview;
+    fn reminders_mark(&self) -> u64;
+    fn reminder_command(&self, command: teamcraft_client_api::reminders::ReminderCommand);
+    fn scheduled_overview(&self) -> ScheduledOverview;
+    fn schedule_message(&self, message: OutgoingMessage, due_at: TimestampMs);
+    fn update_scheduled(&self, id: ScheduledMessageId, body: &str, due_at: TimestampMs);
+    fn cancel_scheduled(&self, id: ScheduledMessageId);
+    fn send_scheduled_now(&self, id: ScheduledMessageId);
+    fn send_bug_report(&self, report: teamcraft_client_api::bug_report::BugReport);
+    fn bug_report_recipients(&self) -> Vec<UserId>;
+    fn drafts(&self, maybe_space: Option<SpaceId>) -> Vec<teamcraft_client_api::drafts::DraftItem>;
+    fn sent_messages(&self, maybe_space: Option<SpaceId>) -> Vec<teamcraft_client_api::drafts::SentItem>;
+    fn retry_send(&self, conversation: ConversationId, message: MessageId);
+    fn discard_unsent(&self, conversation: ConversationId, message: MessageId);
+    fn cancel_upload(&self, conversation: ConversationId, message: MessageId, file_id: &str);
+    fn cancel_message_upload(&self, conversation: ConversationId, message: MessageId);
+    fn acknowledge(&self, conversation: ConversationId, message: MessageId);
+    fn conversation_files(&self, conversation: ConversationId) -> Vec<FileInfo>;
+    fn files_page(
+      &self,
+      query: &teamcraft_client_api::files_query::FilesQuery<'_>,
+    ) -> Option<teamcraft_client_api::files_query::FilesPage>;
+    fn conversation_files_page(
+      &self,
+      conversation: ConversationId,
+      limit: usize,
+    ) -> Option<teamcraft_client_api::files_query::FilesPage>;
+    fn conversation_media(
+      &self,
+      conversation: ConversationId,
+      anchor: MediaAnchor,
+      max_messages: usize,
+    ) -> Option<MediaPage>;
+    fn conversation_links(
+      &self,
+      conversation: ConversationId,
+      limit: usize,
+    ) -> Option<teamcraft_client_api::links::LinkPage>;
+    fn download_file(&self, conversation: ConversationId, message: MessageId);
+    fn download_attachment(&self, conversation: ConversationId, message: MessageId, file_id: &str);
+    fn create_share_link(
+      &self,
+      conversation: ConversationId,
+      message: MessageId,
+      file_id: &str,
+      options: ShareLinkOptions,
+    );
+    fn share_links(&self, conversation: ConversationId, message: MessageId, file_id: &str) -> Vec<ShareLink>;
+    fn revoke_share_link(
+      &self,
+      conversation: ConversationId,
+      message: MessageId,
+      file_id: &str,
+      share_id: &str,
+    );
+    fn refresh_share_links(&self, conversation: ConversationId, message: MessageId, file_id: &str);
+    fn max_upload_bytes(&self) -> Option<u64>;
+    fn poll_limits(&self) -> teamcraft_client_api::polls::PollLimits;
+    fn downloads(&self) -> Option<Vec<teamcraft_client_api::actions::DownloadEntry>>;
+    fn control_download(&self, file_id: &str, control: teamcraft_client_api::actions::DownloadControl);
+    fn create_space(&self, space: NewSpace);
+    fn update_space(&self, space: SpaceId, changes: SpaceChanges);
+    fn create_channel_with(&self, channel: NewChannel);
+    fn update_channel(&self, conversation: ConversationId, changes: ChannelChanges);
+    fn browse_channels(&self, space: SpaceId) -> Vec<BrowsableChannel>;
+    fn expiring_guests(&self) -> Vec<teamcraft_proto::ExpiringGuestResponse>;
+    fn extend_guest(&self, space: SpaceId, user: UserId, expires_at_ms: i64);
+    fn new_sponsorships(&self) -> Vec<teamcraft_proto::NewSponsorshipResponse>;
+    fn acknowledge_sponsorships(&self, through_ms: i64);
+    fn join_channel(&self, conversation: ConversationId);
+    fn snooze_channel_inactivity(&self, conversation: ConversationId);
+    fn joinable_spaces(&self) -> Vec<teamcraft_client_api::model::JoinableSpace>;
+    fn join_space(&self, space: SpaceId);
+    fn leave_channel(&self, conversation: ConversationId, deletes_if_last: bool);
+    fn suspect_deletions(&self) -> u32;
+    fn dismiss_suspect_deletions(&self);
+    fn delete_channel(&self, conversation: ConversationId);
+    fn delete_space(&self, space: SpaceId);
+    fn prepare_space_deletion(&self, space: SpaceId);
+    fn space_deletion_preview(
+      &self,
+      space: SpaceId,
+    ) -> Option<teamcraft_client_api::model::SpaceDeletionPreview>;
+    fn categories(&self, space: SpaceId) -> Vec<CategoryInfo>;
+    fn create_category(&self, space: SpaceId, name: &str);
+    fn rename_category(&self, space: SpaceId, category: CategoryId, name: &str);
+    fn delete_category(&self, space: SpaceId, category: CategoryId);
+    fn add_member_with_history(&self, conversation: ConversationId, user: UserId, history: HistoryPolicy);
+    fn invite_to_space(&self, invite: SpaceInvite);
+    fn space_members(&self, space: SpaceId) -> teamcraft_client_api::model::SpaceRoster;
+    fn integration_sources(
+      &self,
+      conversation: ConversationId,
+    ) -> Vec<teamcraft_client_api::model::IntegrationSource>;
+    fn can_manage_integration_sources(&self) -> bool;
+    fn add_integration_source(
+      &self,
+      conversation: ConversationId,
+      source: teamcraft_client_api::model::NewIntegrationSource,
+    );
+    fn revoke_integration_source(&self, conversation: ConversationId, source: teamcraft_proto::SourceId);
+    fn rename_integration_source(
+      &self,
+      conversation: ConversationId,
+      source: teamcraft_proto::SourceId,
+      name: String,
+    );
+    fn set_integration_source_picture(
+      &self,
+      conversation: ConversationId,
+      source: teamcraft_proto::SourceId,
+      maybe_picture: Option<Vec<u8>>,
+    );
+    fn integration_source_picture(
+      &self,
+      conversation: ConversationId,
+      sha256: teamcraft_proto::SourcePictureHash,
+    ) -> Option<Vec<u8>>;
+    fn notetaker_policy(&self) -> Option<teamcraft_proto::NotetakerPolicy>;
+    fn request_notetaker(&self, conversation: ConversationId, request: teamcraft_proto::NotetakerRequest);
+    fn channel_roles(&self, conversation: ConversationId) -> Vec<teamcraft_client_api::model::ChannelMember>;
+    fn channel_roles_review(
+      &self,
+      conversation: ConversationId,
+    ) -> Option<teamcraft_client_api::model::ChannelRolesReview>;
+    fn channel_role_alarms(&self) -> Vec<ConversationId>;
+    fn sign_reviewed_channel_roles(
+      &self,
+      conversation: ConversationId,
+      roles: Vec<(UserId, teamcraft_client_api::model::ChannelRole)>,
+      at_cursor: u64,
+    );
+    fn refresh_channel_roles(&self, conversation: ConversationId);
+    fn channel_anchor_marks(
+      &self,
+      conversation: ConversationId,
+    ) -> Option<teamcraft_client_api::model::ChannelAnchorMarks>;
+    fn refresh_channel_anchor(&self, conversation: ConversationId);
+    fn set_channel_role(
+      &self,
+      conversation: ConversationId,
+      user: UserId,
+      role: teamcraft_client_api::model::ChannelRole,
+    );
+    fn space_invites(&self, space: SpaceId) -> Vec<teamcraft_client_api::model::PendingInvite>;
+    fn add_people_to_channel(
+      &self,
+      conversation: ConversationId,
+      people: Vec<(UserId, bool)>,
+      history: HistoryPolicy,
+      joins_space: bool,
+    );
+    fn refresh_space_roster(&self, space: SpaceId);
+    fn set_space_role(&self, space: SpaceId, user: UserId, role: teamcraft_client_api::model::SpaceRole);
+    fn remove_space_member(&self, space: SpaceId, user: UserId);
+    fn revoke_space_invite(&self, space: SpaceId, invite: teamcraft_client_api::model::InviteId);
+    fn resend_space_invite(&self, space: SpaceId, invite: teamcraft_client_api::model::InviteId);
+    fn add_space_members(&self, space: SpaceId, users: Vec<UserId>, is_guest: bool);
+    fn call_move_offer(&self, from: ConversationId, to: ConversationId) -> Option<CallMoveOffer>;
+    fn moved_call(&self, conversation: ConversationId) -> Option<teamcraft_client_api::notetaker::MovedCall>;
+    fn accept_call_move(&self, from: ConversationId, to: ConversationId);
+    fn has_external_people(&self, conversation: ConversationId) -> bool;
+    fn activity(&self) -> teamcraft_client_api::activity::ActivityFeed;
+    fn join_requests(&self) -> Vec<teamcraft_client_api::activity::JoinRequest>;
+    fn mark_activity_read(&self);
+    fn last_seen(&self, user: UserId) -> Option<TimestampMs>;
+    fn privacy(&self) -> teamcraft_client_api::privacy::PrivacySettings;
+    fn set_last_seen_visibility(&self, visibility: teamcraft_client_api::privacy::LastSeenVisibility);
+    fn call_history(&self) -> Vec<teamcraft_client_api::calls::CallHistoryItem>;
+    fn refresh_call_history(&self);
+    fn list_load(
+      &self,
+      list: &teamcraft_client_api::list_load::LoadingList,
+    ) -> teamcraft_client_api::list_load::ListLoad;
+    fn retry_list(&self, list: &teamcraft_client_api::list_load::LoadingList);
+    fn maybe_push_content_mode(&self) -> Option<teamcraft_proto::PushContentMode>;
+    fn owner_roster(&self) -> Option<teamcraft_client_api::admin::OwnerRosterStatus>;
+    fn can_sign_workspace(&self) -> bool;
+    fn admin_add_self(&self, conversation: ConversationId);
+    fn request_admin_join(&self, conversation: ConversationId);
+    fn withdraw_admin_join(&self, conversation: ConversationId);
+    fn approve_admin_join(&self, conversation: ConversationId, user: UserId, history: HistoryPolicy);
+    fn decline_admin_join(&self, conversation: ConversationId, user: UserId);
+    fn link_request_mark(&self) -> u64;
+    fn settings_mark(&self) -> u64;
+    fn key_bag_refused_mark(&self) -> u64;
+    fn account_settings(&self) -> teamcraft_proto::synced_settings::SyncedSettings;
+    fn write_settings(&self, writes: Vec<teamcraft_proto::synced_settings::SettingWrite>);
+    fn typing_users(&self, conversation: ConversationId) -> Vec<UserId>;
+    fn typing_now(&self) -> Vec<crate::model::TypingNow>;
+    fn notify_typing(&self, conversation: ConversationId, maybe_thread: Option<crate::model::ThreadId>);
   }
 }
 
@@ -3055,6 +2270,7 @@ fn verified_key(user: UserId) -> String {
 mod tests {
   use std::cell::RefCell;
 
+  use teamcraft_client_api::calls::OrgBackgroundInfo;
   use teamcraft_client_api::model::{GapEdge, HistoryGap, OlderHistory, id_from_raw};
 
   use super::*;
@@ -3104,7 +2320,39 @@ mod tests {
     assert_eq!(hybrid.last_activity(id_from_raw(8)), None);
   }
 
-  /// A chat that notes the history requests and answers the rest from the mock.
+  /// The default fetched every file of the message (#2832).
+  #[test]
+  fn saving_one_file_of_an_album_asks_for_that_file_only() {
+    let hybrid = Hybrid::over_chat(Rc::new(Recorder::default()));
+
+    hybrid.download_attachment(id_from_raw(7), id_from_raw(70), "2");
+
+    assert_eq!(*hybrid.chat.calls.borrow(), ["download file 2 of 70"]);
+  }
+
+  /// The console's page showed no pictures and saved the rule with an empty order (#2832).
+  #[test]
+  fn the_organizations_backgrounds_come_from_the_chat() {
+    let hybrid = Hybrid::over_chat(Rc::new(Recorder::default()));
+
+    assert_eq!(hybrid.org_backgrounds(), Recorder::backgrounds());
+  }
+
+  /// The chat reads both lists in one pass; the trait's defaults go through every space (#2832).
+  #[test]
+  fn the_lists_over_all_spaces_are_the_chats_own() {
+    let hybrid = Hybrid::over_chat(Rc::new(Recorder::default()));
+
+    hybrid.favorite_channels();
+    hybrid.listed_conversations();
+
+    assert_eq!(
+      *hybrid.chat.calls.borrow(),
+      ["favorite channels", "listed conversations"]
+    );
+  }
+
+  /// A chat that notes some requests and answers the rest from the mock.
   struct Recorder {
     inner: MockBackend,
     calls: RefCell<Vec<String>>,
@@ -3116,6 +2364,16 @@ mod tests {
         after: id_from_raw(5),
         index: 3,
         status: OlderHistory::Available,
+      }
+    }
+
+    fn backgrounds() -> OrgBackgrounds {
+      OrgBackgrounds {
+        images: vec![OrgBackgroundInfo {
+          id: id_from_raw(3),
+          name: "Office".to_owned(),
+        }],
+        ..OrgBackgrounds::default()
       }
     }
   }
@@ -3130,6 +2388,27 @@ mod tests {
   }
 
   impl ChatBackend for Recorder {
+    fn favorite_channels(&self) -> Vec<Conversation> {
+      self.calls.borrow_mut().push("favorite channels".to_owned());
+      Vec::new()
+    }
+
+    fn listed_conversations(&self) -> Vec<Conversation> {
+      self.calls.borrow_mut().push("listed conversations".to_owned());
+      Vec::new()
+    }
+
+    fn org_backgrounds(&self) -> OrgBackgrounds {
+      Self::backgrounds()
+    }
+
+    fn download_attachment(&self, _conversation: ConversationId, message: MessageId, file_id: &str) {
+      self
+        .calls
+        .borrow_mut()
+        .push(format!("download file {file_id} of {message}"));
+    }
+
     fn request_history_at(&self, _conversation: ConversationId, at: i64) {
       self.calls.borrow_mut().push(format!("history at {at}"));
     }

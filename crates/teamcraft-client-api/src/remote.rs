@@ -2243,6 +2243,8 @@ pub enum ChatQuery {
   },
   UnconfirmedRemovals,
   GroupLeftovers,
+  /// [`ChatBackend::leavers_held_by_limit`].
+  LeaversHeldByLimit,
   SuspectDeletions,
   Draft {
     conversation: ConversationId,
@@ -2698,6 +2700,9 @@ pub enum ChatAnswer {
   GroupLeftovers {
     leftovers: Vec<(ConversationId, UserId)>,
   },
+  LeaversHeldByLimit {
+    count: u32,
+  },
   Calendars {
     calendars: Vec<crate::calendar::view::CalendarView>,
     mark: u64,
@@ -2967,6 +2972,9 @@ impl ChatQuery {
       },
       Self::GroupLeftovers => ChatAnswer::GroupLeftovers {
         leftovers: backend.group_leftovers(),
+      },
+      Self::LeaversHeldByLimit => ChatAnswer::LeaversHeldByLimit {
+        count: u32::try_from(backend.leavers_held_by_limit()).unwrap_or(u32::MAX),
       },
       Self::FirstUnread { conversation } => ChatAnswer::Message {
         maybe_message: backend.first_unread(conversation),
@@ -3908,6 +3916,18 @@ mod tests {
     assert_eq!(
       serde_json::to_string(&ChatAction::TestPushOwnDevice { device }).expect("serialize"),
       r#"{"action":"test_push_own_device","device":"7"}"#
+    );
+  }
+
+  #[test]
+  fn the_count_of_held_leavers_has_stable_wire_names() {
+    assert_eq!(
+      serde_json::to_string(&ChatQuery::LeaversHeldByLimit).expect("serialize"),
+      r#"{"kind":"leavers_held_by_limit"}"#
+    );
+    assert_eq!(
+      serde_json::to_string(&ChatAnswer::LeaversHeldByLimit { count: 4 }).expect("serialize"),
+      r#"{"answer":"leavers_held_by_limit","count":4}"#
     );
   }
 

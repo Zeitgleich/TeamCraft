@@ -69,6 +69,8 @@ pub mod feed_motion;
 pub mod feedback;
 pub mod fonts;
 pub mod form_errors;
+#[cfg(test)]
+mod forwarded_calls;
 pub mod gestures;
 // Shared with the mobile apps (through the FFI), so they live in the client API.
 pub use teamcraft_client_api::{emoji, emoji_catalog};
