@@ -12,15 +12,13 @@ struct ChatPane: View {
   let threadId: String?
   let account: Account
 
-  @State private var messages: [Message] = []
+  /// The messages: reading and paging them, and what is known about them.
+  @State private var feed: FeedModel
   /// The text, the files and the reply being written, and how they are sent.
   @State private var composer: ComposerModel
-  /// Whether this conversation caught up with the server once open (#1521).
-  @State private var maybeCatchUp: CatchUpMeasure?
   /// The picked picture being edited before it is sent (issue #1354).
   @State private var maybeEditingPicture: PickedFile?
   @State private var maybeThread: ThreadTarget?
-  @State private var extras: [String: MessageExtras] = [:]
   @State private var isPickingPhoto = false
   /// Files are being dragged over the conversation (#2074).
   @State private var isDropTargeted = false
@@ -52,15 +50,8 @@ struct ChatPane: View {
   @State private var selection = MessageSelection()
   @State private var isConfirmingSelectionDelete = false
   @State private var forwardingSelection: [String] = []
-  @State private var isAtBottom = true
-  /// The first read of the messages came back (#2008): until then placeholders stand in for them.
-  @State private var hasLoadedMessages = false
   /// A copy just happened: the "Copied" pill shows for a moment (#2014).
   @State private var isCopiedShown = false
-  /// The oldest unread message when the conversation was opened, with the divider above it (#2013).
-  @State private var maybeFirstUnreadId: String?
-  /// The opening read looked for unread messages already.
-  @State private var hasLookedForUnread = false
   /// The pictures of the chat and the viewer zooming out of them (#2012).
   @Namespace private var pictureZoom
   @State private var newBelowCount = 0
@@ -75,47 +66,18 @@ struct ChatPane: View {
   @State private var maybePendingMention: PendingMention?
   @State private var maybeHighlighted: String?
   @State private var isPermalinkMissing = false
-  @State private var displayNames: [String: String] = [:]
-  /// Who wrote the thread's messages (a thread read names no authors), read again only when
-  /// somebody not asked about yet writes.
-  @State private var threadAuthors: [String: MessageAuthor] = [:]
-  @State private var askedThreadAuthors: Set<String> = []
   @State private var maybeForwarding: MessageTarget?
   @State private var maybeReminding: MessageTarget?
   @State private var maybeViewing: PictureTarget?
   @State private var maybeVideo: FileInfo?
   @State private var maybeShowingEdits: MessageTarget?
   @State private var maybeLastTypingNotified: Date?
-  @State private var maybeFeed: (conversationId: String, feed: PagedFeed)?
-  @State private var hasOlder = false
-  @State private var isLoadingOlder = false
-  /// The feed holds a window away from the newest messages (issue #2618): it pages forward, and new
-  /// messages are counted for the jump down instead of shown.
-  @State private var hasNewer = false
-  /// Messages that arrived while the window is away from the newest.
-  @State private var arrivals = 0
-  @State private var isLoadingNewer = false
-  /// Holes in the history among the messages (issue #1438): a catch-up read the newest ones first.
-  @State private var gaps: [HistoryGap] = []
-  /// What the notification that opened it showed, until the store has it (#1065, #2374).
-  @State private var maybeNotified: NotifiedConversation?
-  /// A page of a hole was asked for; the next read says how it stands.
-  @State private var isFillingGap = false
-  /// Older history the store doesn't hold: asked for when the feed reaches the store's end.
-  @State private var serverHistory = OlderHistory.complete
-  @State private var maybeKeyCatchUp: KeyCatchUpItem?
-  /// Others' reactions to the user's messages not seen yet: the heart button (issue #1009).
-  @State private var unseenReactions = UnseenReactions()
-  /// The rows on screen and the reactions reported seen: changed by scrolling, shown by nothing.
-  @State private var onScreen = ListScrollState()
-  /// The messages laid out for the list, built when they change (#2180).
-  @State private var feed = MessageFeed()
+  /// The wait of a read for the list to rest: shown by nothing.
+  @State private var readWait = ListReadWait()
   @State private var listController = MessageListController()
   @State private var isRefreshFailed = false
   /// The message the heart button goes to, until its row is loaded.
   @State private var maybeReactionTarget: String?
-  /// The linked message last read toward: reached once, not on every change.
-  @State private var maybeReachedFocus: String?
   /// The person whose profile an @mention or an avatar opened (#2002).
   @State private var maybeProfile: PeopleSnapshot.Person?
   /// A reply's quote was tapped (#2001): its original, handed to the same jump as the heart button.
@@ -160,6 +122,7 @@ struct ChatPane: View {
     // thread (`.id` where `maybeThread` opens it, in `screenContent`).
     _composer = State(
       initialValue: ComposerModel(conversationId: conversation.id, maybeThreadId: threadId, myId: account.userId))
+    _feed = State(initialValue: FeedModel(conversationId: conversation.id, maybeThreadId: threadId))
   }
 
   // The view is cut into type-erased parts (`AnyView`: `lifecycle`, `screenWithDialogs`, `screen`,
@@ -209,7 +172,7 @@ struct ChatPane: View {
     }
     .fullScreenCover(item: $maybeVideo) { video in VideoViewer(opened: video) }
     .sheet(item: $maybeShowingEdits) { target in
-      EditHistorySheet(edits: extras[target.message.id]?.edits ?? [], current: target.message.body)
+      EditHistorySheet(edits: feed.extras[target.message.id]?.edits ?? [], current: target.message.body)
     }
     // Receipts sent while this device was offline never arrive as events: they are read when the
     // conversation opens and whenever the connection comes back (#769). Channels have none, so the
@@ -251,15 +214,14 @@ struct ChatPane: View {
     .onAppear {
       guard threadId == nil else { return }
       Perf.begin(.channelSwitch, key: conversation.id)
-      maybeCatchUp = CatchUpMeasure(conversationId: conversation.id)
+      feed.opened()
     }
     .onDisappear {
       Perf.cancel(.channelSwitch, key: conversation.id)
-      Perf.cancel(.olderHistoryPage, key: conversation.id)
-      maybeCatchUp?.dispose()
+      feed.closed()
     }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-      maybeCatchUp?.resumed()
+      feed.resumed()
     }
     .task(id: conversation.id) {
       // The channel's anchor is verified again as it opens (at most every 5 minutes, the core paces it).
@@ -268,10 +230,10 @@ struct ChatPane: View {
     // Read as it opens, after each change of the store that concerns this conversation (#2533), and
     // when the app comes back to it (the foreground, or a notification of it tapped): a change may
     // have been missed meanwhile (#2206). The passes keep the view they started with, so the list's
-    // catch-up mark, which the catch-up measure reads, starts them again (`observePerf`).
+    // catch-up mark, which the catch-up measure reads, starts them again (`FeedModel.reload`).
     .task(id: passKey) {
       await model.storeChanges.runPasses(
-        .conversation(conversation.id), quickPass: { await quickPass() },
+        .conversation(conversation.id), quickPass: { await feed.quickPass(through: model) },
         presencePass: {
           await readMentionMembers()
           return true
@@ -280,16 +242,9 @@ struct ChatPane: View {
         await fullPass()
       }
     }
-    // While a file moves, its progress is read every second (the core reports changes in the store,
-    // not every chunk).
-    .task(id: isTransferring) { await followTransfers() }
-    // What is shown is read: once the first messages show, and whenever the list says something
-    // here is unread or a new message shows. Not in the passes, which keep the unread count they
-    // started with.
-    .task(id: readMarkKey) {
-      guard hasLoadedMessages, conversation.unreadCount > 0 else { return }
-      await model.markRead(conversationId: conversation.id)
-    }
+    .task(id: feed.isTransferring) { await feed.followTransfers(through: model, onShown: dropGoneFromSelection) }
+    // Not in the passes, which keep the unread count they started with.
+    .task(id: feed.readMarkKey(conversation)) { await feed.markRead(conversation, through: model) }
     .task(id: composer.draft) {
       groupReach = composer.draft.contains("@")
         ? await model.groupMentionReach(conversation.id, body: composer.draft)
@@ -368,7 +323,7 @@ struct ChatPane: View {
       if threadId == nil { JoinRequestBanner(conversationId: conversation.id) }
       // Messages here wait for their keys (a newly linked device, issue #888): they show as
       // placeholders in the list; this says how far the waiting conversations have caught up.
-      if let progress = maybeKeyCatchUp, messages.contains(where: { $0.maybePlaceholder == .waiting }) {
+      if let progress = feed.maybeKeyCatchUp, feed.messages.contains(where: { $0.maybePlaceholder == .waiting }) {
         Label {
           Text("key_catch_up \(Int64(progress.caughtUp)) \(Int64(progress.total))")
         } icon: {
@@ -579,16 +534,16 @@ struct ChatPane: View {
         layout: MessageLayout(rawValue: messageLayoutRaw) ?? .bubbles)
       ZStack(alignment: .bottomTrailing) {
         MessageListView(
-          placeId: draftKey, feed: feed, top: listTop,
+          placeId: draftKey, feed: feed.laidOut, top: feed.top,
           marks: MessageRowMarks(
-            extras: extras, maybeHighlighted: maybeHighlighted, picked: selection.ids,
-            maybeFirstUnread: maybeFirstUnreadId),
+            extras: feed.extras, maybeHighlighted: maybeHighlighted, picked: selection.ids,
+            maybeFirstUnread: feed.maybeFirstUnreadId),
           look: MessageListView.RowsLook(
             bubble: look, isSelecting: selection.isActive, canReact: conversation.canReact,
-            canPost: conversation.canPost, displayNames: displayNames,
+            canPost: conversation.canPost, displayNames: feed.displayNames,
             areAnimationsCovered: maybeViewing != nil || maybeVideo != nil),
-          bottomInset: geometry.safeAreaInsets.bottom, isLoaded: hasLoadedMessages,
-          maybeOpenAt: model.focusMessageId == nil ? maybeFirstUnreadId : nil, reduceMotion: reduceMotion,
+          bottomInset: geometry.safeAreaInsets.bottom, isLoaded: feed.hasLoadedMessages,
+          maybeOpenAt: model.focusMessageId == nil ? feed.maybeFirstUnreadId : nil, reduceMotion: reduceMotion,
           controller: listController,
           row: { item in listRow(item, look: look, listWidth: listWidth) },
           dayHeader: { day in AnyView(DayPill(date: day)) },
@@ -604,15 +559,15 @@ struct ChatPane: View {
     }
     .alert("refresh_failed", isPresented: $isRefreshFailed) { Button("done", role: .cancel) {} }
     // A message link opened this conversation, or points into it: show the message.
-    .onChange(of: feed.revision) { _, _ in
+    .onChange(of: feed.laidOut.revision) { _, _ in
       focusLinkedMessage()
       focusReactionTarget()
     }
     .onChange(of: model.focusMessageId) { _, _ in focusLinkedMessage() }
     // Opens at the first unread message when it is loaded; otherwise at the end (#2013). Known
     // before the first rows show, the list opens there itself; this is for a later answer.
-    .onChange(of: maybeFirstUnreadId) { _, id in
-      guard let id, model.focusMessageId == nil, feed.positions[id] != nil else { return }
+    .onChange(of: feed.maybeFirstUnreadId) { _, id in
+      guard let id, model.focusMessageId == nil, feed.laidOut.positions[id] != nil else { return }
       listController.scrollTo(id, place: .top, animated: false)
     }
     .onChange(of: maybeQuoteTarget) { _, target in
@@ -622,12 +577,12 @@ struct ChatPane: View {
       isQuoteJump = true
       focusReactionTarget()
     }
-    .onChange(of: messages.last?.id) { _, last in
+    .onChange(of: feed.messages.last?.id) { _, last in
       // A window's last row moves by paging, not by new messages (issue #2618).
-      guard last != nil, model.focusMessageId == nil, maybeHighlighted == nil, !onScreen.isWindowChange else { return }
+      guard last != nil, model.focusMessageId == nil, maybeHighlighted == nil, !feed.isWindowChange else { return }
       // Own messages always come into view; others' only while reading at the bottom (the list
       // follows those by itself).
-      if isAtBottom || messages.last?.authorId == account.userId {
+      if feed.isAtBottom || feed.messages.last?.authorId == account.userId {
         listController.scrollToBottom(animated: !reduceMotion)
       } else {
         newBelowCount += 1
@@ -650,10 +605,10 @@ struct ChatPane: View {
   }
 
   private func followShownSends(before: [String], shown: [String]) {
-    rebuildFeed()
+    feed.rebuild(through: model)
     guard let last = shown.last, last != before.last, model.focusMessageId == nil else { return }
     // The message sent goes below the newest ones: a window away from them makes way (#2618).
-    if hasNewer {
+    if feed.hasNewer {
       Task { await jumpToNewest() }
       return
     }
@@ -663,13 +618,13 @@ struct ChatPane: View {
   /// The heart to the oldest unseen reaction and the way down, over the end of the list.
   private var jumpButtons: some View {
     VStack(alignment: .trailing, spacing: 12) {
-      if threadId == nil, unseenReactions.count > 0, !unseenReactions.messages.isEmpty {
-        ReactionJumpButton(count: unseenReactions.count) { jumpToReaction() }
+      if threadId == nil, feed.unseenReactions.count > 0, !feed.unseenReactions.messages.isEmpty {
+        ReactionJumpButton(count: feed.unseenReactions.count) { jumpToReaction() }
           .transition(Motion.enter(reduceMotion))
       }
-      if !isAtBottom || hasNewer {
-        JumpDownButton(count: newBelowCount + arrivals) {
-          if hasNewer {
+      if !feed.isAtBottom || feed.hasNewer {
+        JumpDownButton(count: newBelowCount + feed.arrivals) {
+          if feed.hasNewer {
             // The newest messages aren't loaded: read them, then go to the end (issue #2618).
             Task { await jumpToNewest() }
           } else {
@@ -679,21 +634,7 @@ struct ChatPane: View {
         }
       }
     }
-    .animation(Motion.base(reduceMotion), value: unseenReactions.count > 0)
-  }
-
-  /// The rows above the oldest message: the skeleton before the first read, older history on its
-  /// way or failed.
-  private var listTop: MessageListTop {
-    let older: MessageListTop.OlderRow =
-      if (hasOlder && isLoadingOlder) || (!hasOlder && serverHistory == .loading) {
-        .loading
-      } else if !hasOlder && serverHistory == .failed {
-        .failed
-      } else {
-        .none
-      }
-    return MessageListTop(showsSkeleton: threadId == nil && !hasLoadedMessages && messages.isEmpty, older: older)
+    .animation(Motion.base(reduceMotion), value: feed.unseenReactions.count > 0)
   }
 
   /// One row of the list, in the environment the conversation gives its rows (a cell's hosting
@@ -733,87 +674,33 @@ struct ChatPane: View {
         Text("older_history_failed")
           .font(.app(.footnote))
           .foregroundStyle(.secondary)
-        Button("older_history_retry") { Task { await loadOlder() } }
+        Button("older_history_retry") { Task { await feed.loadOlder(through: model) } }
           .font(.app(.footnote))
       }
       .frame(maxWidth: .infinity)
       .padding(.vertical, 8)
     case .gap(let after):
-      if let gap = feed.gaps[after] { gapRow(gap) }
+      if let gap = feed.laidOut.gaps[after] { gapRow(gap) }
     case .message(let id):
-      if let entry = feed.entries[id] {
+      if let entry = feed.laidOut.entries[id] {
         VStack(alignment: .leading, spacing: 0) {
-          if id == maybeFirstUnreadId { UnreadDivider() }
+          if id == feed.maybeFirstUnreadId { UnreadDivider() }
           entryRow(entry, look: look, listWidth: listWidth)
         }
       }
     }
   }
 
-  /// The rows on screen changed: page back, fill a hole or see reactions as the reader nears them.
-  /// Kept out of the view's state: scrolling re-renders nothing (#2180).
-  private func rowsOnScreenChanged(_ rows: VisibleRows) {
-    onScreen.rows = rows
-    pageBackIfNearOldest()
-    pageForwardIfNearNewest()
-    reportSeenReactions()
-    fillGapIfNear()
-  }
+  private func rowsOnScreenChanged(_ rows: VisibleRows) { feed.rowsOnScreenChanged(rows, through: model) }
 
   private func atBottomChanged(_ atBottom: Bool) {
-    isAtBottom = atBottom
+    feed.atBottomChanged(atBottom)
     if atBottom { newBelowCount = 0 }
-    // At the newest messages a reread doesn't grow with every new one (#2533).
-    if let current = maybeFeed, current.conversationId == conversation.id {
-      let feed = current.feed
-      feed.isAtNewest = atBottom
-    }
   }
 
   /// The list shows the conversation's rows where they belong: the switch is done (#1521).
   private func listShown() {
     Perf.end(.channelSwitch, key: conversation.id)
-  }
-
-  /// Rows below the oldest loaded one whose appearance loads the next older page: a few screens
-  /// ahead, so a reader scrolling back doesn't meet the end of what is loaded (issue #1058).
-  private static let olderAheadRows = 20
-
-  private var canPageBack: Bool { hasOlder || serverHistory == .available }
-
-  /// A reader within `olderAheadRows` of the oldest row asks for the next page: as the rows on
-  /// screen change, and when rows arrive or a request ended (no row on screen changes then).
-  private func pageBackIfNearOldest() {
-    guard threadId == nil, canPageBack, !isLoadingOlder, onScreen.rows.isNearOldest(in: feed, ahead: Self.olderAheadRows)
-    else { return }
-    Task { await loadOlder() }
-  }
-
-  /// A reader within `olderAheadRows` of the newest row of a window away from the newest messages
-  /// asks for the next newer page (issue #2618).
-  private func pageForwardIfNearNewest() {
-    guard threadId == nil, hasNewer, !isLoadingNewer, let visible = onScreen.rows.range(in: feed),
-      visible.upperBound >= feed.messageCount - 1 - Self.olderAheadRows
-    else { return }
-    Task { await loadNewer() }
-  }
-
-  /// Asks for a page of a hole in the history once it comes within `olderAheadRows` of the rows on
-  /// screen (`gapToFill`, as web and desktop do). Not at the bottom of a list that scrolls, so
-  /// opening a conversation costs no extra request: the catch-up reads the hole by itself.
-  private func fillGapIfNear() {
-    guard threadId == nil, !isFillingGap, !gaps.isEmpty,
-      let visible = onScreen.rows.range(in: feed),
-      !isAtBottom || visible.lowerBound == 0,
-      let request = gapToFill(
-        gaps, firstVisible: visible.lowerBound, lastVisible: visible.upperBound, ahead: Self.olderAheadRows)
-    else { return }
-    fillGap(request.gap, from: request.edge)
-  }
-
-  private func fillGap(_ gap: HistoryGap, from edge: GapEdge) {
-    isFillingGap = true
-    Task { await model.perform(.fillHistoryGap(conversationId: conversation.id, after: gap.after, edge: edge)) }
   }
 
   /// Where history this device hasn't read yet lies (issue #1438): a quiet loading line while the
@@ -825,12 +712,8 @@ struct ChatPane: View {
         Text("history_gap_failed")
           .font(.app(.footnote))
           .foregroundStyle(.secondary)
-        Button("older_history_retry") {
-          // From the side the reader is on now.
-          let firstVisible = onScreen.rows.range(in: feed)?.lowerBound ?? 0
-          fillGap(gap, from: gapEdge(gap, firstVisible: firstVisible))
-        }
-        .font(.app(.footnote))
+        Button("older_history_retry") { feed.retryGap(gap, through: model) }
+          .font(.app(.footnote))
       }
       .frame(maxWidth: .infinity)
       .padding(.vertical, 8)
@@ -863,7 +746,7 @@ struct ChatPane: View {
       entry: entry, maybeExtras: maybeExtras, isMine: message.authorId == account.userId, look: look,
       listWidth: listWidth, showsThreadLink: threadId == nil,
       onOpenThread: { maybeThread = ThreadTarget(threadId: message.maybeThreadId ?? message.id) },
-      displayNames: displayNames,
+      displayNames: feed.displayNames,
       canReact: conversation.canReact,
       onOpenConversation: { model.openConversationId = $0 },
       quickReactions: Self.quickReactions,
@@ -970,7 +853,7 @@ struct ChatPane: View {
   }
 
   /// What the voice player plays on through, oldest first.
-  private var voiceQueue: [VoiceEntry] { voiceEntries(messages: messages, extras: extras) }
+  private var voiceQueue: [VoiceEntry] { voiceEntries(messages: feed.messages, extras: feed.extras) }
 
   /// The typing line and the composer over a scrim from the background colour: one gradient from
   /// clear at the top to nearly opaque at the screen's bottom edge, so the messages behind fade out
@@ -1026,7 +909,7 @@ struct ChatPane: View {
         MentionSuggestionBar(
           text: composer.draft, caret: formatController.caret, people: mentionPeople, groups: mentionableGroups,
           priority: mentionPriority(
-            messages: Array(messages.suffix(200)), myId: account.userId, people: mentionPeople,
+            messages: Array(feed.messages.suffix(200)), myId: account.userId, people: mentionPeople,
             recentlyMentioned: MentionHistory.recent)
         ) { handle in
           let done = completingMention(in: composer.draft, handle: handle, caret: formatController.caret)
@@ -1232,7 +1115,7 @@ struct ChatPane: View {
           .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
       }
       VStack(alignment: .leading, spacing: 2) {
-        Text("replying_to \(reply.authorName(from: displayNames))")
+        Text("replying_to \(reply.authorName(from: feed.displayNames))")
           .font(.app(.caption).weight(.semibold)).foregroundStyle(Theme.accent)
         Text(verbatim: reply.excerpt).font(.app(.caption)).foregroundStyle(Theme.textMuted).lineLimit(1)
       }
@@ -1381,7 +1264,7 @@ struct ChatPane: View {
   }
 
   /// The picked messages, oldest first.
-  private var selectedMessages: [Message] { selection.ordered(in: messages) }
+  private var selectedMessages: [Message] { selection.ordered(in: feed.messages) }
 
   /// Delete is offered only when every picked message may be deleted by this user (#2070).
   private var canDeleteSelection: Bool {
@@ -1445,8 +1328,8 @@ struct ChatPane: View {
   /// Messages deleted meanwhile (by their author, here or elsewhere) leave the selection.
   private func dropGoneFromSelection() {
     guard selection.isActive else { return }
-    let present = Set(messages.map(\.id))
-    selection.forget { id in !present.contains(id) || extras[id]?.isDeleted == true }
+    let present = Set(feed.messages.map(\.id))
+    selection.forget { id in !present.contains(id) || feed.extras[id]?.isDeleted == true }
   }
 
   /// A calm header: the conversation's avatar (with the person's presence in a direct message),
@@ -1561,7 +1444,7 @@ struct ChatPane: View {
   /// Up in the empty composer: the user's newest message that can still be edited (#2075).
   private func editLastMessage() {
     guard composer.maybeEditing == nil, conversation.canPost,
-      let message = messages.last(where: {
+      let message = feed.messages.last(where: {
         $0.authorId == account.userId && !$0.isPending && !$0.body.isEmpty && $0.maybePlaceholder == nil
           && $0.maybeSticker == nil
       })
@@ -1639,8 +1522,9 @@ struct ChatPane: View {
   /// With Reduce Motion it jumps.
   private func focusLinkedMessage() {
     guard let focus = model.focusMessageId else { return }
-    guard feed.positions[focus] != nil else {
-      reachLinkedMessage(focus)
+    guard feed.laidOut.positions[focus] != nil else {
+      // Older than the loaded rows: the feed revision that follows focuses it.
+      Task { await feed.reachLink(focus, through: model) }
       return
     }
     model.focusMessageId = nil
@@ -1652,37 +1536,21 @@ struct ChatPane: View {
     }
   }
 
-  /// A linked message older than the loaded rows: one read reaches it by the feed index, however
-  /// far back it is, and the next feed revision focuses it. Only the loaded rows were searched for
-  /// it before, and the conversation opened at its end.
-  private func reachLinkedMessage(_ focus: String) {
-    guard threadId == nil, maybeReachedFocus != focus else { return }
-    maybeReachedFocus = focus
-    Task {
-      guard let page = await pagedFeed().reach(focus) else { return }
-      await show(page)
-    }
-  }
-
   /// The heart button: the oldest message with an unseen reaction, seen from now on, loaded if it
   /// isn't yet and then shown like a linked message.
   private func jumpToReaction() {
-    guard let oldest = unseenReactions.messages.first else { return }
-    if onScreen.reactionMarks.jumped(to: oldest) {
-      Task { await model.perform(.markReactionsSeen(conversationId: conversation.id, messageIds: [oldest])) }
-    }
+    guard let oldest = feed.takeOldestUnseenReaction(through: model) else { return }
     maybeReactionTarget = oldest
     focusReactionTarget()
   }
 
   private func focusReactionTarget() {
     guard let target = maybeReactionTarget else { return }
-    guard feed.positions[target] != nil else {
+    guard feed.laidOut.positions[target] != nil else {
       // Not loaded: the window around it, however far away (issue #2618), which focuses it then.
       if threadId == nil {
         Task {
-          if let page = await pagedFeed().reach(target) {
-            await show(page)
+          if await feed.reach(target, through: model) {
             focusReactionTarget()
           } else {
             maybeReactionTarget = nil
@@ -1690,8 +1558,6 @@ struct ChatPane: View {
             isQuoteJump = false
           }
         }
-      } else if hasOlder {
-        Task { await loadOlder() }
       } else {
         maybeReactionTarget = nil
         if isQuoteJump { isPermalinkMissing = true }
@@ -1709,17 +1575,10 @@ struct ChatPane: View {
     }
   }
 
-  /// Rows on screen whose reactions wait unseen are seen now.
-  private func reportSeenReactions() {
-    let seen = onScreen.reactionMarks.seen(onScreen: onScreen.rows.ids, unseen: unseenReactions)
-    guard !seen.isEmpty else { return }
-    Task { await model.perform(.markReactionsSeen(conversationId: conversation.id, messageIds: seen)) }
-  }
-
   /// Forward, pin, save, link, unread from here and the edit history: what Android offers too.
   @ViewBuilder
   private func sharedMessageActions(for message: Message) -> some View {
-    let maybeExtras = extras[message.id]
+    let maybeExtras = feed.extras[message.id]
     let isPinned = maybeExtras?.isPinned == true
     let isSaved = maybeExtras?.isSaved == true
     Button("forward", systemImage: "arrowshape.turn.up.right") { maybeForwarding = MessageTarget(message: message) }
@@ -1794,7 +1653,7 @@ struct ChatPane: View {
   /// The extras a row draws: the core's, or a row shown ahead of the core's own (#2729).
   private func drawnExtras(of messageId: String) -> MessageExtras? {
     let shown: [ShownSends.Row]? = model.shownSends.all[composer.shownPlace]
-    return ShownSends.extras(messageId, core: extras, shown: shown)
+    return ShownSends.extras(messageId, core: feed.extras, shown: shown)
   }
 
   /// Says a copy worked: a success tap and a short "Copied" pill, as iOS has nothing of its own for it.
@@ -1914,17 +1773,6 @@ struct ChatPane: View {
     withAnimation(Motion.base(reduceMotion)) { composer.linkPreview = read }
   }
 
-  /// Performance data (#1521): a send ends once the server took it, the catch-up once the store
-  /// has what the server has. The switch ends when the list shows the first read (`listShown`).
-  private func observePerf(_ read: [Message], gaps: [HistoryGap]) {
-    if Perf.isRunning(.messageSend, key: conversation.id) && !read.contains(where: \.isPending) {
-      Perf.end(.messageSend, key: conversation.id)
-    }
-    guard let catchUp = maybeCatchUp else { return }
-    let isFromPush = maybeNotified != nil
-    catchUp.observe(isBehind: isFromPush || conversation.isCatchingUp, isFromPush: isFromPush, hasGaps: !gaps.isEmpty)
-  }
-
   /// Everything the conversation shows from the store, read together (#2533); `false` when a read
   /// failed, so the next change reads in full again.
   private func fullPass() async -> Bool {
@@ -1947,125 +1795,10 @@ struct ChatPane: View {
     (mentionPeople, memberCount) = await model.mentionMembers(conversation.id)
   }
 
-  /// After a change that moved nothing of this conversation's (#2533), only while they last: the
-  /// server's answer for older history, the notified message and the key catch-up, whose progress
-  /// moves with other conversations' records. Otherwise it calls nothing (the calls running here
-  /// come from the app model's one read per change, `runningCallCount`).
-  private func quickPass() async {
-    if threadId == nil && serverHistory == .loading { await readOlderHistory() }
-    if threadId == nil && maybeNotified != nil,
-      case .success(let notified) = await model.readNotifiedConversation(conversation.id)
-    {
-      maybeNotified = notified
-      rebuildFeed()
-    }
-    if maybeKeyCatchUp != nil { maybeKeyCatchUp = await model.keyCatchUp() }
-  }
-
-  /// The messages with their extras and names, and what shows with them; `false` when a read
-  /// failed, which keeps what is shown.
+  /// Reads the messages again; messages deleted meanwhile leave the selection as the rows change.
   @discardableResult
   private func reload() async -> Bool {
-    var isRead = true
-    // The messages are shown together with their extras and the senders' names (issue #1425): one
-    // of them alone draws bubbles that change height once the rest arrives, and the feed jumps.
-    if let threadId {
-      let shownRead = model.shownSends.read()
-      guard let read = await model.thread(conversationId: conversation.id, threadId: threadId) else { return false }
-      let maybeExtras = await model.extrasIfRead(conversationId: conversation.id, messageIds: read.map(\.id))
-      await warmThumbnails(maybeExtras)
-      await loadDisplayNamesOnce()
-      let unknown = Set(read.map(\.authorId)).subtracting(threadAuthors.keys)
-      if !unknown.isSubset(of: askedThreadAuthors) {
-        askedThreadAuthors.formUnion(unknown)
-        threadAuthors = await model.messageAuthors()
-      }
-      messages = read.map { $0.named(threadAuthors) }
-      // The core's rows replace the ones the composer showed ahead of it.
-      model.shownSends.settle(place: composer.shownPlace, tail: read, extras: maybeExtras ?? [:], read: shownRead)
-      rebuildFeed()
-      hasLoadedMessages = true
-      showExtras(maybeExtras)
-      isRead = maybeExtras != nil
-    } else {
-      // A failed read keeps what is shown and tries again a few times (the store may be opening
-      // again just now, #2206); after that the next change reads again.
-      let shownRead = model.shownSends.read()
-      guard let page = await pagedFeed().reread(retries: 4) else { return false }
-      // Before the first messages show, and before they are marked read.
-      if !hasLookedForUnread {
-        hasLookedForUnread = true
-        if conversation.unreadCount > 0 {
-          maybeFirstUnreadId = await model.firstUnread(conversationId: conversation.id)
-        }
-      }
-      let maybeExtras = await model.extrasIfRead(
-        conversationId: conversation.id, messageIds: page.messages.map(\.id))
-      await warmThumbnails(maybeExtras)
-      await loadDisplayNamesOnce()
-      // A read that fails keeps the notified row shown, until one says the store has it (#2374).
-      if case .success(let notified) = await model.readNotifiedConversation(conversation.id) {
-        maybeNotified = notified
-      }
-      // A message that arrives at the end eases in (the list sees it, `MessageFeed.isArrival`); the
-      // first load and history paging don't animate (#2005).
-      onScreen.isWindowChange = hasNewer || page.hasNewer
-      hasNewer = page.hasNewer
-      arrivals = pagedFeed().arrivals
-      messages = page.messages
-      gaps = page.gaps
-      // The core's rows replace the ones the composer showed ahead of it.
-      model.shownSends.settle(place: composer.shownPlace, tail: page.messages, extras: maybeExtras ?? [:], read: shownRead)
-      rebuildFeed()
-      hasLoadedMessages = true
-      showExtras(maybeExtras)
-      isRead = maybeExtras != nil
-      hasOlder = page.hasOlder
-      observePerf(page.messages, gaps: page.gaps)
-      isFillingGap = false
-      await readOlderHistory()
-      pageBackIfNearOldest()
-      fillGapIfNear()
-    }
-    maybeKeyCatchUp = await model.keyCatchUp()
-    if threadId == nil {
-      if let unseen = await model.unseenReactions(conversationId: conversation.id) {
-        unseenReactions = unseen
-      } else {
-        isRead = false
-      }
-      reportSeenReactions()
-    }
-    return isRead
-  }
-
-  /// The extras of the messages just read; a failed read keeps those shown (the next pass reads them
-  /// again).
-  private func showExtras(_ maybeRead: [String: MessageExtras]?) {
-    if let read = maybeRead { extras = read }
-    dropGoneFromSelection()
-  }
-
-  /// Reads and decodes the thumbnails the extras name before they show (#2180, #2674): an album
-  /// draws its pictures on the first paint. Awaited before the rows change, so rows and extras
-  /// still show together (#1425).
-  private func warmThumbnails(_ maybeRead: [String: MessageExtras]?) async {
-    guard let read = maybeRead else { return }
-    let refs: [ThumbnailRef] = read.values.flatMap { item -> [ThumbnailRef] in
-      let quoted = [item.maybeLinkPreview?.maybeImage, item.maybeReply?.attachment?.thumbnail].compactMap { $0 }
-      return (item.files ?? []).compactMap(\.thumbnail) + quoted
-    }
-    guard !refs.isEmpty, let core = try? await model.core() else { return }
-    await ThumbnailCache.warm(refs, core: core)
-  }
-
-  /// What the server holds beyond the store, and the end of a page's measure once it is shown.
-  private func readOlderHistory() async {
-    if let history = await model.olderHistory(conversationId: conversation.id) { serverHistory = history }
-    if serverHistory != .loading && Perf.isRunning(.olderHistoryPage, key: conversation.id) {
-      // The page asked for is shown, or none came (history.older_page).
-      Perf.end(.olderHistoryPage, key: conversation.id, isOk: serverHistory != .failed)
-    }
+    await feed.reload(conversation, through: model, onShown: dropGoneFromSelection)
   }
 
   /// How long a read after a change waits at most for the list to rest.
@@ -2076,115 +1809,23 @@ struct ChatPane: View {
   /// also over several changes, so a long scroll doesn't hold new messages back.
   private func waitForRestingList() async {
     guard listController.isScrolling else {
-      onScreen.maybeReadWaitsSince = nil
+      readWait.maybeSince = nil
       return
     }
-    let since = onScreen.maybeReadWaitsSince ?? .now
-    onScreen.maybeReadWaitsSince = since
+    let since = readWait.maybeSince ?? .now
+    readWait.maybeSince = since
     while listController.isScrolling, Date.now.timeIntervalSince(since) < Self.maxReadWait {
       try? await Task.sleep(for: .milliseconds(60))
       if Task.isCancelled { return }
     }
-    onScreen.maybeReadWaitsSince = nil
-  }
-
-  /// Lays the messages out for the list once per read, not on every render (#2180). A thread
-  /// shows no holes.
-  private func rebuildFeed() {
-    // A read that brought nothing new (a change elsewhere in the store) keeps the revision: the
-    // list isn't applied again, which would stop a scroll in flight.
-    let fromStore = threadId == nil ? withNotified(messages, maybeNotified) : messages
-    // A window away from the newest messages has no end to add sends to (issue #2618).
-    let shown = hasNewer ? fromStore : ShownSends.merged(fromStore, model.shownSends.all[composer.shownPlace])
-    var next = messageFeed(shown, gaps: threadId == nil ? gaps : [], revision: feed.revision)
-    guard next != feed else { return }
-    next.revision = feed.revision &+ 1
-    feed = next
-  }
-
-  /// The senders' names, read once with the first messages so no bubble shows without its sender.
-  private func loadDisplayNamesOnce() async {
-    guard displayNames.isEmpty else { return }
-    displayNames = await model.displayNames()
-  }
-
-  /// The window of this conversation the feed shows, read again when the pane shows another one.
-  private func pagedFeed() -> PagedFeed {
-    if let maybeFeed, maybeFeed.conversationId == conversation.id { return maybeFeed.feed }
-    let conversationId = conversation.id
-    let feed = PagedFeed(
-      reach: { [model] messageId, older, newer in
-        await model.messages(conversationId: conversationId, around: messageId, older: older, newer: newer)
-      },
-      read: { [model] asked in
-        await model.messages(conversationId: conversationId, span: asked)
-      })
-    feed.isAtNewest = isAtBottom
-    maybeFeed = (conversationId, feed)
-    hasOlder = false
-    hasNewer = false
-    arrivals = 0
-    serverHistory = .complete
-    gaps = []
-    return feed
-  }
-
-  private func loadOlder() async {
-    guard threadId == nil, !isLoadingOlder else { return }
-    guard hasOlder else {
-      // The core answers in the store: the change that follows says how it went.
-      if serverHistory != .complete && serverHistory != .loading {
-        serverHistory = .loading
-        Perf.begin(.olderHistoryPage, key: conversation.id)
-        await model.perform(.loadOlderHistory(conversationId: conversation.id))
-      }
-      return
-    }
-    isLoadingOlder = true
-    defer { isLoadingOlder = false }
-    // A failed read keeps what is shown; the trigger row asks again when it scrolls back in.
-    guard let page = await pagedFeed().older() else { return }
-    await show(page)
-  }
-
-  /// The next newer page of a window away from the newest messages (issue #2618).
-  private func loadNewer() async {
-    guard threadId == nil, hasNewer, !isLoadingNewer else { return }
-    isLoadingNewer = true
-    defer { isLoadingNewer = false }
-    // A failed read keeps what is shown; the rows near the end ask again when they scroll.
-    guard let page = await pagedFeed().newer() else { return }
-    await show(page)
+    readWait.maybeSince = nil
   }
 
   /// The jump to the newest messages from a window away from them: the newest page, at its end.
   private func jumpToNewest() async {
-    guard let page = await pagedFeed().toNewest() else { return }
-    await show(page)
+    guard await feed.showNewest(through: model) else { return }
     newBelowCount = 0
     listController.scrollToBottom(animated: false)
-  }
-
-  /// A page read beyond the rows shown (paged back or forward, or reaching a linked message), with
-  /// its extras.
-  private func show(_ page: MessagePage) async {
-    let readExtras = await model.extras(conversationId: conversation.id, messageIds: page.messages.map(\.id))
-    await warmThumbnails(readExtras)
-    onScreen.isWindowChange = hasNewer || page.hasNewer
-    hasNewer = page.hasNewer
-    arrivals = pagedFeed().arrivals
-    messages = page.messages
-    gaps = page.gaps
-    rebuildFeed()
-    extras = readExtras
-    hasOlder = page.hasOlder
-  }
-
-  private func reloadExtras() async {
-    let read = await model.extras(conversationId: conversation.id, messageIds: messages.map(\.id))
-    await warmThumbnails(read)
-    extras = read
-    dropGoneFromSelection()
   }
 
   /// People in the call running here; 0 without one (issue #1352).
@@ -2192,25 +1833,6 @@ struct ChatPane: View {
 
   private var passKey: PassKey {
     PassKey(conversationId: conversation.id, readAgain: readAgain, isCatchingUp: conversation.isCatchingUp)
-  }
-
-  private var readMarkKey: ReadMarkKey {
-    ReadMarkKey(isLoaded: hasLoadedMessages, hasUnread: conversation.unreadCount > 0, maybeNewestId: messages.last?.id)
-  }
-
-  /// A file of a shown message moves (`followTransfers`).
-  private var isTransferring: Bool {
-    extras.values.contains { $0.files?.contains { $0.transfer.isInProgress } == true }
-  }
-
-  /// While a file moves, its progress is re-read every second (the core reports changes in the
-  /// store, not every chunk).
-  private func followTransfers() async {
-    while isTransferring {
-      try? await Task.sleep(for: .seconds(1))
-      if Task.isCancelled { return }
-      await reloadExtras()
-    }
   }
 }
 
@@ -2223,13 +1845,6 @@ private struct PassKey: Hashable {
   let conversationId: String
   let readAgain: Int
   let isCatchingUp: Bool
-}
-
-/// When a conversation pane marks what it shows read.
-private struct ReadMarkKey: Hashable {
-  let isLoaded: Bool
-  let hasUnread: Bool
-  let maybeNewestId: String?
 }
 
 /// What the call buttons say before joining: the running call has the notetaker in it, and/or the
