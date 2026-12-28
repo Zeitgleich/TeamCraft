@@ -26,6 +26,7 @@ use crate::raster;
 use crate::reactive::SetIfAlive;
 use crate::shell_drop::{PageFile, ShellFile};
 use crate::state::AppState;
+use crate::view_part::view_part;
 
 use super::draft_files::{DraftListing, draft_upload, from_draft, is_sendable, new_draft_id, status_key};
 
@@ -636,116 +637,120 @@ impl Attachments {
 #[component]
 pub(super) fn AttachmentChips(attachments: Attachments) -> impl IntoView {
   let i18n = use_i18n();
-  view! {
-    <Show when=move || !attachments.picked.with(Vec::is_empty) || !attachments.other_files.with(Vec::is_empty) fallback=|| ()>
-      <ul class="attachment-chips" aria-label=move || i18n.t("composer-attachments")>
-        <For each=move || attachments.chips() key=|(id, name, url, ..)| (id.clone(), name.clone(), url.clone()) let:item>
-          {
-            let (id, name, maybe_preview_url, is_editable, is_picture) = item;
-            let edit_id = id.clone();
-            let edit_label = name.clone();
-            let leading = match (maybe_preview_url, is_editable) {
-              // A picture opens the editor (crop and rotate) from its thumbnail.
-              (Some(url), true) => view! {
-                <button
-                  type="button"
-                  class="chip-thumb-button"
-                  aria-label=move || i18n.t_with("picture-edit", &[("name", &edit_label)])
-                  title=move || i18n.t("picture-edit-title")
-                  on:click=move |_| attachments.editing.set(Some(edit_id.clone()))
-                >
-                  <img class="chip-thumb" src=url alt="" />
-                </button>
-              }.into_any(),
-              (Some(url), false) => view! { <img class="chip-thumb" src=url alt="" /> }.into_any(),
-              // A picture's thumbnail is still being made.
-              (None, _) if is_picture => view! { <Icon name=IconName::Image /> }.into_any(),
-              (None, _) => view! { <Icon name=IconName::File /> }.into_any(),
-            };
-            view! {
-              <li class="chip">
-                {leading}
-                <span class="chip-name">{name}</span>
-                <button
-                  class="icon-btn icon-btn-small"
-                  aria-label=move || i18n.t("composer-remove-attachment") title=move || i18n.t("composer-remove-attachment")
-                  on:click=move |_| attachments.picked.update(|list| list.retain(|file| file.draft_id != id))
-                >
-                  <Icon name=IconName::Close />
-                </button>
-              </li>
+  view_part(move || {
+    view! {
+      <Show when=move || !attachments.picked.with(Vec::is_empty) || !attachments.other_files.with(Vec::is_empty) fallback=|| ()>
+        <ul class="attachment-chips" aria-label=move || i18n.t("composer-attachments")>
+          <For each=move || attachments.chips() key=|(id, name, url, ..)| (id.clone(), name.clone(), url.clone()) let:item>
+            {
+              let (id, name, maybe_preview_url, is_editable, is_picture) = item;
+              let edit_id = id.clone();
+              let edit_label = name.clone();
+              let leading = match (maybe_preview_url, is_editable) {
+                // A picture opens the editor (crop and rotate) from its thumbnail.
+                (Some(url), true) => view! {
+                  <button
+                    type="button"
+                    class="chip-thumb-button"
+                    aria-label=move || i18n.t_with("picture-edit", &[("name", &edit_label)])
+                    title=move || i18n.t("picture-edit-title")
+                    on:click=move |_| attachments.editing.set(Some(edit_id.clone()))
+                  >
+                    <img class="chip-thumb" src=url alt="" />
+                  </button>
+                }.into_any(),
+                (Some(url), false) => view! { <img class="chip-thumb" src=url alt="" /> }.into_any(),
+                // A picture's thumbnail is still being made.
+                (None, _) if is_picture => view! { <Icon name=IconName::Image /> }.into_any(),
+                (None, _) => view! { <Icon name=IconName::File /> }.into_any(),
+              };
+              view! {
+                <li class="chip">
+                  {leading}
+                  <span class="chip-name">{name}</span>
+                  <button
+                    class="icon-btn icon-btn-small"
+                    aria-label=move || i18n.t("composer-remove-attachment") title=move || i18n.t("composer-remove-attachment")
+                    on:click=move |_| attachments.picked.update(|list| list.retain(|file| file.draft_id != id))
+                  >
+                    <Icon name=IconName::Close />
+                  </button>
+                </li>
+              }
             }
-          }
-        </For>
-        <For
-          each=move || attachments.other_files.get()
-          key=|item| (item.id.clone(), status_key(&item.state), item.maybe_thumbnail.is_some())
-          let:item
-        >
-          {
-            let id = item.id.clone();
-            let maybe_status = status_key(&item.state);
-            let is_failed = maybe_status.is_some();
-            let thumbnail = crate::thumbnail_cache::maybe_url(item.maybe_thumbnail.as_ref());
-            let leading = match &thumbnail {
-              Some(url) => view! { <img class="chip-thumb" src=url.as_str().to_owned() alt="" /> }.into_any(),
-              None => view! { <Icon name=IconName::File /> }.into_any(),
-            };
-            // Revoked when the chip goes.
-            StoredValue::new_local(thumbnail);
-            view! {
-              <li class="chip" class:chip-failed=is_failed>
-                {leading}
-                <span class="chip-name">{item.file_name.clone()}</span>
-                {maybe_status.map(|key| view! { <span class="chip-status">{move || i18n.t(key)}</span> })}
-                <button
-                  class="icon-btn icon-btn-small"
-                  aria-label=move || i18n.t("composer-remove-attachment") title=move || i18n.t("composer-remove-attachment")
-                  on:click=move |_| attachments.remove_from_draft(&id)
-                >
-                  <Icon name=IconName::Close />
-                </button>
-              </li>
+          </For>
+          <For
+            each=move || attachments.other_files.get()
+            key=|item| (item.id.clone(), status_key(&item.state), item.maybe_thumbnail.is_some())
+            let:item
+          >
+            {
+              let id = item.id.clone();
+              let maybe_status = status_key(&item.state);
+              let is_failed = maybe_status.is_some();
+              let thumbnail = crate::thumbnail_cache::maybe_url(item.maybe_thumbnail.as_ref());
+              let leading = match &thumbnail {
+                Some(url) => view! { <img class="chip-thumb" src=url.as_str().to_owned() alt="" /> }.into_any(),
+                None => view! { <Icon name=IconName::File /> }.into_any(),
+              };
+              // Revoked when the chip goes.
+              StoredValue::new_local(thumbnail);
+              view! {
+                <li class="chip" class:chip-failed=is_failed>
+                  {leading}
+                  <span class="chip-name">{item.file_name.clone()}</span>
+                  {maybe_status.map(|key| view! { <span class="chip-status">{move || i18n.t(key)}</span> })}
+                  <button
+                    class="icon-btn icon-btn-small"
+                    aria-label=move || i18n.t("composer-remove-attachment") title=move || i18n.t("composer-remove-attachment")
+                    on:click=move |_| attachments.remove_from_draft(&id)
+                  >
+                    <Icon name=IconName::Close />
+                  </button>
+                </li>
+              }
             }
-          }
-        </For>
-      </ul>
-    </Show>
-  }
+          </For>
+        </ul>
+      </Show>
+    }
+  })
 }
 
 /// The editor of the picture whose chip was pressed.
 #[component]
 pub(super) fn AttachedPictureEditor(attachments: Attachments) -> impl IntoView {
-  view! {
-    {move || {
-      let id = attachments.editing.get()?;
-      let file = attachments.picked.with_untracked(|list| list.iter().find(|file| file.draft_id == id).cloned())?;
-      let FileContent::Read(bytes) = file.content else { return None };
-      let on_done = Callback::new(move |(edited, media_type): (Vec<u8>, String)| {
-        let maybe_url = object_url_of(&edited, &media_type);
-        attachments.picked.update(|list| {
-          if let Some(target) = list.iter_mut().find(|file| file.draft_id == id) {
-            target.name = edited_name(&target.name, &media_type);
-            target.media_type = media_type.clone();
-            target.content = FileContent::Read(edited.into());
-            target.maybe_preview_url = maybe_url;
-            target.maybe_thumbnail = None;
-            // The edited picture replaces the one in the draft.
-            target.draft_id = new_draft_id();
-            target.maybe_staged = None;
-            target.maybe_in_shell = None;
-          }
+  view_part(move || {
+    view! {
+      {move || {
+        let id = attachments.editing.get()?;
+        let file = attachments.picked.with_untracked(|list| list.iter().find(|file| file.draft_id == id).cloned())?;
+        let FileContent::Read(bytes) = file.content else { return None };
+        let on_done = Callback::new(move |(edited, media_type): (Vec<u8>, String)| {
+          let maybe_url = object_url_of(&edited, &media_type);
+          attachments.picked.update(|list| {
+            if let Some(target) = list.iter_mut().find(|file| file.draft_id == id) {
+              target.name = edited_name(&target.name, &media_type);
+              target.media_type = media_type.clone();
+              target.content = FileContent::Read(edited.into());
+              target.maybe_preview_url = maybe_url;
+              target.maybe_thumbnail = None;
+              // The edited picture replaces the one in the draft.
+              target.draft_id = new_draft_id();
+              target.maybe_staged = None;
+              target.maybe_in_shell = None;
+            }
+          });
+          attachments.editing.set(None);
         });
-        attachments.editing.set(None);
-      });
-      let on_cancel = Callback::new(move |()| attachments.editing.set(None));
-      let media_type = file.media_type;
-      Some(lazy_area(Place::Overlay, move || {
-        crate::areas::picture_editor(bytes.to_vec(), media_type.clone(), on_done, on_cancel)
-      }))
-    }}
-  }
+        let on_cancel = Callback::new(move |()| attachments.editing.set(None));
+        let media_type = file.media_type;
+        Some(lazy_area(Place::Overlay, move || {
+          crate::areas::picture_editor(bytes.to_vec(), media_type.clone(), on_done, on_cancel)
+        }))
+      }}
+    }
+  })
 }
 
 /// The chip's picture of a picked file: its thumbnail (`raster::app_thumbnail`, made off the page's

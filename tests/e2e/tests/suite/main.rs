@@ -125,6 +125,8 @@ mod web_space_menu;
 #[cfg(feature = "browser")]
 mod web_split;
 #[cfg(feature = "browser")]
+mod web_stack;
+#[cfg(feature = "browser")]
 mod web_video_stream;
 #[cfg(feature = "browser")]
 mod web_voice;

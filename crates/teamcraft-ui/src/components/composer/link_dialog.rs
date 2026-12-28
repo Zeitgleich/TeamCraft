@@ -6,6 +6,7 @@ use leptos::prelude::*;
 use crate::components::composer_editor;
 use crate::i18n::use_i18n;
 use crate::markdown;
+use crate::view_part::view_part;
 
 use super::text::ComposerText;
 
@@ -90,61 +91,63 @@ impl LinkDialog {
 pub(super) fn LinkDialogForm(dialog: LinkDialog, #[prop(into)] error_id: String) -> impl IntoView {
   let i18n = use_i18n();
   let error_id = StoredValue::new(error_id);
-  view! {
-    {move || {
-      dialog.is_open.get().then(|| {
-        view! {
-          <form
-            class="link-dialog"
-            novalidate
-            role="dialog"
-            aria-label=move || i18n.t("format-link")
-            on:submit=move |ev| {
-              ev.prevent_default();
-              dialog.save();
-            }
-            on:keydown=move |ev: web_sys::KeyboardEvent| {
-              if ev.key() == "Escape" {
+  view_part(move || {
+    view! {
+      {move || {
+        dialog.is_open.get().then(|| {
+          view! {
+            <form
+              class="link-dialog"
+              novalidate
+              role="dialog"
+              aria-label=move || i18n.t("format-link")
+              on:submit=move |ev| {
                 ev.prevent_default();
-                dialog.close();
+                dialog.save();
               }
-            }
-          >
-            <label>
-              <span>{move || i18n.t("composer-link-text")}</span>
-              <input
-                type="text"
-                class="input"
-                prop:value=move || dialog.label.get()
-                on:input=move |ev| dialog.label.set(event_target_value(&ev))
-              />
-            </label>
-            <label>
-              <span>{move || i18n.t("composer-link-url")}</span>
-              <input
-                type="text"
-                class="input"
-                autocomplete="url"
-                inputmode="url"
-                placeholder="https://"
-                node_ref=dialog.url_input
-                prop:value=move || dialog.url.get()
-                aria-invalid=move || dialog.is_invalid.get().then_some("true")
-                aria-describedby=move || dialog.is_invalid.get().then(|| error_id.get_value())
-                on:input=move |ev| {
-                  dialog.url.set(event_target_value(&ev));
-                  dialog.is_invalid.set(false);
+              on:keydown=move |ev: web_sys::KeyboardEvent| {
+                if ev.key() == "Escape" {
+                  ev.prevent_default();
+                  dialog.close();
                 }
-              />
-            </label>
-            {move || dialog.is_invalid.get().then(|| view! { <p id=error_id.get_value() class="composer-error small" role="alert">{move || i18n.t("composer-link-invalid")}</p> })}
-            <div class="link-dialog-actions">
-              <button type="button" class="btn btn-small" on:click=move |_| dialog.close()>{move || i18n.t("cancel")}</button>
-              <button type="submit" class="btn btn-small btn-primary">{move || i18n.t("save")}</button>
-            </div>
-          </form>
-        }
-      })
-    }}
-  }
+              }
+            >
+              <label>
+                <span>{move || i18n.t("composer-link-text")}</span>
+                <input
+                  type="text"
+                  class="input"
+                  prop:value=move || dialog.label.get()
+                  on:input=move |ev| dialog.label.set(event_target_value(&ev))
+                />
+              </label>
+              <label>
+                <span>{move || i18n.t("composer-link-url")}</span>
+                <input
+                  type="text"
+                  class="input"
+                  autocomplete="url"
+                  inputmode="url"
+                  placeholder="https://"
+                  node_ref=dialog.url_input
+                  prop:value=move || dialog.url.get()
+                  aria-invalid=move || dialog.is_invalid.get().then_some("true")
+                  aria-describedby=move || dialog.is_invalid.get().then(|| error_id.get_value())
+                  on:input=move |ev| {
+                    dialog.url.set(event_target_value(&ev));
+                    dialog.is_invalid.set(false);
+                  }
+                />
+              </label>
+              {move || dialog.is_invalid.get().then(|| view! { <p id=error_id.get_value() class="composer-error small" role="alert">{move || i18n.t("composer-link-invalid")}</p> })}
+              <div class="link-dialog-actions">
+                <button type="button" class="btn btn-small" on:click=move |_| dialog.close()>{move || i18n.t("cancel")}</button>
+                <button type="submit" class="btn btn-small btn-primary">{move || i18n.t("save")}</button>
+              </div>
+            </form>
+          }
+        })
+      }}
+    }
+  })
 }

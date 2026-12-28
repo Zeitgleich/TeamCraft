@@ -22,6 +22,7 @@ use crate::composer_focus::{self, FocusSituation};
 use crate::i18n::use_i18n;
 use crate::model::{ConversationId, ThreadId};
 use crate::state::{Overlay, SidePanel, use_app_state};
+use crate::view_part::view_part;
 use crate::voice_recorder::{ComposerKey, VoiceRecorder};
 
 use self::buttons::ComposerButtons;
@@ -186,61 +187,65 @@ pub fn Composer(
         })}
         <NoticeText notice=notice conversation=conversation />
         <SuggestionList suggestions=suggestions on_accept=Callback::new(move |index| suggestions.accept(index, move || text.after_edit())) />
-        <div class="composer-box">
-          <Show when=move || text.show_formatting.get() fallback=|| ()>
-            <FormatToolbar active=text.active_formats on_action=Callback::new(move |action| input.run_format(action)) />
-          </Show>
-          <LinkDialogForm dialog=link_dialog error_id=format!("{}-link-error", editor_id.get_value()) />
-          <div
-            id=editor_id.get_value()
-            class="composer-input composer-editor"
-            class:is-empty=move || is_empty.get()
-            contenteditable="true"
-            role="textbox"
-            aria-multiline="true"
-            // The conversation switch focuses this field: its name says where the user landed (W-13).
-            aria-label=move || {
-              if conversation_name.with_value(|name| name.is_empty()) {
-                i18n.t("composer-label")
-              } else {
-                placeholder_text()
-              }
-            }
-            aria-autocomplete="list"
-            // Only while the list is there: an id that names nothing is invalid ARIA.
-            aria-controls=move || suggestions.maybe_list_id()
-            aria-activedescendant=move || suggestions.maybe_option_id()
-            spellcheck="true"
-            translate="no"
-            data-placeholder=placeholder_text
-            node_ref=editor
-            on:keydown=move |ev| input.on_keydown(&ev)
-            on:keyup:capture=move |_| input.on_key_released()
-            on:compositionend=move |_| input.on_composition_end()
-            on:input=move |ev| input.on_input(&ev)
-            on:click=move |_| {
-              suggestions.refresh();
-              text.refresh_formats();
-            }
-            on:keyup=move |ev| {
-              if matches!(ev.key().as_str(), "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End") {
-                suggestions.refresh();
-                text.refresh_formats();
-              }
-            }
-            on:focus=move |_| text.refresh_formats()
-            on:blur=move |_| {
-              // Also runs when the focused editor is removed with its view (#378): the composer may
-              // already be disposed.
-              if let Some(element) = editor.try_get_untracked().flatten() {
-                text.save_selection(&element);
-              }
-            }
-            on:paste=move |ev| input.on_paste(&ev)
-            data-composer=if maybe_thread.is_some() { "thread" } else { "channel" }
-          ></div>
-          <ComposerButtons composer_key=composer_key text=text attachments=attachments options=options sending=sending maybe_voice_max_seconds=maybe_voice_max_seconds />
-        </div>
+        {view_part(move || view! {
+          <div class="composer-box">
+            <Show when=move || text.show_formatting.get() fallback=|| ()>
+              <FormatToolbar active=text.active_formats on_action=Callback::new(move |action| input.run_format(action)) />
+            </Show>
+            <LinkDialogForm dialog=link_dialog error_id=format!("{}-link-error", editor_id.get_value()) />
+            {view_part(move || view! {
+              <div
+                id=editor_id.get_value()
+                class="composer-input composer-editor"
+                class:is-empty=move || is_empty.get()
+                contenteditable="true"
+                role="textbox"
+                aria-multiline="true"
+                // The conversation switch focuses this field: its name says where the user landed (W-13).
+                aria-label=move || {
+                  if conversation_name.with_value(|name| name.is_empty()) {
+                    i18n.t("composer-label")
+                  } else {
+                    placeholder_text()
+                  }
+                }
+                aria-autocomplete="list"
+                // Only while the list is there: an id that names nothing is invalid ARIA.
+                aria-controls=move || suggestions.maybe_list_id()
+                aria-activedescendant=move || suggestions.maybe_option_id()
+                spellcheck="true"
+                translate="no"
+                data-placeholder=placeholder_text
+                node_ref=editor
+                on:keydown=move |ev| input.on_keydown(&ev)
+                on:keyup:capture=move |_| input.on_key_released()
+                on:compositionend=move |_| input.on_composition_end()
+                on:input=move |ev| input.on_input(&ev)
+                on:click=move |_| {
+                  suggestions.refresh();
+                  text.refresh_formats();
+                }
+                on:keyup=move |ev| {
+                  if matches!(ev.key().as_str(), "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End") {
+                    suggestions.refresh();
+                    text.refresh_formats();
+                  }
+                }
+                on:focus=move |_| text.refresh_formats()
+                on:blur=move |_| {
+                  // Also runs when the focused editor is removed with its view (#378): the composer may
+                  // already be disposed.
+                  if let Some(element) = editor.try_get_untracked().flatten() {
+                    text.save_selection(&element);
+                  }
+                }
+                on:paste=move |ev| input.on_paste(&ev)
+                data-composer=if maybe_thread.is_some() { "thread" } else { "channel" }
+              ></div>
+            })}
+            <ComposerButtons composer_key=composer_key text=text attachments=attachments options=options sending=sending maybe_voice_max_seconds=maybe_voice_max_seconds />
+          </div>
+        })}
         // Slack and Mattermost: a thread reply can also go to the conversation.
         {move || maybe_thread.and_then(|_| options.maybe_channel_name()).map(|name| view! {
           <label class="also-send">

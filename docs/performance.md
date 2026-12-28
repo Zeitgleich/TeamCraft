@@ -1591,6 +1591,25 @@ What the numbers say, and what changed:
   in the store waits until the list rests (at most 2 s), so it never lands in the middle of a
   fling.
 
+#### Stack (issue #2917)
+
+A view is one nested type, and its value stands on the stack while it is built. A page whose stack
+runs over traps with `memory access out of bounds` and stays blank. The release build has the
+linker's default of 1,048,576 bytes. `web_stack.rs` in `tests/e2e` reads the deepest use from the
+release bundle, signed in as a member, and fails above 655,360 bytes (nightly).
+
+| Release bundle                           | Desktop, start | Phone, start | Channel, both | Share of the stack |
+|------------------------------------------|----------------|--------------|---------------|--------------------|
+| Before the composer was split into parts | 389,320        | 189,192      | 389,320       | 37 %               |
+| Composer split into components (#2913)   | 752,008        | 189,192      | 752,008       | 72 %               |
+| Its parts type-erased (`into_any`)       | 585,400        | 189,192      | 585,400       | 56 %               |
+| Its parts through `view_part`            | 449,712        | 189,192      | 449,712       | 43 %               |
+
+Splitting a view into components doesn't make its type smaller, and a release build inlines erased
+parts into their parent's frame again. `view_part` (`crates/teamcraft-ui/src/view_part.rs`) erases a
+part's type and keeps it in a function of its own. The biggest frame left on that path is the
+composer's input field with its attributes and handlers (251,120).
+
 #### Large workspace
 
 `PERF_SCALE=large`: 20 spaces, 300 channels, 100k messages (20,000 in one channel), 200 photos,
