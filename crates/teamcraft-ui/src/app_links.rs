@@ -295,7 +295,7 @@ pub fn OpenInAppButton() -> impl IntoView {
       .clone()
       .filter(|_| is_offered_to(viewer) && is_shown.get())?;
     Some(view! {
-      <div class="update-banner open-in-app" role="region" aria-label=move || i18n.t("open-in-app")>
+      <div class="update-banner is-offer open-in-app" role="region" aria-label=move || i18n.t("open-in-app")>
         <span class="open-in-app-text">{move || i18n.t("open-in-app-text")}</span>
         <a class="btn btn-small btn-primary" href=link on:click=move |_| is_shown.set(false)>
           {move || i18n.t("open-in-app")}

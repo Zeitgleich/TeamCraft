@@ -74,7 +74,7 @@ fn ProviderEventsCard() -> impl IntoView {
       };
       view! {
         <section class="instance-card" aria-labelledby="health-provider-events">
-          <h3 id="health-provider-events"><Icon name=IconName::Activity /> {move || i18n.t("provider-events-title")}</h3>
+          <h3 id="health-provider-events">{move || i18n.t("provider-events-title")}</h3>
           <p class="muted-text small">{move || i18n.t("provider-events-hint")}</p>
           {(!hook.is_sync_active).then(|| view! { <p class="muted-text">{move || i18n.t("provider-events-needs-sync")}</p> })}
           <p role="status">{status}</p>
@@ -159,7 +159,7 @@ fn OidcSyncContent(
   let locale = move || i18n.locale().tag();
   view! {
     <section class="instance-card" aria-labelledby="health-oidc-sync">
-      <h3 id="health-oidc-sync"><Icon name=IconName::Activity /> {move || i18n.t("oidc-sync-title")}</h3>
+      <h3 id="health-oidc-sync">{move || i18n.t("oidc-sync-title")}</h3>
       {not_running_key
         .map(|key| {
           view! {
@@ -462,7 +462,7 @@ fn HealthContent(health: AdminHealthResponse) -> impl IntoView {
     </div>
 
     <section class="instance-card" aria-labelledby="health-checks">
-      <h3 id="health-checks"><Icon name=IconName::Activity /> {move || i18n.t("health-checks")}</h3>
+      <h3 id="health-checks">{move || i18n.t("health-checks")}</h3>
       <ul class="health-checks">
         {checks
           .into_iter()
@@ -480,7 +480,7 @@ fn HealthContent(health: AdminHealthResponse) -> impl IntoView {
     </section>
 
     <section class="instance-card" aria-labelledby="health-alerts">
-      <h3 id="health-alerts"><Icon name=IconName::Bell /> {move || i18n.t("health-alerts")}</h3>
+      <h3 id="health-alerts">{move || i18n.t("health-alerts")}</h3>
       {if alerts.is_empty() {
         view! { <p class="muted-text">{move || i18n.t("health-alerts-none")}</p> }.into_any()
       } else {

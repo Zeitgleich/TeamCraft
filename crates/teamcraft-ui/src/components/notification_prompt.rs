@@ -99,7 +99,7 @@ pub fn NotificationPrompt() -> impl IntoView {
       // The question stays (to try again) unless the browser said no or it worked.
       let asks_again = matches!(outcome, None | Some(AllowOutcome::NoPrompt));
       view! {
-        <div class="update-banner" role="status">
+        <div class="update-banner is-offer" role="status">
           <Icon name=IconName::Bell />
           <span>{text}</span>
           {asks_again.then(|| view! {

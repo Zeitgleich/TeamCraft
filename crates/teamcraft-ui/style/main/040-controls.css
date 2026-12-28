@@ -234,19 +234,13 @@ select.input {
 }
 
 .empty-icon {
-  display: grid;
-  place-items: center;
-  width: 56px;
-  height: 56px;
-  margin-bottom: var(--space-2);
-  border-radius: var(--radius-lg);
-  background: var(--accent-soft);
-  color: var(--accent-strong);
+  margin-bottom: var(--space-1);
+  color: var(--text-muted);
 }
 
 .empty-icon .icon {
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
 }
 
 .empty-title {

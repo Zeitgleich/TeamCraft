@@ -32,9 +32,25 @@
 }
 
 .policy-group legend {
-  padding: 0 6px;
+  padding: 0;
   font-weight: var(--weight-bold);
 }
+
+.policy-group > h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-md);
+}
+
+/* The title of a group on a page stands inside its frame, like every card's: a floated legend leaves
+   the border. */
+.policy-group > legend {
+  float: left;
+  width: 100%;
+  margin-bottom: var(--space-2);
+  font-size: var(--text-md);
+}
+
+.policy-group > legend + * { clear: both; }
 
 .policy-group .radio {
   align-items: flex-start;

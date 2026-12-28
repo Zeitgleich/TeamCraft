@@ -46,7 +46,7 @@ pub fn AttentionCard() -> impl IntoView {
     (!list.is_empty()).then(|| {
       view! {
         <section class="instance-card attention-card" aria-labelledby="admin-attention">
-          <h3 id="admin-attention"><Icon name=IconName::Alert /> {move || i18n.t("admin-attention-title")}</h3>
+          <h3 id="admin-attention">{move || i18n.t("admin-attention-title")}</h3>
           <ul class="attention-list">
             {list.into_iter().map(|item| view! { <AttentionRow item=item state=state i18n=i18n /> }).collect_view()}
           </ul>

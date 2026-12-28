@@ -44,7 +44,7 @@ pub fn ScimClientsCard() -> impl IntoView {
 
   view! {
     <section class="instance-card" aria-labelledby="health-scim">
-      <h3 id="health-scim"><Icon name=IconName::Users /> {move || i18n.t("scim-title")}</h3>
+      <h3 id="health-scim">{move || i18n.t("scim-title")}</h3>
       <p class="muted-text small">{move || i18n.t("scim-hint")}</p>
       <label for="scim-base-url">{move || i18n.t("scim-base-url")}</label>
       <div class="integration-copy-row">
