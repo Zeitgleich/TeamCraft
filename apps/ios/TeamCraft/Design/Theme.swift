@@ -19,6 +19,11 @@ enum Theme {
   static let danger = dynamic(light: 0xC0392B, dark: 0xFF7A6B)
   /// Unread and mention badges; white numbers on it need 4.5:1.
   static var badge: Color { themed(\.badge, light: 0xC8441F, dark: 0xC8441F) }
+  /// A running call, in the bar back to it and in lists: dark enough for white text (5.3:1), the
+  /// same green as on Android.
+  static let call = dynamic(light: 0x1E7A50, dark: 0x1E7A50)
+  /// The phone symbol of a running call on the app's surfaces (3:1 and more in both schemes).
+  static let callSymbol = dynamic(light: 0x1E7A50, dark: 0x4CC38A)
   static let mentionBackground = dynamic(light: 0xFFF2CC, dark: 0x4A3B10)
   static let mentionText = dynamic(light: 0x6A4B00, dark: 0xFFD978)
   /// Own message bubbles: the accent, a deeper shade of it in dark mode so white text stays

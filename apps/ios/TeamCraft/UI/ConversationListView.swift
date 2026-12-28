@@ -1456,7 +1456,7 @@ struct ConversationRow: View {
               .foregroundStyle(.white)
               .padding(.horizontal, 6)
               .padding(.vertical, 1)
-              .background(Color.green, in: Capsule())
+              .background(Theme.call, in: Capsule())
               .accessibilityLabel(Text("call_participants \(callCount)"))
           }
           if let preview = maybePreview {

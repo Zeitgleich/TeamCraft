@@ -1229,7 +1229,7 @@ struct ChatPane: View {
   /// first where it is in the call).
   private var runningCallBanner: some View {
     HStack(spacing: 8) {
-      Image(systemName: "phone.fill").foregroundStyle(.green)
+      Image(systemName: "phone.fill").foregroundStyle(Theme.callSymbol)
       Text("call_participants \(runningCallCount)").font(.app(.subheadline))
       Spacer()
       Button("call_prejoin_join") { Task { await prepareCall(withVideo: false) } }
