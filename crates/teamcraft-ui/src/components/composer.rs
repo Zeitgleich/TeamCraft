@@ -1,6 +1,7 @@
 mod draft;
 mod draft_files;
 mod files;
+mod input;
 mod link_dialog;
 mod notice;
 mod send;
@@ -15,48 +16,30 @@ use teamcraft_client_api::actions::MessagePriority;
 use teamcraft_client_api::voice::RecordingStop;
 
 use crate::areas::{Place, lazy_area};
-use crate::components::composer_commands::{CommandButton, NoticeEvent};
-use crate::components::composer_editor;
-use crate::components::composer_toolbar::{
-  FormatAction, FormatToolbar, SendOptionsMenu, format_action_for, move_focus_vertical,
-};
+use crate::components::composer_commands::CommandButton;
+use crate::components::composer_toolbar::{FormatToolbar, SendOptionsMenu, move_focus_vertical};
 use crate::components::emoji_picker::EmojiPicker;
-use crate::components::file_drop::{DropContent, DroppedFiles, take_drop, transfer_files};
 use crate::components::icons::{Icon, IconName};
 use crate::components::message_actions::QuoteThumbnail;
 use crate::components::sheet::MenuSurface;
 use crate::components::voice_bar::VoiceButton;
 use crate::composer_focus::{self, FocusSituation};
-use crate::editor_doc::BlockFormat;
 use crate::i18n::use_i18n;
-use crate::keys::{PASTE_PLAIN, Platform, is_enter, t_with_shortcuts};
-use crate::markdown;
-use crate::model::{ConversationId, MessageKind, ThreadId};
-use crate::paste::{
-  PasteKind, needs_shell_for_plain_paste, paste_from_shell, paste_plain_from_shell, plain_paste_text,
-};
+use crate::keys::t_with_shortcuts;
+use crate::model::{ConversationId, ThreadId};
 use crate::settings::SendMode;
-use crate::share_into::ShareInbox;
-use crate::shell_drop::PageFile;
 use crate::state::{Overlay, SidePanel, use_app_state};
 use crate::viewport::is_touch_primary;
 use crate::voice_recorder::{ComposerKey, VoiceRecorder};
 
 use self::draft::Draft;
 use self::files::{AttachedPictureEditor, AttachmentChips, Attachments};
+use self::input::InputHandlers;
 use self::link_dialog::{LinkDialog, LinkDialogForm};
 use self::notice::{ComposerNotice, NoticeText};
 use self::send::{LargeMentionQuestion, SendOptions, Sending};
 use self::suggestions::{SuggestionList, Suggestions};
 use self::text::ComposerText;
-
-/// How many of the newest messages ↑ searches for the user's last one.
-const EDIT_LAST_SCAN: usize = 50;
-/// The newest messages that are certainly rendered while the feed follows the bottom.
-const ON_SCREEN_ROWS: usize = 3;
-
-/// `keyCode` of a key press the input method handles (all browsers report it while composing).
-const IME_KEY_CODE: u32 = 229;
 
 /// Message composer for a channel or, with `maybe_thread`, for a thread reply.
 ///
@@ -94,17 +77,6 @@ pub fn Composer(
   let camera_input = NodeRef::<html::Input>::new();
   let is_empty = RwSignal::new(true);
   let notice = ComposerNotice::new();
-  let has_just_composed = StoredValue::new(false);
-  let on_composition_end = move |_| {
-    has_just_composed.set_value(true);
-    // Cleared once the task that ended the composition is over.
-    set_timeout(
-      move || {
-        has_just_composed.try_set_value(false);
-      },
-      std::time::Duration::ZERO,
-    );
-  };
   let attach_menu = NodeRef::<html::Div>::new();
   let is_attach_menu_open = RwSignal::new(false);
   let editor_id = format!(
@@ -149,228 +121,18 @@ pub fn Composer(
     suggestions,
   );
 
-  // Voice messages (#204).
   let composer_key = ComposerKey {
     conversation,
     maybe_thread,
   };
   let sending = Sending::new(state, i18n, composer_key, text, attachments, options, notice);
+  // Voice messages (#204).
   let voice_policy = state.read(|backend| backend.voice_message_policy());
   let can_record = voice_policy.enabled && VoiceRecorder::is_supported();
   let voice_max_seconds = voice_policy.max_seconds();
   // A thread panel that closes takes its recording's microphone along; the take stays.
   on_cleanup(move || state.voice.interrupt_for(composer_key, RecordingStop::Left));
-  // The key press being handled is "paste without formatting"; its `paste` event follows at once.
-  let is_plain_paste = StoredValue::new(false);
   let link_dialog = LinkDialog::new(text);
-  let run_format = move |action: FormatAction| {
-    let Some(element) = text.focus() else {
-      return;
-    };
-    match action {
-      FormatAction::Inline(style) => composer_editor::toggle_inline(&element, style),
-      FormatAction::Block(format) => composer_editor::set_block_format(&element, format),
-      FormatAction::Link => {
-        link_dialog.open();
-        return;
-      },
-      FormatAction::Table => composer_editor::insert_table(&element),
-    }
-    text.after_edit();
-  };
-  // ↑ in the empty composer edits the user's newest message here (Slack, Teams, Mattermost).
-  let edit_last_message = move || -> bool {
-    let me = state.me().id;
-    let found = state.read(|backend| match maybe_thread {
-      Some(thread) => backend
-        .thread(conversation, thread)
-        .into_iter()
-        .rev()
-        .find(|message| {
-          message.author == me && message.kind == MessageKind::User && message.maybe_thread.is_some()
-        })
-        .map(|message| (message.id, None)),
-      None => {
-        let count = backend.message_count(conversation);
-        let start = count.saturating_sub(EDIT_LAST_SCAN);
-        backend
-          .messages(conversation, start, count - start)
-          .into_iter()
-          .enumerate()
-          .rev()
-          .find(|(_, message)| message.author == me && message.kind == MessageKind::User)
-          .map(|(offset, message)| (message.id, Some(start + offset)))
-      },
-    });
-    let Some((message, maybe_index)) = found else {
-      return false;
-    };
-    // The newest rows are on screen while following; older ones are scrolled to so their row exists.
-    if let Some(index) = maybe_index
-      && state
-        .read(|backend| backend.message_count(conversation))
-        .saturating_sub(index)
-        > ON_SCREEN_ROWS
-    {
-      state.scroll_to_message(conversation, message);
-    }
-    state.edit_request.set(Some(message));
-    true
-  };
-
-  let drop_zone = use_context::<DroppedFiles>().unwrap_or_default();
-  let on_keydown = move |ev: web_sys::KeyboardEvent| {
-    let is_plain = PASTE_PLAIN.matches(&ev, Platform::current());
-    is_plain_paste.set_value(is_plain);
-    if is_plain && needs_shell_for_plain_paste() {
-      ev.prevent_default();
-      paste_plain_from_shell(state, i18n, move |maybe_text| match maybe_text {
-        // Without text its files or picture attach, as with a normal paste.
-        None => paste_from_shell(drop_zone, state, i18n),
-        Some(plain) if editor.try_get_untracked().flatten().is_some() => text.insert_literal(&plain),
-        Some(_) => {},
-      });
-      return;
-    }
-    // An input method owns the key while composing. WebKit (Safari, the macOS app, iOS) ends the
-    // composition before the Enter that confirms it arrives, with `isComposing` already false: that
-    // Enter has key code 229, or comes in the same task as `compositionend`. It must not send.
-    if ev.is_composing() || ev.key_code() == IME_KEY_CODE {
-      return;
-    }
-    // The keypad's Enter is Enter, with the same modifiers (#2387).
-    let key = match is_enter(&ev.key(), &ev.code()) {
-      true => "Enter".to_owned(),
-      false => ev.key(),
-    };
-    if has_just_composed.get_value() {
-      if key == "Enter" {
-        ev.prevent_default();
-      }
-      return;
-    }
-    if suggestions.handle_key(&ev, &key, move || text.after_edit()) {
-      return;
-    }
-    if let Some(action) = format_action_for(&ev) {
-      ev.prevent_default();
-      run_format(action);
-      return;
-    }
-    let has_modifier = ev.shift_key() || ev.alt_key() || ev.ctrl_key() || ev.meta_key();
-    if key == "ArrowUp"
-      && !has_modifier
-      && is_empty.get_untracked()
-      && !attachments.has_files_untracked()
-      && edit_last_message()
-    {
-      ev.prevent_default();
-      return;
-    }
-    // Esc closes a notice first.
-    if key == "Escape" && !has_modifier && notice.is_shown_untracked() {
-      notice.close(NoticeEvent::Escape);
-      return;
-    }
-    // Esc in the empty composer of a conversation marks it read, as in the feed (#321); a reply
-    // being quoted is cancelled first.
-    if key == "Escape" && !has_modifier && maybe_thread.is_none() && is_empty.get_untracked() {
-      if state.reply_target.get_untracked().is_some() {
-        state.reply_target.set(None);
-        return;
-      }
-      state.mark_conversation_read(conversation);
-      return;
-    }
-    if key == "ArrowDown"
-      && !has_modifier
-      && let Some(element) = editor.get_untracked()
-      && composer_editor::leave_last_block(&element)
-    {
-      ev.prevent_default();
-      text.after_edit();
-      return;
-    }
-    if key == "Backspace"
-      && !has_modifier
-      && let Some(element) = editor.get_untracked()
-      && composer_editor::leave_block_at_start(&element)
-    {
-      ev.prevent_default();
-      text.after_edit();
-      return;
-    }
-    if key == "Tab"
-      && !(ev.alt_key() || ev.ctrl_key() || ev.meta_key())
-      && let Some(element) = editor.get_untracked()
-      && composer_editor::move_between_cells(&element, ev.shift_key())
-    {
-      ev.prevent_default();
-      text.after_edit();
-      return;
-    }
-    if key != "Enter" {
-      return;
-    }
-    ev.prevent_default();
-    let modifier = ev.ctrl_key() || ev.meta_key();
-    // On touch screens Enter is a newline and the send button sends, as in the phones' messengers.
-    let should_send = match state.settings.send_mode.get_untracked() {
-      _ if is_touch_primary() => modifier,
-      SendMode::Enter => !ev.shift_key() && !modifier,
-      SendMode::CtrlEnter => modifier,
-    };
-    // Ctrl/Cmd+Enter in Enter-sends mode would otherwise do nothing; treat it as send as well.
-    if should_send || modifier {
-      sending.send();
-    } else if let Some(element) = editor.get_untracked() {
-      composer_editor::new_line(&element);
-      text.after_edit();
-    }
-  };
-
-  let on_input = move |ev: web_sys::Event| {
-    if text.is_inserting_literal() {
-      return;
-    }
-    let Some(element) = editor.get_untracked() else {
-      return;
-    };
-    // Another text is another message, also if the same words come back later.
-    sending.forget_schedule_attempt();
-    let editor_element = element.clone();
-    let settle = move || {
-      is_empty.set(composer_editor::is_blank(&element));
-      if notice.is_help_untracked() {
-        notice.close(NoticeEvent::Edited(&composer_editor::markdown(&element)));
-      }
-      text.announce_typing();
-      draft.save();
-      suggestions.refresh();
-      text.refresh_formats();
-    };
-    // Typed Markdown formats as it's typed; pastes and autocorrect insert text as it is.
-    if let Some(input) = ev.dyn_ref::<web_sys::InputEvent>()
-      && input.input_type() == "insertText"
-      && let Some(typed) = input.data().and_then(|data| data.chars().last())
-    {
-      // The shortcut runs `execCommand`, which fires `input` synchronously: inside this handler that
-      // would enter its own closure again ("closure invoked recursively", #2145). A microtask runs
-      // right after the handler returned and before any other event, so no keystroke comes between
-      // the typed character and its shortcut, and the nested events reach this handler normally.
-      // Scoped to the composer: `settle` looks up context (the `:` suggestions read the app
-      // state), which a bare task has none of, and it must not run once the composer is gone
-      // (#2226: "expected context of type AppState" while typing as a message arrived).
-      leptos::task::spawn_local_scoped_with_cancellation(async move {
-        let mut buffer = [0; 4];
-        composer_editor::apply_typing_shortcut(&editor_element, typed.encode_utf8(&mut buffer));
-        settle();
-      });
-      return;
-    }
-    settle();
-  };
-
   let pick_files = move |input: NodeRef<html::Input>| {
     is_attach_menu_open.set(false);
     if let Some(element) = input.get_untracked() {
@@ -378,136 +140,9 @@ pub fn Composer(
       element.click();
     }
   };
-  // Drops anywhere on the conversation or thread arrive through its drop zone (`FileDrop`). A
-  // composer outside one has its own, for the files the desktop shell reads after a drop.
-  let DroppedFiles(dropped, dropped_in_shell) = drop_zone;
-  // A drop leaves the focus where it was (the feed, the sidebar): the composer takes it, so Enter
-  // sends what was just dropped (#2387).
-  let focus_after_drop = move || {
-    if composer_focus::is_fine_pointer()
-      && let Some(element) = editor.get_untracked()
-    {
-      drop(element.focus());
-    }
-  };
-  Effect::new(move |_| {
-    let files = dropped.get();
-    if !files.is_empty() {
-      dropped.set(Vec::new());
-      attachments.add(files);
-      focus_after_drop();
-    }
-  });
-  Effect::new(move |_| {
-    let files = dropped_in_shell.get();
-    if !files.is_empty() {
-      dropped_in_shell.set(Vec::new());
-      attachments.add_from_shell(files);
-      focus_after_drop();
-    }
-  });
-  // What another app shared and the user sent here (`share_into`): it waits in the composer, like
-  // anything attached; nothing goes out without the send.
-  if maybe_thread.is_none()
-    && let Some(inbox) = use_context::<ShareInbox>()
-  {
-    Effect::new(move |_| {
-      let Some(element) = editor.get() else { return };
-      let Some(share) = inbox.take_picked_for(conversation) else {
-        return;
-      };
-      if !share.text.is_empty() {
-        drop(element.focus());
-        composer_editor::insert_text(&share.text);
-        text.after_edit();
-      }
-      attachments.add(share.files);
-      attachments.add_from_shell(share.in_shell);
-    });
-  }
-  // Files are attached; dropped text goes in as plain text, never as the HTML that came with it.
-  let on_drop = move |ev: web_sys::DragEvent| {
-    // Marks the drop as handled, so the conversation around doesn't attach the files a second time.
-    ev.prevent_default();
-    let Some(transfer) = ev.data_transfer() else {
-      return;
-    };
-    // Files the webview handed over as addresses only come from the desktop shell, or an error says
-    // why not; they are never pasted in as text.
-    match take_drop(&transfer, Some(drop_zone), state, i18n) {
-      DropContent::Files(files) => {
-        attachments.add(files.into_iter().map(PageFile::from).collect());
-        focus_after_drop();
-      },
-      DropContent::FromShell | DropContent::Unreadable => {},
-      DropContent::NoFiles => {
-        if let (Ok(dropped), Some(element)) = (transfer.get_data("text/plain"), editor.get_untracked())
-          && !dropped.is_empty()
-        {
-          drop(element.focus());
-          text.insert_literal(&dropped);
-        }
-      },
-    }
-  };
-  // Pasted images are attached. Rich text is reduced to the subset; a URL pasted over selected text
-  // links it; in a code block everything is plain text.
-  let on_paste = move |ev: web_sys::ClipboardEvent| {
-    let Some(data) = ev.clipboard_data() else {
-      return;
-    };
-    ev.prevent_default();
-    let files = transfer_files(&data);
-    let plain = data.get_data("text/plain").unwrap_or_default();
-    let maybe_uri_list = data
-      .get_data("text/uri-list")
-      .ok()
-      .filter(|list| !list.is_empty());
-    let maybe_html = data.get_data("text/html").ok().filter(|html| !html.is_empty());
-    // What the event didn't carry (a screenshot, copied files) the desktop shell reads (#761).
-    let kind = PasteKind::classify(
-      !files.is_empty(),
-      crate::auth::tauri::is_available(),
-      maybe_uri_list.as_deref(),
-      &plain,
-      maybe_html.as_deref(),
-    );
-    if is_plain_paste.get_value()
-      && let Some(plain) = plain_paste_text(kind, &plain)
-    {
-      text.insert_literal(&plain);
-      return;
-    }
-    match kind {
-      PasteKind::Files => {
-        attachments.add(files.into_iter().map(PageFile::from).collect());
-        return;
-      },
-      PasteKind::FromShell => {
-        paste_from_shell(drop_zone, state, i18n);
-        return;
-      },
-      PasteKind::Text => {},
-    }
-    let Some(element) = editor.get_untracked() else {
-      return;
-    };
-    let url = plain.trim();
-    let has_selection = !composer_editor::selected_text().is_empty();
-    if composer_editor::block_format(&element) == BlockFormat::CodeBlock {
-      text.insert_literal(&plain);
-      return;
-    } else if has_selection && markdown::is_allowed_link(url) {
-      composer_editor::insert_link(url, "");
-    } else {
-      composer_editor::insert_blocks(&composer_editor::pasted_blocks(maybe_html.as_deref(), &plain));
-    }
-    text.after_edit();
-    suggestions.refresh();
-  };
-
+  let input = InputHandlers::new(composer_key, text, attachments, sending, link_dialog, notice);
+  input.attach_drops();
   let maybe_emoji_anchor = RwSignal::new_local(None::<web_sys::Element>);
-  // The picker takes the focus; the saved selection puts the emoji where the caret was.
   let composer_root = NodeRef::<html::Div>::new();
   notice.close_on_outside_press(composer_root);
   let send_flags = move || {
@@ -536,7 +171,7 @@ pub fn Composer(
       class:composer-disabled=!can_post
       // The drop zone around (`FileDrop`) shows where files go; this only accepts the drop.
       on:dragover=move |ev: web_sys::DragEvent| ev.prevent_default()
-      on:drop=on_drop
+      on:drop=move |ev| input.on_drop(&ev)
     >
       // The conversation's composer says when the server is away; a thread's beside it doesn't
       // repeat it.
@@ -592,7 +227,7 @@ pub fn Composer(
         <SuggestionList suggestions=suggestions on_accept=Callback::new(move |index| suggestions.accept(index, move || text.after_edit())) />
         <div class="composer-box">
           <Show when=move || text.show_formatting.get() fallback=|| ()>
-            <FormatToolbar active=text.active_formats on_action=Callback::new(run_format) />
+            <FormatToolbar active=text.active_formats on_action=Callback::new(move |action| input.run_format(action)) />
           </Show>
           <LinkDialogForm dialog=link_dialog error_id=format!("{}-link-error", editor_id.get_value()) />
           <div
@@ -618,10 +253,10 @@ pub fn Composer(
             translate="no"
             data-placeholder=placeholder_text
             node_ref=editor
-            on:keydown=on_keydown
-            on:keyup:capture=move |_| is_plain_paste.set_value(false)
-            on:compositionend=on_composition_end
-            on:input=on_input
+            on:keydown=move |ev| input.on_keydown(&ev)
+            on:keyup:capture=move |_| input.on_key_released()
+            on:compositionend=move |_| input.on_composition_end()
+            on:input=move |ev| input.on_input(&ev)
             on:click=move |_| {
               suggestions.refresh();
               text.refresh_formats();
@@ -640,7 +275,7 @@ pub fn Composer(
                 text.save_selection(&element);
               }
             }
-            on:paste=on_paste
+            on:paste=move |ev| input.on_paste(&ev)
             data-composer=if maybe_thread.is_some() { "thread" } else { "channel" }
           ></div>
           <div class="composer-toolbar">

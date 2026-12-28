@@ -32,7 +32,7 @@ pub(super) struct ComposerText {
   maybe_thread: Option<ThreadId>,
   pub(super) editor: NodeRef<html::Div>,
   pub(super) is_empty: RwSignal<bool>,
-  draft: Draft,
+  pub(super) draft: Draft,
   pub(super) suggestions: Suggestions,
   pub(super) show_formatting: Memo<bool>,
   pub(super) active_formats: RwSignal<ActiveFormats>,
