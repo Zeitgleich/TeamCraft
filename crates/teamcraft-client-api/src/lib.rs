@@ -23,6 +23,7 @@ pub mod canvas;
 pub mod channel_order;
 pub mod color_theme;
 pub mod composer_format;
+pub mod connection_notice;
 pub mod crash_reporting;
 pub mod custom_emoji;
 pub mod custom_status;

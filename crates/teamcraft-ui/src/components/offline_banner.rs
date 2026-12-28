@@ -18,6 +18,9 @@
 use leptos::ev;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use teamcraft_client_api::connection_notice::{
+  CONNECTION_GRACE_MS, ConnectionNotice as Notice, DownSince, is_connection_down,
+};
 use teamcraft_client_api::remote::{CORE_CHANGED_EVENT, CoreConnection, NetworkInterception};
 use teamcraft_proto::SignInReason;
 
@@ -31,12 +34,6 @@ use crate::reactive::{SetIfAlive, use_interval_while};
 use crate::remote_backend;
 use crate::session::{SessionControl, use_session};
 
-/// "Connecting" and "unreachable" only show when the connection stays down longer than this: a
-/// short blip stays invisible.
-const CONNECTING_GRACE_MS: i64 = 2_000;
-/// The grace period after the page came back (from the camera, another app, a frozen tab): the
-/// reconnect it starts gets this long before anything shows.
-const RETURN_GRACE_MS: i64 = 10_000;
 /// How long a request that found the server unreachable keeps the note up while the connection
 /// itself looks fine; another such failure renews it, the connection coming back ends it.
 const REQUEST_HOLD_MS: i64 = 15_000;
@@ -49,24 +46,6 @@ const ESCALATE_AFTER_MS: i64 = 60_000;
 /// be out of date. Long enough for a normal start not to flash the hint.
 const UNCONFIRMED_GRACE_MS: i64 = 1_500;
 
-/// What the banner says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Notice {
-  /// The device itself has no network.
-  DeviceOffline,
-  Connecting,
-  /// Online, but the server isn't reachable; the next attempt is in this many seconds. Names what
-  /// answered instead, if the core found out (a captive portal, a TLS-intercepting proxy).
-  Unreachable {
-    retry_in_secs: i64,
-    maybe_interception: Option<NetworkInterception>,
-  },
-  /// The token was refused; says why when the server did (issue #667).
-  SignInRequired(SignInReason),
-  /// Connected, but the server answers late: messages still go out, only slower (issue #1064).
-  Slow,
-}
-
 /// Where a notice shows (#718).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Prominence {
@@ -76,15 +55,13 @@ enum Prominence {
   Notice,
 }
 
-/// Since when the connection is down, for the grace period, and whether an attempt failed since
-/// (then "connecting" again is still "unreachable", not a new state every few seconds). A page that
-/// comes back (from the camera, another app, a frozen tab) starts the grace period again, the longer
-/// [`RETURN_GRACE_MS`]: the time it was away doesn't count.
+/// Since when the connection is down, for the grace period, and what only web and desktop follow:
+/// whether an attempt failed since (then "connecting" again is still "unreachable", not a new state
+/// every few seconds) and requests that find the server down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Unsettled {
-  maybe_since_ms: Option<i64>,
+  down: DownSince,
   has_failed: bool,
-  is_after_return: bool,
   /// When a request last found the server unreachable while the connection looked fine.
   maybe_request_failed_ms: Option<i64>,
 }
@@ -167,7 +144,7 @@ pub fn OfflineBanner() -> impl IntoView {
   let notice = Memo::new(move |_| {
     let grace_ms = match maybe_session.is_some_and(|control| control.is_account_unconfirmed.get()) {
       true => UNCONFIRMED_GRACE_MS,
-      false => CONNECTING_GRACE_MS,
+      false => CONNECTION_GRACE_MS,
     };
     notice_for(
       is_online.get(),
@@ -329,23 +306,20 @@ impl Unsettled {
   /// waits for the user to sign in). Being connected again also ends a failed request's note: the
   /// server answers.
   fn observe(self, connection: CoreConnection, now_ms: i64) -> Self {
+    if is_connection_down(true, Some(connection)) {
+      return Self {
+        down: self.down.observe(true, now_ms),
+        has_failed: self.has_failed || matches!(connection, CoreConnection::Offline { .. }),
+        ..self
+      };
+    }
     match connection {
-      CoreConnection::Connecting => Self {
-        maybe_since_ms: Some(self.maybe_since_ms.unwrap_or(now_ms)),
-        ..self
-      },
-      CoreConnection::Offline { .. } => Self {
-        maybe_since_ms: Some(self.maybe_since_ms.unwrap_or(now_ms)),
-        has_failed: true,
-        ..self
-      },
       // Back from being down: the server answers again. Still up: a failed request's note stays
       // until its hold is over (this runs on every change of the core, not only on reconnects).
-      CoreConnection::Connected | CoreConnection::Slow if self.maybe_since_ms.is_some() => Self::default(),
-      CoreConnection::Connected
-      | CoreConnection::Slow
-      | CoreConnection::SignInRequired { .. }
-      | CoreConnection::UpdateRequired { .. } => Self {
+      CoreConnection::Connected | CoreConnection::Slow if self.down.maybe_since_ms.is_some() => {
+        Self::default()
+      },
+      _ => Self {
         maybe_request_failed_ms: self.maybe_request_failed_ms,
         ..Self::default()
       },
@@ -354,13 +328,9 @@ impl Unsettled {
 
   /// The page is back: a connection that is down gets the longer grace period from now on.
   fn page_returned(self, now_ms: i64) -> Self {
-    match self.maybe_since_ms {
-      Some(_) => Self {
-        maybe_since_ms: Some(now_ms),
-        is_after_return: true,
-        ..self
-      },
-      None => self,
+    Self {
+      down: self.down.app_returned(now_ms),
+      ..self
     }
   }
 
@@ -396,20 +366,11 @@ impl Unsettled {
       .maybe_request_failed_ms
       .is_some_and(|at| now_ms.saturating_sub(at) < REQUEST_HOLD_MS)
   }
-
-  /// Down for longer than the grace period. A clock that went back counts as just now.
-  fn is_past_grace(self, now_ms: i64, grace_ms: i64) -> bool {
-    let grace_ms = match self.is_after_return {
-      true => grace_ms.max(RETURN_GRACE_MS),
-      false => grace_ms,
-    };
-    self
-      .maybe_since_ms
-      .is_some_and(|since| now_ms.saturating_sub(since) >= grace_ms)
-  }
 }
 
-/// The device's own connectivity wins: without a network the server can't be the problem.
+/// The rule every app follows ([`Notice::at`]) and what web and desktop add: "no network" shows
+/// without a grace period, and a request that found the server down shows although the connection
+/// looks fine.
 fn notice_for(
   is_online: bool,
   maybe_connection: Option<CoreConnection>,
@@ -420,60 +381,35 @@ fn notice_for(
   if !is_online {
     return Some(Notice::DeviceOffline);
   }
-  // A request found the server down although the connection looks fine (or is still in its grace
-  // period): the user's action waits, so this shows at once.
-  let request_failed = unsettled
-    .is_request_failure_live(now)
-    .then_some(Notice::Unreachable {
-      retry_in_secs: 0,
-      maybe_interception: None,
-    });
-  match maybe_connection {
-    None | Some(CoreConnection::Connected) => request_failed,
-    // Still connected: a quiet note, no grace period needed (the core doesn't flip it back and forth).
-    Some(CoreConnection::Slow) => request_failed.or(Some(Notice::Slow)),
-    Some(CoreConnection::Connecting | CoreConnection::Offline { .. })
-      if !unsettled.is_past_grace(now, grace_ms) =>
-    {
-      request_failed
-    },
+  let unreachable = Notice::Unreachable {
+    retry_in_secs: 0,
+    maybe_interception: None,
+  };
+  match Notice::at(true, maybe_connection, unsettled.down, now, grace_ms) {
     // Reconnecting after a failed attempt is still "unreachable", not a new state every few seconds.
-    Some(CoreConnection::Connecting) if unsettled.has_failed => Some(Notice::Unreachable {
-      retry_in_secs: 0,
-      maybe_interception: None,
-    }),
-    Some(CoreConnection::Connecting) => Some(Notice::Connecting),
-    Some(CoreConnection::Offline {
-      retry_at_ms,
-      maybe_interception,
-    }) => Some(Notice::Unreachable {
-      retry_in_secs: retry_at_ms.saturating_sub(now).max(0).saturating_add(999) / 1000,
-      maybe_interception,
-    }),
-    Some(CoreConnection::SignInRequired { reason }) => Some(Notice::SignInRequired(reason)),
-    // The release banner tells the user (#2707); "unreachable" would send them looking at the network.
-    Some(CoreConnection::UpdateRequired { .. }) => request_failed,
+    Some(Notice::Connecting) if unsettled.has_failed => Some(unreachable),
+    // The connection looks fine or is still in its grace period, but the user's action waits.
+    None | Some(Notice::Slow) if unsettled.is_request_failure_live(now) => Some(unreachable),
+    maybe_notice => maybe_notice,
   }
 }
 
 /// A notice where the user has to act (sign in again, sign in to the network, a certificate); the
 /// quiet note while the app reconnects by itself, with "Try now" once the server stayed away long.
 fn prominence_of(notice: Notice, unsettled: Unsettled, now_ms: i64) -> Prominence {
-  let is_down_long = unsettled
-    .maybe_since_ms
-    .is_some_and(|since| now_ms.saturating_sub(since) >= ESCALATE_AFTER_MS);
+  let is_down_long = unsettled.down.is_longer_than(now_ms, ESCALATE_AFTER_MS);
+  if notice.needs_user() {
+    return Prominence::Notice;
+  }
   match notice {
-    Notice::SignInRequired(_)
-    | Notice::Unreachable {
-      maybe_interception: Some(_),
-      ..
-    } => Prominence::Notice,
     Notice::DeviceOffline => Prominence::Note(ConnectionNote::DeviceOffline),
     Notice::Connecting => Prominence::Note(ConnectionNote::Connecting),
     Notice::Unreachable { .. } => Prominence::Note(ConnectionNote::ServerUnreachable {
       can_retry: is_down_long,
     }),
     Notice::Slow => Prominence::Note(ConnectionNote::Slow),
+    // Needs the user, above.
+    Notice::SignInRequired(_) => Prominence::Notice,
   }
 }
 
@@ -483,6 +419,8 @@ fn navigator_online() -> bool {
 
 #[cfg(test)]
 mod tests {
+  use teamcraft_client_api::connection_notice::RETURN_GRACE_MS;
+
   use super::*;
 
   const OFFLINE: CoreConnection = CoreConnection::Offline {
@@ -501,7 +439,7 @@ mod tests {
     unsettled: Unsettled,
     now: i64,
   ) -> Option<Notice> {
-    super::notice_for(is_online, maybe_connection, unsettled, now, CONNECTING_GRACE_MS)
+    super::notice_for(is_online, maybe_connection, unsettled, now, CONNECTION_GRACE_MS)
   }
 
   /// What the quiet line above the composer says at `now`, if anything.
@@ -613,13 +551,13 @@ mod tests {
       let unsettled = Unsettled::default().observe(OFFLINE, 1_000);
       assert_eq!(note_at(Some(OFFLINE), unsettled, 1_000), None);
       assert_eq!(
-        note_at(Some(OFFLINE), unsettled, 1_000 + CONNECTING_GRACE_MS - 1),
+        note_at(Some(OFFLINE), unsettled, 1_000 + CONNECTION_GRACE_MS - 1),
         None
       );
       // Back within the grace period: nothing ever showed.
       let back = unsettled.observe(CoreConnection::Connected, 2_500);
       assert_eq!(
-        note_at(Some(CoreConnection::Connected), back, 1_000 + CONNECTING_GRACE_MS),
+        note_at(Some(CoreConnection::Connected), back, 1_000 + CONNECTION_GRACE_MS),
         None
       );
     }
@@ -628,7 +566,7 @@ mod tests {
     fn the_server_down_longer_shows_the_note_until_it_answers() {
       let unsettled = Unsettled::default().observe(OFFLINE, 1_000);
       assert_eq!(
-        note_at(Some(OFFLINE), unsettled, 1_000 + CONNECTING_GRACE_MS),
+        note_at(Some(OFFLINE), unsettled, 1_000 + CONNECTION_GRACE_MS),
         Some(ConnectionNote::ServerUnreachable { can_retry: false })
       );
       let back = unsettled.observe(CoreConnection::Connected, 30_000);
@@ -641,7 +579,7 @@ mod tests {
       let unsettled = Unsettled::default().observe(connecting, 1_000);
       assert_eq!(notice_for(true, Some(connecting), unsettled, 2_000), None);
       assert_eq!(
-        notice_for(true, Some(connecting), unsettled, 1_000 + CONNECTING_GRACE_MS),
+        notice_for(true, Some(connecting), unsettled, 1_000 + CONNECTION_GRACE_MS),
         Some(Notice::Connecting)
       );
     }
@@ -655,7 +593,7 @@ mod tests {
         note_at(
           Some(CoreConnection::Connecting),
           unsettled,
-          1_000 + CONNECTING_GRACE_MS
+          1_000 + CONNECTION_GRACE_MS
         ),
         Some(ConnectionNote::ServerUnreachable { can_retry: false })
       );
