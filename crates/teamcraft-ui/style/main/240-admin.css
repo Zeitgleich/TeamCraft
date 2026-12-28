@@ -412,6 +412,12 @@
   margin-top: 14px;
 }
 
+p.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .status-line {
   min-height: 20px;
   margin-top: 10px;

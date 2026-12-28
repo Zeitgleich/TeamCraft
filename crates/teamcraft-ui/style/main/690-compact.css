@@ -537,6 +537,33 @@
   display: none;
 }
 
+/* The same for the rows of buttons on a page: side by side they share the width, and one that has
+   no room next to the others fills its line instead of hanging at one edge. */
+:root[data-layout="compact"] :is(
+  .accounts-actions,
+  .auth-actions,
+  .data-export-buttons,
+  .detail-actions,
+  .directory-invitation-actions,
+  .host-buttons,
+  .host-participant-actions,
+  .meeting-actions,
+  .policy-footer,
+  .profile-actions,
+  .retention-bulk-actions,
+  .row-actions,
+  .set-card-actions,
+  .set-device-actions,
+  .set-profile-actions,
+  .step-actions
+) > .btn:not(:only-child) {
+  flex: 1 1 auto;
+}
+
+:root[data-layout="compact"] :is(.policy-footer, .step-actions) {
+  flex-wrap: wrap;
+}
+
 /* They rise as sheets and fall back out (the lightbox fades, the switcher doesn't move). A sheet
    travels further than a centred dialog, so it takes the slower duration. */
 :root[data-layout="compact"] .modal:not(.modal-switcher, .modal-lightbox) {
