@@ -156,7 +156,8 @@ struct ChatPane: View {
     self.conversation = conversation
     self.threadId = threadId
     self.account = account
-    // The first one stays: a pane keeps its conversation (`.id` in `ConversationListView`).
+    // The first one stays: a pane keeps its conversation (`.id` in `ConversationListView`) and its
+    // thread (`.id` where `maybeThread` opens it, in `screenContent`).
     _composer = State(
       initialValue: ComposerModel(conversationId: conversation.id, maybeThreadId: threadId, myId: account.userId))
   }
@@ -436,6 +437,9 @@ struct ChatPane: View {
     .onChange(of: model.openedPlace) { _, _ in takeOpenedPlace() }
     .navigationDestination(item: $maybeThread) { target in
       ChatPane(conversation: conversation, threadId: target.threadId, account: account)
+        // The composer belongs to one thread: from one straight to another (`takeOpenedPlace`) is a
+        // new pane, or the message would go to the thread left.
+        .id(target)
     }
     .navigationDestination(isPresented: $isShowingFiles) { FilesGalleryView(conversation: conversation) }
     .sheet(isPresented: $isShowingFilters) { ConversationFiltersView(conversationId: conversation.id) }
