@@ -159,6 +159,26 @@ async fn a_file_picked_here_and_removed_elsewhere_is_neither_sent_nor_attached_a
   assert!(bob_ui.message_extras(channel, &[received.id])[0].files.is_empty());
 }
 
+/// A second copy would stay in the draft once the message took the first.
+#[tokio::test]
+async fn a_file_the_draft_has_is_not_attached_twice() {
+  let (server, mut phone, _laptop, _bob, channel) = setup(Some(30)).await;
+  let phone_ui = backend_of(&phone);
+  let picked = OutgoingFile {
+    maybe_draft_id: Some(teamcraft_proto::ClientMessageId::random().to_hex()),
+    ..file("again.txt", b"once")
+  };
+  phone_ui.attach_draft_files(channel, None, vec![picked.clone()], DraftFileTravel::WithDraft);
+  run_commands(&mut phone, &phone_ui).await;
+  phone_ui.attach_draft_files(channel, None, vec![picked.clone()], DraftFileTravel::WithDraft);
+  assert_eq!(phone_ui.draft_files(channel, None).len(), 1);
+
+  phone_ui.send_message(message(channel, "", vec![picked]));
+  run_commands(&mut phone, &phone_ui).await;
+  assert!(phone_ui.draft_files(channel, None).is_empty());
+  assert_eq!(server.attachment_ids().len(), 1);
+}
+
 #[tokio::test]
 async fn an_older_server_keeps_a_drafts_files_on_the_device_until_they_are_sent() {
   let (server, mut phone, _laptop, mut bob, channel) = setup(None).await;

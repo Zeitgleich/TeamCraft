@@ -318,6 +318,8 @@ async fn a_message_refused_after_leaving_is_the_draft_again(page: &Page) {
   wait_for_editor(page, EDITOR, "").await;
   open_channel(page, "first").await;
   wait_for_editor(page, EDITOR, "left too early").await;
+  // Nor did a file stay in the draft that went out before.
+  wait_for_chips(page, &[]).await;
   refuse(page, "", false).await;
   clear(page).await;
 }
