@@ -13,7 +13,7 @@
      colours cross-fade, nothing moves. */
   transition: background-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
 }
-/* On a phone the text stays next to its icon. One button sits beside it (below it at 320px); two share
+/* On a phone the text stays next to its icon. One button sits beside it, also at 320px; two share
    the next line, so they never part. */
 :root[data-layout="compact"] .update-banner > .icon { flex: none; }
 :root[data-layout="compact"] .update-banner > .icon + span { flex: 999 1 8rem; }
