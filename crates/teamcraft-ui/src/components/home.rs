@@ -126,6 +126,36 @@ pub fn HomeSidebar(#[prop(optional)] is_list: bool) -> impl IntoView {
   } else {
     &HomeFilter::CHIPS
   };
+  let is_compact = Memo::new(move |_| state.is_compact());
+  let filter_chips = move || {
+    view! {
+    <div class="home-chips" role="group" aria-label=move || i18n.t("home-filters")>
+      {chips
+        .iter()
+        .copied()
+        .map(|kind| {
+          view! {
+            <button
+              type="button"
+              class="home-chip"
+              aria-pressed=move || (chip.get() == kind).to_string()
+              on:click=move |_| chip.update(|current| {
+                // Pressing the selected chip again shows everything.
+                *current = if *current == kind { HomeFilter::All } else { kind };
+              })
+            >
+              {move || i18n.t(kind.label_key())}
+            </button>
+          }
+        })
+        .collect_view()}
+    </div>
+    }
+  };
+  // A phone shows them with the list's options, so the chats start higher up. A filter in use stays
+  // in sight.
+  let shows_chips_on_phone =
+    Memo::new(move |_| is_compact.get() && (show_options.get() || chip.get() != HomeFilter::All));
 
   view! {
     <nav class="sidebar dm-sidebar" class:is-list=is_list aria-label=move || i18n.t("chats-title")>
@@ -157,29 +187,10 @@ pub fn HomeSidebar(#[prop(optional)] is_list: bool) -> impl IntoView {
       <Show when=move || show_options.get() fallback=|| ()>
         <DirectOptions is_list=is_list />
       </Show>
+      <Show when=move || shows_chips_on_phone.get() fallback=|| ()>{filter_chips()}</Show>
       <GlobalEntries entries=entries id="chats-entries" />
       <ListFilterField filter=filter id="chats-filter" label_key="chats-filter" />
-      <div class="home-chips" role="group" aria-label=move || i18n.t("home-filters")>
-        {chips
-          .iter()
-          .copied()
-          .map(|kind| {
-            view! {
-              <button
-                type="button"
-                class="home-chip"
-                aria-pressed=move || (chip.get() == kind).to_string()
-                on:click=move |_| chip.update(|current| {
-                  // Pressing the selected chip again shows everything.
-                  *current = if *current == kind { HomeFilter::All } else { kind };
-                })
-              >
-                {move || i18n.t(kind.label_key())}
-              </button>
-            }
-          })
-          .collect_view()}
-      </div>
+      <Show when=move || !is_compact.get() fallback=|| ()>{filter_chips()}</Show>
       <div
         class="sidebar-scroll"
         on:scroll=move |ev| {
