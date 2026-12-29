@@ -67,7 +67,7 @@
 }
 
 .policy-group > .field + .muted-text {
-  margin-top: var(--space-1);
+  margin-top: var(--space-2);
 }
 
 .policy-group > .muted-text + :is(.btn, .checkbox, details) {
