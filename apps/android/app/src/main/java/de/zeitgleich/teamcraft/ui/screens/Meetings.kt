@@ -233,7 +233,8 @@ fun MeetingRow(viewModel: MainViewModel, meeting: Meeting, maybeLobby: MeetingLo
           Text(
             stringResource(if (meeting.isOccurrenceHoliday) R.string.meeting_holiday else R.string.meeting_cancelled),
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.error,
+            // A holiday is nothing that went wrong.
+            color = MaterialTheme.colorScheme.run { if (meeting.isOccurrenceHoliday) onSurfaceVariant else error },
           )
         }
       }

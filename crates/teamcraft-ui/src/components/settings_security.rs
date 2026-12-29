@@ -12,6 +12,7 @@ use teamcraft_proto::{PushProvider, TestPushOutcome};
 
 use crate::auth::tauri;
 use crate::clock::{format_relative, now_ms};
+use crate::components::avatar::Avatar;
 use crate::components::icons::{Icon, IconName};
 use crate::components::pending_button::PendingButton;
 use crate::components::recovery_kit_setup::RecoveryKitSetup;
@@ -67,13 +68,13 @@ pub fn DevicesSection() -> impl IntoView {
   };
 
   view! {
-    <SettingsCard heading="settings-device-this" hint="settings-devices-hint">
+    <SettingsCard heading="settings-device-this">
       {move || match current.get() {
         Some(device) => view! { <DeviceItem device=device /> }.into_any(),
         None => view! { <p class="set-empty">{move || i18n.t("settings-devices-unavailable")}</p> }.into_any(),
       }}
     </SettingsCard>
-    <SettingsCard heading="settings-device-others">
+    <SettingsCard heading="settings-device-others" hint="settings-devices-hint">
       <ul class="set-devices">
         <For each=move || others.get() key=|device| device.clone() let:device>
           <li><DeviceItem device=device /></li>
@@ -160,13 +161,10 @@ fn DeviceItem(device: DeviceInfo) -> impl IntoView {
   let send_test = move |_| testing.run(|| state.write(|backend| backend.test_push_my_device(id)));
 
   view! {
-    <div class="set-device" class:is-current=is_current>
+    <div class="set-device">
       <span class="set-device-icon" aria-hidden="true"><Icon name=device_icon(&device.platform) /></span>
       <div class="set-device-text">
-        <span class="set-device-name" translate="no">
-          {name}
-          {is_current.then(|| view! { <span class="set-badge">{move || i18n.t("settings-device-current")}</span> })}
-        </span>
+        <span class="set-device-name" translate="no">{name}</span>
         <span class="set-row-hint">{detail}</span>
         {verification_line(verification)}
         {maybe_push.map(push_lines)}
@@ -341,7 +339,7 @@ fn push_lines(push: DevicePushStatus) -> impl IntoView {
   }
 }
 
-/// "Push notifications via Google (FCM) · Last push 5 minutes ago".
+/// "Push via Google · last one 5 minutes ago".
 fn push_summary(push: &DevicePushStatus, i18n: I18n, now: TimestampMs) -> String {
   let Some(provider) = &push.maybe_provider else {
     return i18n.t("settings-device-push-off");
@@ -471,17 +469,19 @@ pub fn SecuritySection() -> impl IntoView {
             let (user, is_verified) = entry;
             let user_id: UserId = user.id;
             view! {
-              <li class="set-device">
-                <span class="set-device-icon" aria-hidden="true"><Icon name=IconName::User /></span>
+              <li class="set-device is-short">
+                <Avatar user=user.clone() />
                 <div class="set-device-text">
                   <span class="set-device-name" translate="no">{user.display_name.clone()}</span>
                   <span class="set-row-hint" class:ok-text=is_verified>
                     {move || if is_verified { i18n.t("contact-verified-short") } else { i18n.t("contact-not-verified") }}
                   </span>
                 </div>
-                <button type="button" class="btn btn-small" on:click=move |_| state.overlay.set(Overlay::VerifyContact(user_id))>
-                  {move || i18n.t("security-compare")}
-                </button>
+                <div class="set-device-actions">
+                  <button type="button" class="btn btn-small" on:click=move |_| state.overlay.set(Overlay::VerifyContact(user_id))>
+                    {move || i18n.t("security-compare")}
+                  </button>
+                </div>
               </li>
             }
           }
@@ -676,7 +676,7 @@ fn PasskeyItem(number: usize, credential_id: String) -> impl IntoView {
     });
   };
   view! {
-    <div class="set-device">
+    <div class="set-device is-short">
       <span class="set-device-icon" aria-hidden="true"><Icon name=IconName::Key /></span>
       <div class="set-device-text">
         <span class="set-device-name">{label}</span>

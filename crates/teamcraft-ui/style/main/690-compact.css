@@ -560,6 +560,20 @@
   flex: 1 1 auto;
 }
 
+/* A notice's answers share the row below its text, its icon stands at the first line. */
+:root[data-layout="compact"] :is(.key-banner, .connection-notice) > .btn {
+  flex: 1 1 8rem;
+}
+
+:root[data-layout="compact"] :is(.key-banner, .connection-notice) > .btn:only-of-type {
+  flex: 1 0 auto;
+}
+
+:root[data-layout="compact"] :is(.key-banner, .connection-notice) > .icon {
+  align-self: flex-start;
+  margin-top: 1px;
+}
+
 :root[data-layout="compact"] :is(.policy-footer, .step-actions) {
   flex-wrap: wrap;
 }
