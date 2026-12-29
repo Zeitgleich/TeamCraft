@@ -11,6 +11,9 @@ use super::is_live;
 
 /// Distance from the bottom that still counts as "following the latest message".
 pub(super) const STICK_THRESHOLD_PX: f64 = 8.0;
+/// The very bottom, whichever way the list came there (rows that shrink move it up): scaled displays
+/// leave a fraction of a pixel.
+const AT_BOTTOM_PX: f64 = 1.0;
 /// How long after a scrolling key its scroll events count as the user's.
 const KEY_SCROLL_MS: i64 = 1_000;
 
@@ -50,15 +53,20 @@ pub(super) enum ScrollDirection {
 /// What a scroll event means for following the newest message: back at the bottom follows it
 /// again, the user's own upward move stops following, anything else changes nothing. Any upward
 /// move counts: a slow touchpad scroll moves less than a pixel per event.
+///
+/// Near the bottom but on the way up is not back at it: a browser that scrolls smoothly starts with
+/// a step of a few pixels, and following again there pulled the reader back down with every notch
+/// of the wheel.
 pub(super) fn follow_after_scroll(
   bottom_gap: f64,
   top: f64,
   last_top: f64,
   is_user_scrolling: bool,
 ) -> Option<bool> {
-  if bottom_gap <= STICK_THRESHOLD_PX {
+  let is_up = top < last_top;
+  if bottom_gap < AT_BOTTOM_PX || (bottom_gap <= STICK_THRESHOLD_PX && !is_up) {
     Some(true)
-  } else if is_user_scrolling && top < last_top {
+  } else if bottom_gap > STICK_THRESHOLD_PX && is_user_scrolling && is_up {
     Some(false)
   } else {
     None
@@ -160,9 +168,27 @@ mod tests {
   fn reaching_the_bottom_follows_again() {
     assert_eq!(follow_after_scroll(0.0, 900.0, 950.0, false), Some(true));
     assert_eq!(
-      follow_after_scroll(STICK_THRESHOLD_PX, 900.0, 950.0, true),
+      follow_after_scroll(STICK_THRESHOLD_PX, 950.0, 900.0, true),
       Some(true)
     );
+  }
+
+  #[test]
+  fn the_first_small_step_up_is_not_back_at_the_bottom() {
+    for is_user_scrolling in [false, true] {
+      for gap in [1.0, 3.5, STICK_THRESHOLD_PX] {
+        assert_eq!(
+          follow_after_scroll(gap, 1_000.0 - gap, 1_000.0, is_user_scrolling),
+          None
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn rows_that_shrink_leave_the_list_at_the_bottom() {
+    assert_eq!(follow_after_scroll(0.0, 900.0, 950.0, false), Some(true));
+    assert_eq!(follow_after_scroll(0.6, 900.0, 950.0, false), Some(true));
   }
 
   #[test]
