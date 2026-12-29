@@ -1376,6 +1376,8 @@ fn MoreControls(
   let i18n = use_i18n();
   let is_open = RwSignal::new(false);
   let trigger = NodeRef::<leptos::html::Button>::new();
+  // Stored: the popover takes its content once per opening, the menu opens many times.
+  let children = StoredValue::new(children);
   let label = Signal::derive(move || match badge.get() {
     0 => i18n.t("call-more-controls"),
     unread => i18n.t_count("call-more-controls-unread", unread as usize),
@@ -1414,7 +1416,7 @@ fn MoreControls(
             }
             on:click=move |_| is_open.set(false)
           >
-            {children()}
+            {children.with_value(|children| children())}
           </div>
         </CallPopover>
       </Show>
