@@ -1,5 +1,6 @@
 use std::cell::Cell;
 
+use leptos::html;
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
 
