@@ -84,6 +84,11 @@ call-elapsed = Gesprächsdauer { $time }
 call-encrypted = Ende-zu-Ende-verschlüsselt
 call-encrypted-detail = Nur Personen in diesem Anruf können ihn sehen und hören. Vergleiche den Code zur Kontrolle.
 call-verification-code = Code { $code }
+call-more-controls = Weitere Steuerungen
+call-more-controls-unread = { $count ->
+    [one] Weitere Steuerungen, { $count } ungelesene Nachricht im Chat
+   *[other] Weitere Steuerungen, { $count } ungelesene Nachrichten im Chat
+  }
 control-mic-mute = Mikrofon stummschalten
 control-mic-unmute = Mikrofon einschalten
 control-camera-off = Kamera ausschalten

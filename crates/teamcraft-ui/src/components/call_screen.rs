@@ -1,6 +1,7 @@
 use std::cell::Cell;
 
 use leptos::prelude::*;
+use leptos::wasm_bindgen::JsCast;
 
 use teamcraft_client_api::meeting_hosts::{MeetingRole, tile_role};
 use teamcraft_proto::VideoTrackKind;
@@ -25,10 +26,11 @@ use crate::components::call_recording::{
 use crate::components::call_video::{
   BackgroundPicker, LiveVideo, PickerSize, VideoSource, VideoTile, can_share_screen, can_show_video,
 };
-use crate::components::count_badge::CountBadge;
+use crate::components::count_badge::{BadgeTone, CountBadge};
 use crate::components::icons::{Icon, IconName};
 use crate::components::share_preview::OwnSharePreview;
 use crate::components::share_stage::use_strip_placement;
+use crate::components::sheet::PopoverBackdrop;
 use crate::components::tab_list::{on_radio_keys, roving_tabindex};
 use crate::components::video_quality::VideoQualityMenu;
 use crate::components::video_stats::{VideoStatsHub, VideoStatsOverlay};
@@ -750,6 +752,264 @@ pub fn CallScreen(request: CallRequest) -> impl IntoView {
     }
   };
 
+  let is_compact = Memo::new(move |_| state.is_compact());
+  let voice = move || {
+    view! {
+      // The microphone with its menu of microphones and speakers (#986).
+      <div class="control-split">
+        <ControlButton
+          is_off=Signal::derive(move || !call.is_mic_on.get())
+          icon=Signal::derive(move || if call.is_mic_on.get() { IconName::Mic } else { IconName::MicOff })
+          label=Signal::derive(move || if call.is_mic_on.get() { i18n.t("control-mic-mute") } else { i18n.t("control-mic-unmute") })
+          on_press=move || call.set_muted(call.is_mic_on.get_untracked())
+        />
+        <Show when=move || has_audio_menu.get() fallback=|| ()>
+          <button
+            class="control-btn control-menu-btn"
+            class:active=move || call.is_audio_menu_open.get()
+            aria-label=move || i18n.t("control-audio-choose")
+            title=move || i18n.t("control-audio-choose")
+            aria-haspopup="dialog"
+            aria-expanded=move || call.is_audio_menu_open.get().to_string()
+            on:click=move |_| call.is_audio_menu_open.update(|open| *open = !*open)
+          >
+            <Icon name=IconName::ChevronDown class="is-flipped" />
+          </button>
+        </Show>
+      </div>
+    }
+  };
+  let deafen = move || {
+    view! {
+      <Show when=move || is_real fallback=|| ()>
+        <ControlButton
+          is_off=Signal::derive(move || call.is_deafened.get())
+          icon=IconName::Headphones
+          label=Signal::derive(move || if call.is_deafened.get() { i18n.t("control-undeafen") } else { i18n.t("control-deafen") })
+          on_press=move || call.set_deafened(!call.is_deafened.get_untracked())
+        />
+      </Show>
+    }
+  };
+  let camera = move || {
+    view! {
+      <ControlButton
+        is_off=Signal::derive(move || !call.is_camera_on.get())
+        icon=Signal::derive(move || if call.is_camera_on.get() { IconName::Video } else { IconName::VideoOff })
+        label=Signal::derive(move || if call.is_camera_on.get() { i18n.t("control-camera-off") } else { i18n.t("control-camera-on") })
+        on_press=move || call.set_camera(!call.is_camera_on.get_untracked())
+      />
+    }
+  };
+  let camera_choice = move || {
+    view! {
+      <Show when=move || has_camera_flip.get() fallback=|| ()>
+        <ControlButton
+          icon=IconName::SwitchCamera
+          label=Signal::derive(move || i18n.t("control-camera-flip"))
+          on_press=move || {
+            cameras.with_untracked(|cameras| call.flip_camera(cameras));
+            let id = call.camera_id.get_untracked();
+            state.settings.prefs.update(|prefs| prefs.calls.camera_id = id);
+          }
+        />
+      </Show>
+      <Show when=move || has_camera_menu.get() fallback=|| ()>
+        <ControlButton
+          is_active=call.is_camera_menu_open
+          popup=Signal::derive(move || Some(call.is_camera_menu_open.get()))
+          icon=IconName::SwitchCamera
+          label=Signal::derive(move || i18n.t("control-camera-choose"))
+          on_press=move || call.is_camera_menu_open.update(|open| *open = !*open)
+        />
+      </Show>
+    }
+  };
+  let share = move || {
+    view! {
+      <Show when=can_share_screen fallback=|| ()>
+      <ControlButton
+        is_active=Signal::derive(move || call.is_sharing_screen.get() || share_open.get())
+        popup=Signal::derive(move || (!call.is_sharing_screen.get()).then(|| share_open.get()))
+        icon=IconName::Monitor
+        label=Signal::derive(move || if call.is_sharing_screen.get() { i18n.t("share-stop") } else { i18n.t("share-start") })
+        on_press=move || {
+          if call.is_sharing_screen.get_untracked() {
+            call.set_screen_share(false);
+          } else {
+            // What to share comes from the system picker; the options come first.
+            effects_open.set(false);
+            call.is_camera_menu_open.set(false);
+            call.maybe_quality_menu.set(None);
+            call.is_audio_menu_open.set(false);
+            share_open.update(|open| *open = !*open);
+          }
+        }
+      />
+      </Show>
+    }
+  };
+  let reactions = move || {
+    view! {
+      // Reactions and the raised hand reach everybody end-to-end encrypted (#2324, e2ee.md §8.5).
+      <ControlButton
+        is_active=reactions_open
+        popup=Signal::derive(move || Some(reactions_open.get()))
+        icon=IconName::Smile
+        label=Signal::derive(move || i18n.t("call-reactions"))
+        on_press=move || {
+          share_open.set(false);
+          effects_open.set(false);
+          call.is_camera_menu_open.set(false);
+          call.maybe_quality_menu.set(None);
+          call.is_audio_menu_open.set(false);
+          reactions_open.update(|open| *open = !*open);
+        }
+      />
+    }
+  };
+  let hand = move || {
+    view! {
+      <ControlButton
+        is_active=Signal::derive(move || call.has_hand_raised.get())
+        icon=IconName::Hand
+        label=Signal::derive(move || if call.has_hand_raised.get() { i18n.t("call-hand-lower") } else { i18n.t("call-hand-raise") })
+        on_press=move || call.set_hand_raised(!call.has_hand_raised.get_untracked())
+      />
+    }
+  };
+  // What a call needs less often: beside the others where there is room, on a phone in the menu.
+  let extras = move || {
+    view! {
+      {has_effects.then(|| view! {
+        <ControlButton
+          is_active=Signal::derive(move || effects_open.get())
+          popup=Signal::derive(move || Some(effects_open.get()))
+          icon=IconName::Image
+          label=Signal::derive(move || i18n.t("call-effects"))
+          on_press=move || {
+            share_open.set(false);
+            call.is_camera_menu_open.set(false);
+            call.maybe_quality_menu.set(None);
+            call.is_audio_menu_open.set(false);
+            effects_open.update(|open| *open = !*open);
+          }
+        />
+      })}
+      <ControlButton
+        icon=Signal::derive(move || if call.layout.get() == CallLayout::Gallery { IconName::Spotlight } else { IconName::Grid })
+        label=Signal::derive(move || {
+          if call.layout.get() == CallLayout::Gallery { i18n.t("call-layout-speaker") } else { i18n.t("call-layout-gallery") }
+        })
+        on_press=move || {
+          call
+            .layout
+            .update(|layout| {
+              *layout = if *layout == CallLayout::Gallery { CallLayout::ActiveSpeaker } else { CallLayout::Gallery };
+            })
+        }
+      />
+      // A DM doesn't take more people: they go into a meeting room the call moves to.
+      <Show when=move || can_add_people.get() fallback=|| ()>
+        <ControlButton
+          icon=IconName::UserPlus
+          label=Signal::derive(move || i18n.t("call-add-people"))
+          on_press=move || state.overlay.set(Overlay::AddToCall(request.conversation))
+        />
+      </Show>
+      // Where the notetaker is no member yet, the button adds it first (e2ee.md §8.2). Who the
+      // policy keeps from asking it in sees it disabled, and a press says why (issue #1290).
+      <Show
+        when=move || {
+          notetaker.get().is_some_and(|notetaker| notetaker.can_invite || notetaker.maybe_refusal.is_some())
+            && !notetaker_invite.is_busy()
+        }
+        fallback=|| ()
+      >
+        <ControlButton
+          icon=IconName::Compose
+          label=Signal::derive(move || {
+            match notetaker.get().and_then(|notetaker| notetaker.maybe_refusal) {
+              Some(refusal) => i18n.t(notetaker_refusal_key(refusal)),
+              None => i18n.t("call-notetaker-add"),
+            }
+          })
+          is_disabled=Signal::derive(move || notetaker.get().is_some_and(|notetaker| notetaker.maybe_refusal.is_some()))
+          on_press=move || {
+            let Some(found) = notetaker.get_untracked() else {
+              return;
+            };
+            match found.maybe_refusal {
+              Some(refusal) => state.show_toast(i18n.t(notetaker_refusal_key(refusal))),
+              None => notetaker_invite.press(&found),
+            }
+          }
+        />
+      </Show>
+      // Recording (e2ee.md §8.3): where this app records and the verified policy allows the user.
+      // Where only the organization's recorder bot records (#2273), members see it disabled, and
+      // a press says why.
+      <Show when=move || recording.is_offered.get() || recording.is_bot_only.get() fallback=|| ()>
+        <ControlButton
+          is_active=recording.is_recording
+          is_disabled=Signal::derive(move || recording.is_bot_only.get() && !recording.is_offered.get())
+          icon=Signal::derive(move || if recording.is_recording.get() { IconName::Stop } else { IconName::Record })
+          label=Signal::derive(move || {
+            if recording.is_bot_only.get() && !recording.is_offered.get() {
+              return i18n.t("call-recording-bot-only");
+            }
+            i18n.t(if recording.is_recording.get() { "call-recording-stop" } else { "call-recording-start" })
+          })
+          on_press=move || {
+            if recording.is_bot_only.get_untracked() && !recording.is_offered.get_untracked() {
+              state.show_toast(i18n.t("call-recording-bot-only"));
+            } else {
+              recording.toggle();
+            }
+          }
+        />
+      </Show>
+      // Live captions, recognized on this device only (#215, e2ee.md §8.6): where the app
+      // captions calls and this computer runs the speech model.
+      <Show when=move || captions.is_offered.get() fallback=|| ()>
+        <ControlButton
+          is_active=captions.is_on
+          is_toggle=true
+          icon=IconName::Captions
+          label=Signal::derive(move || i18n.t("call-captions"))
+          on_press=move || captions.toggle()
+        />
+      </Show>
+      // A phone's control bar keeps to what a call needs.
+      <Show when=move || has_video_stats && !state.is_compact() fallback=|| ()>
+        <ControlButton
+          is_active=call.shows_video_stats
+          is_toggle=true
+          icon=IconName::Info
+          label=Signal::derive(move || i18n.t("stats-title"))
+          on_press=move || video_stats.toggle()
+        />
+      </Show>
+      <ControlButton
+        is_active=chat.is_open
+        icon=IconName::Chat
+        label=Signal::derive(move || match (chat.is_open.get(), chat.badge()) {
+          (true, _) => i18n.t("call-chat-hide"),
+          (false, 0) => i18n.t("call-chat-show"),
+          (false, unread) => i18n.t_count("call-chat-show-unread", unread as usize),
+        })
+        on_press=move || chat.toggle()
+      >
+        <CountBadge count=Signal::derive(move || chat.badge()) tone=Signal::derive(move || chat.badge_tone()) is_decorative=true maybe_cap=99 />
+      </ControlButton>
+      <ControlButton
+        icon=IconName::Minimize
+        label=Signal::derive(move || i18n.t("call-minimize"))
+        on_press=move || call.is_minimized.set(true)
+      />
+    }
+  };
+
   view! {
     <section class="call-screen" aria-labelledby="call-title">
       <header class="call-header">
@@ -895,229 +1155,36 @@ pub fn CallScreen(request: CallRequest) -> impl IntoView {
         <CallChatToast chat=chat />
       </div>
       <footer class="call-controls" role="toolbar" aria-label=move || i18n.t("call-controls-label")>
-        // The microphone with its menu of microphones and speakers (#986).
-        <div class="control-split">
-          <ControlButton
-            is_off=Signal::derive(move || !call.is_mic_on.get())
-            icon=Signal::derive(move || if call.is_mic_on.get() { IconName::Mic } else { IconName::MicOff })
-            label=Signal::derive(move || if call.is_mic_on.get() { i18n.t("control-mic-mute") } else { i18n.t("control-mic-unmute") })
-            on_press=move || call.set_muted(call.is_mic_on.get_untracked())
-          />
-          <Show when=move || has_audio_menu.get() fallback=|| ()>
-            <button
-              class="control-btn control-menu-btn"
-              class:active=move || call.is_audio_menu_open.get()
-              aria-label=move || i18n.t("control-audio-choose")
-              title=move || i18n.t("control-audio-choose")
-              aria-haspopup="dialog"
-              aria-expanded=move || call.is_audio_menu_open.get().to_string()
-              on:click=move |_| call.is_audio_menu_open.update(|open| *open = !*open)
+        {move || if is_compact.get() {
+          view! {
+            {voice()}
+            {camera()}
+            {share()}
+            {hand()}
+            <MoreControls
+              badge=Signal::derive(move || chat.badge())
+              tone=Signal::derive(move || chat.badge_tone())
             >
-              <Icon name=IconName::ChevronDown class="is-flipped" />
-            </button>
-          </Show>
-        </div>
-        <Show when=move || is_real fallback=|| ()>
-          <ControlButton
-            is_off=Signal::derive(move || call.is_deafened.get())
-            icon=IconName::Headphones
-            label=Signal::derive(move || if call.is_deafened.get() { i18n.t("control-undeafen") } else { i18n.t("control-deafen") })
-            on_press=move || call.set_deafened(!call.is_deafened.get_untracked())
-          />
-        </Show>
-        <ControlButton
-          is_off=Signal::derive(move || !call.is_camera_on.get())
-          icon=Signal::derive(move || if call.is_camera_on.get() { IconName::Video } else { IconName::VideoOff })
-          label=Signal::derive(move || if call.is_camera_on.get() { i18n.t("control-camera-off") } else { i18n.t("control-camera-on") })
-          on_press=move || call.set_camera(!call.is_camera_on.get_untracked())
-        />
-        <Show when=move || has_camera_flip.get() fallback=|| ()>
-          <ControlButton
-            icon=IconName::SwitchCamera
-            label=Signal::derive(move || i18n.t("control-camera-flip"))
-            on_press=move || {
-              cameras.with_untracked(|cameras| call.flip_camera(cameras));
-              let id = call.camera_id.get_untracked();
-              state.settings.prefs.update(|prefs| prefs.calls.camera_id = id);
-            }
-          />
-        </Show>
-        <Show when=move || has_camera_menu.get() fallback=|| ()>
-          <ControlButton
-            is_active=call.is_camera_menu_open
-            popup=Signal::derive(move || Some(call.is_camera_menu_open.get()))
-            icon=IconName::SwitchCamera
-            label=Signal::derive(move || i18n.t("control-camera-choose"))
-            on_press=move || call.is_camera_menu_open.update(|open| *open = !*open)
-          />
-        </Show>
-        <Show when=can_share_screen fallback=|| ()>
-        <ControlButton
-          is_active=Signal::derive(move || call.is_sharing_screen.get() || share_open.get())
-          popup=Signal::derive(move || (!call.is_sharing_screen.get()).then(|| share_open.get()))
-          icon=IconName::Monitor
-          label=Signal::derive(move || if call.is_sharing_screen.get() { i18n.t("share-stop") } else { i18n.t("share-start") })
-          on_press=move || {
-            if call.is_sharing_screen.get_untracked() {
-              call.set_screen_share(false);
-            } else {
-              // What to share comes from the system picker; the options come first.
-              effects_open.set(false);
-              call.is_camera_menu_open.set(false);
-              call.maybe_quality_menu.set(None);
-              call.is_audio_menu_open.set(false);
-              share_open.update(|open| *open = !*open);
-            }
+              {reactions()}
+              {camera_choice()}
+              {deafen()}
+              {extras()}
+            </MoreControls>
           }
-        />
-        </Show>
-        // Reactions and the raised hand reach everybody end-to-end encrypted (#2324, e2ee.md §8.5).
-        <ControlButton
-          is_active=reactions_open
-          popup=Signal::derive(move || Some(reactions_open.get()))
-          icon=IconName::Smile
-          label=Signal::derive(move || i18n.t("call-reactions"))
-          on_press=move || {
-            share_open.set(false);
-            effects_open.set(false);
-            call.is_camera_menu_open.set(false);
-            call.maybe_quality_menu.set(None);
-            call.is_audio_menu_open.set(false);
-            reactions_open.update(|open| *open = !*open);
+          .into_any()
+        } else {
+          view! {
+            {voice()}
+            {deafen()}
+            {camera()}
+            {camera_choice()}
+            {share()}
+            {reactions()}
+            {hand()}
+            {extras()}
           }
-        />
-        <ControlButton
-          is_active=Signal::derive(move || call.has_hand_raised.get())
-          icon=IconName::Hand
-          label=Signal::derive(move || if call.has_hand_raised.get() { i18n.t("call-hand-lower") } else { i18n.t("call-hand-raise") })
-          on_press=move || call.set_hand_raised(!call.has_hand_raised.get_untracked())
-        />
-        {has_effects.then(|| view! {
-          <ControlButton
-            is_active=Signal::derive(move || effects_open.get())
-            popup=Signal::derive(move || Some(effects_open.get()))
-            icon=IconName::Image
-            label=Signal::derive(move || i18n.t("call-effects"))
-            on_press=move || {
-              share_open.set(false);
-              call.is_camera_menu_open.set(false);
-              call.maybe_quality_menu.set(None);
-              call.is_audio_menu_open.set(false);
-              effects_open.update(|open| *open = !*open);
-            }
-          />
-        })}
-        <ControlButton
-          icon=Signal::derive(move || if call.layout.get() == CallLayout::Gallery { IconName::Spotlight } else { IconName::Grid })
-          label=Signal::derive(move || {
-            if call.layout.get() == CallLayout::Gallery { i18n.t("call-layout-speaker") } else { i18n.t("call-layout-gallery") }
-          })
-          on_press=move || {
-            call
-              .layout
-              .update(|layout| {
-                *layout = if *layout == CallLayout::Gallery { CallLayout::ActiveSpeaker } else { CallLayout::Gallery };
-              })
-          }
-        />
-        // A DM doesn't take more people: they go into a meeting room the call moves to.
-        <Show when=move || can_add_people.get() fallback=|| ()>
-          <ControlButton
-            icon=IconName::UserPlus
-            label=Signal::derive(move || i18n.t("call-add-people"))
-            on_press=move || state.overlay.set(Overlay::AddToCall(request.conversation))
-          />
-        </Show>
-        // Where the notetaker is no member yet, the button adds it first (e2ee.md §8.2). Who the
-        // policy keeps from asking it in sees it disabled, and a press says why (issue #1290).
-        <Show
-          when=move || {
-            notetaker.get().is_some_and(|notetaker| notetaker.can_invite || notetaker.maybe_refusal.is_some())
-              && !notetaker_invite.is_busy()
-          }
-          fallback=|| ()
-        >
-          <ControlButton
-            icon=IconName::Compose
-            label=Signal::derive(move || {
-              match notetaker.get().and_then(|notetaker| notetaker.maybe_refusal) {
-                Some(refusal) => i18n.t(notetaker_refusal_key(refusal)),
-                None => i18n.t("call-notetaker-add"),
-              }
-            })
-            is_disabled=Signal::derive(move || notetaker.get().is_some_and(|notetaker| notetaker.maybe_refusal.is_some()))
-            on_press=move || {
-              let Some(found) = notetaker.get_untracked() else {
-                return;
-              };
-              match found.maybe_refusal {
-                Some(refusal) => state.show_toast(i18n.t(notetaker_refusal_key(refusal))),
-                None => notetaker_invite.press(&found),
-              }
-            }
-          />
-        </Show>
-        // Recording (e2ee.md §8.3): where this app records and the verified policy allows the user.
-        // Where only the organization's recorder bot records (#2273), members see it disabled, and
-        // a press says why.
-        <Show when=move || recording.is_offered.get() || recording.is_bot_only.get() fallback=|| ()>
-          <ControlButton
-            is_active=recording.is_recording
-            is_disabled=Signal::derive(move || recording.is_bot_only.get() && !recording.is_offered.get())
-            icon=Signal::derive(move || if recording.is_recording.get() { IconName::Stop } else { IconName::Record })
-            label=Signal::derive(move || {
-              if recording.is_bot_only.get() && !recording.is_offered.get() {
-                return i18n.t("call-recording-bot-only");
-              }
-              i18n.t(if recording.is_recording.get() { "call-recording-stop" } else { "call-recording-start" })
-            })
-            on_press=move || {
-              if recording.is_bot_only.get_untracked() && !recording.is_offered.get_untracked() {
-                state.show_toast(i18n.t("call-recording-bot-only"));
-              } else {
-                recording.toggle();
-              }
-            }
-          />
-        </Show>
-        // Live captions, recognized on this device only (#215, e2ee.md §8.6): where the app
-        // captions calls and this computer runs the speech model.
-        <Show when=move || captions.is_offered.get() fallback=|| ()>
-          <ControlButton
-            is_active=captions.is_on
-            is_toggle=true
-            icon=IconName::Captions
-            label=Signal::derive(move || i18n.t("call-captions"))
-            on_press=move || captions.toggle()
-          />
-        </Show>
-        // A phone's control bar keeps to what a call needs.
-        <Show when=move || has_video_stats && !state.is_compact() fallback=|| ()>
-          <ControlButton
-            is_active=call.shows_video_stats
-            is_toggle=true
-            icon=IconName::Info
-            label=Signal::derive(move || i18n.t("stats-title"))
-            on_press=move || video_stats.toggle()
-          />
-        </Show>
-        <ControlButton
-          is_active=chat.is_open
-          icon=IconName::Chat
-          label=Signal::derive(move || match (chat.is_open.get(), chat.badge()) {
-            (true, _) => i18n.t("call-chat-hide"),
-            (false, 0) => i18n.t("call-chat-show"),
-            (false, unread) => i18n.t_count("call-chat-show-unread", unread as usize),
-          })
-          on_press=move || chat.toggle()
-        >
-          <CountBadge count=Signal::derive(move || chat.badge()) tone=Signal::derive(move || chat.badge_tone()) is_decorative=true maybe_cap=99 />
-        </ControlButton>
-        <ControlButton
-          icon=IconName::Minimize
-          label=Signal::derive(move || i18n.t("call-minimize"))
-          on_press=move || call.is_minimized.set(true)
-        />
+          .into_any()
+        }}
         // Hang-up: leaves. Hosts get an arrow beside it with "Leave" and "End for everyone…"
         // (#1930), like the microphone's device arrow.
         <div class="leave-split" class:has-menu=move || meeting_to_end.get().is_some()>
@@ -1300,6 +1367,77 @@ fn camera_option(
   }
 }
 
+/// A phone's bar has room for what a call needs all the time; the rest stands here, with its words.
+#[component]
+fn MoreControls(
+  /// The chat's unread messages, which the closed menu would hide.
+  badge: Signal<u32>,
+  tone: Signal<BadgeTone>,
+  children: ChildrenFn,
+) -> impl IntoView {
+  let i18n = use_i18n();
+  let is_open = RwSignal::new(false);
+  let trigger = NodeRef::<html::Button>::new();
+  let panel = NodeRef::<html::Div>::new();
+  let label = Signal::derive(move || match badge.get() {
+    0 => i18n.t("call-more-controls"),
+    unread => i18n.t_count("call-more-controls-unread", unread as usize),
+  });
+  let close = move || {
+    is_open.set(false);
+    if let Some(trigger) = trigger.get_untracked() {
+      drop(trigger.focus());
+    }
+  };
+  Effect::new(move |_| {
+    if is_open.get()
+      && let Some(panel) = panel.get()
+      && let Ok(Some(first)) = panel.query_selector("button")
+      && let Ok(first) = first.dyn_into::<web_sys::HtmlElement>()
+    {
+      drop(first.focus());
+    }
+  });
+  view! {
+    <div class="more-controls">
+      <button
+        type="button"
+        class="control-btn"
+        class:active=move || is_open.get()
+        node_ref=trigger
+        aria-label=label
+        title=label
+        aria-expanded=move || is_open.get().to_string()
+        aria-controls="more-controls"
+        on:click=move |_| is_open.update(|open| *open = !*open)
+      >
+        <Icon name=IconName::More />
+        <CountBadge count=badge tone=tone is_decorative=true maybe_cap=99 />
+      </button>
+      <Show when=move || is_open.get() fallback=|| ()>
+        <PopoverBackdrop on_close=Callback::new(move |()| is_open.set(false)) popover=panel />
+        // A pressed control closes the menu (its click bubbles up here).
+        <div
+          class="more-controls-panel"
+          id="more-controls"
+          role="group"
+          aria-label=move || i18n.t("call-more-controls")
+          node_ref=panel
+          on:keydown=move |ev| {
+            if ev.key() == "Escape" {
+              ev.stop_propagation();
+              close();
+            }
+          }
+          on:click=move |_| close()
+        >
+          {children()}
+        </div>
+      </Show>
+    </div>
+  }
+}
+
 #[component]
 fn ControlButton(
   #[prop(into)] icon: Signal<IconName>,
@@ -1337,6 +1475,7 @@ fn ControlButton(
       on:click=move |_| on_press()
     >
       <Icon name=icon />
+      <span class="control-label" aria-hidden="true">{move || label.get()}</span>
       {children.map(|children| children())}
     </button>
   }
