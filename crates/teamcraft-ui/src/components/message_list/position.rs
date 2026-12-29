@@ -267,10 +267,53 @@ mod tests {
       }
     }
 
+    /// A browser that scrolls smoothly sends one event per frame, the first a few pixels up. The
+    /// wheel itself is over by then: only the events tell.
+    #[test]
+    fn a_smooth_scroll_up_from_the_newest_message_stays_with_the_reader() {
+      let mut position = FollowingNewest.after_user_scroll(ScrollDirection::Up, || true);
+      let mut last_top = 1_000.0;
+      for top in [997.0, 990.0, 950.0, 880.0] {
+        position = position.after_scroll(step(top, last_top), || false);
+        assert_eq!(position, ReadingAtRow, "at {top}");
+        last_top = top;
+      }
+      for top in [960.0, 991.0] {
+        position = position.after_scroll(step(top, last_top), || false);
+        assert_eq!(position, ReadingAtRow, "at {top}");
+        last_top = top;
+      }
+      assert_eq!(
+        position.after_scroll(step(993.0, last_top), || false),
+        FollowingNewest
+      );
+    }
+
+    /// The opposite: whoever is at the bottom keeps following, whatever moves the list there.
+    #[test]
+    fn a_list_at_the_bottom_keeps_following() {
+      for (top, last_top) in [
+        (1_000.0, 1_000.0),
+        (1_000.0, 900.0),
+        (1_000.0, 1_040.0),
+        (996.0, 1_000.0),
+      ] {
+        assert_eq!(
+          FollowingNewest.after_scroll(step(top, last_top), || false),
+          FollowingNewest
+        );
+      }
+    }
+
     #[test]
     fn a_jump_that_ends_at_the_bottom_follows() {
       assert_eq!(ListPosition::arrived(STICK_THRESHOLD_PX), FollowingNewest);
       assert_eq!(ListPosition::arrived(STICK_THRESHOLD_PX + 0.1), ReadingAtRow);
+    }
+
+    /// A scroll event of a list that ends at 1,000 px, not by scrollbar or keys.
+    fn step(top: f64, last_top: f64) -> ScrollEvent {
+      scroll(top, last_top, 1_000.0 - top, false)
     }
   }
 
