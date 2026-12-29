@@ -281,7 +281,7 @@ meetings-when = Wann
 
 ## Einladungen aus dem eigenen Mailprogramm (docs/meetings.md)
 meetings-send-myself = Einladungen selbst per E-Mail versenden
-meetings-send-myself-hint = TeamCraft verschickt dann keine Einladungen. Versand über „Per E-Mail senden“ in des Meetings; Antworten kommen in dein Postfach.
+meetings-send-myself-hint = TeamCraft verschickt dann keine Einladungen. Versand über „Per E-Mail senden“ im Meeting; Antworten kommen in dein Postfach.
 meetings-own-mail = Einladung aus deinem Mailprogramm
 meetings-own-mail-to = Senden an
 meetings-own-mail-all = Alle per E-Mail Eingeladenen

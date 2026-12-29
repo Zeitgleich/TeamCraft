@@ -929,4 +929,4 @@ settings-calendar-zone-unknown = Diese Zeitzone ist unbekannt. Verwende einen Na
 calendar-connect-entry = Kalender-App verbinden …
 
 # Other words people search the settings by, as word:word on the page, separated by spaces.
-settings-search-synonyms = bereich:space besprechung:meeting arbeitsbereich:workspace gespräch:unterhaltung channel:kanal benutzer:person
+settings-search-synonyms = bereich:space besprechung:meeting arbeitsbereich:workspace gespräch:unterhaltung channel:kanal nutzer:person benutzer:person
