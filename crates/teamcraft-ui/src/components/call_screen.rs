@@ -1,8 +1,6 @@
 use std::cell::Cell;
 
-use leptos::html;
 use leptos::prelude::*;
-use leptos::wasm_bindgen::JsCast;
 
 use teamcraft_client_api::meeting_hosts::{MeetingRole, tile_role};
 use teamcraft_proto::VideoTrackKind;
@@ -31,7 +29,6 @@ use crate::components::count_badge::{BadgeTone, CountBadge};
 use crate::components::icons::{Icon, IconName};
 use crate::components::share_preview::OwnSharePreview;
 use crate::components::share_stage::use_strip_placement;
-use crate::components::sheet::PopoverBackdrop;
 use crate::components::tab_list::{on_radio_keys, roving_tabindex};
 use crate::components::video_quality::VideoQualityMenu;
 use crate::components::video_stats::{VideoStatsHub, VideoStatsOverlay};
@@ -1378,26 +1375,10 @@ fn MoreControls(
 ) -> impl IntoView {
   let i18n = use_i18n();
   let is_open = RwSignal::new(false);
-  let trigger = NodeRef::<html::Button>::new();
-  let panel = NodeRef::<html::Div>::new();
+  let trigger = NodeRef::<leptos::html::Button>::new();
   let label = Signal::derive(move || match badge.get() {
     0 => i18n.t("call-more-controls"),
     unread => i18n.t_count("call-more-controls-unread", unread as usize),
-  });
-  let close = move || {
-    is_open.set(false);
-    if let Some(trigger) = trigger.get_untracked() {
-      drop(trigger.focus());
-    }
-  };
-  Effect::new(move |_| {
-    if is_open.get()
-      && let Some(panel) = panel.get()
-      && let Ok(Some(first)) = panel.query_selector("button")
-      && let Ok(first) = first.dyn_into::<web_sys::HtmlElement>()
-    {
-      drop(first.focus());
-    }
   });
   view! {
     <div class="more-controls">
@@ -1409,31 +1390,33 @@ fn MoreControls(
         aria-label=label
         title=label
         aria-expanded=move || is_open.get().to_string()
-        aria-controls="more-controls"
+        aria-haspopup="dialog"
         on:click=move |_| is_open.update(|open| *open = !*open)
       >
         <Icon name=IconName::More />
         <CountBadge count=badge tone=tone is_decorative=true maybe_cap=99 />
       </button>
       <Show when=move || is_open.get() fallback=|| ()>
-        <PopoverBackdrop on_close=Callback::new(move |()| is_open.set(false)) popover=panel />
-        // A pressed control closes the menu (its click bubbles up here).
-        <div
+        <CallPopover
           class="more-controls-panel"
-          id="more-controls"
-          role="group"
-          aria-label=move || i18n.t("call-more-controls")
-          node_ref=panel
-          on:keydown=move |ev| {
-            if ev.key() == "Escape" {
-              ev.stop_propagation();
-              close();
-            }
-          }
-          on:click=move |_| close()
+          labelled_by="more-controls-title"
+          on_close=Callback::new(move |()| is_open.set(false))
         >
-          {children()}
-        </div>
+          <h2 id="more-controls-title" class="visually-hidden">{move || i18n.t("call-more-controls")}</h2>
+          // A pressed control closes the menu. The focus goes to the menu's button first: what the
+          // control opens gives it back there, not to a control that is gone.
+          <div
+            class="more-controls-list"
+            on:click:capture=move |_| {
+              if let Some(trigger) = trigger.get_untracked() {
+                drop(trigger.focus());
+              }
+            }
+            on:click=move |_| is_open.set(false)
+          >
+            {children()}
+          </div>
+        </CallPopover>
       </Show>
     </div>
   }
