@@ -117,6 +117,10 @@
   gap: var(--space-1);
 }
 
+.person-card-badges > .badge {
+  margin: 0;
+}
+
 .person-card-badges:empty {
   display: none;
 }
