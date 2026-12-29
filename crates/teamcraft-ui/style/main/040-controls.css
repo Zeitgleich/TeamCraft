@@ -109,6 +109,11 @@ input[type="file"]::file-selector-button {
   border-color: var(--accent-strong);
 }
 
+/* A button that can't be pressed looks like it, everywhere; one that is busy shows its spinner. */
+.btn:disabled:not([aria-busy="true"]) {
+  opacity: 0.45;
+}
+
 .btn-quiet {
   border-color: transparent;
   color: var(--danger);

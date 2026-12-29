@@ -356,6 +356,14 @@
   display: none;
 }
 
+/* The narrowest phones: search and the huddle move into "…", so the name keeps its room.
+   `NARROW_PHONE_MAX_PX` (viewport.rs) says from when on the menu lists them. */
+@media (max-width: 375px) {
+  :root[data-layout="compact"] .channel-header .header-actions > .narrow-in-menu {
+    display: none;
+  }
+}
+
 :root[data-layout="compact"] .header-title {
   min-width: 0;
   overflow: hidden;
