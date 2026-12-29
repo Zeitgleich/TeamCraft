@@ -1393,7 +1393,14 @@ fn MoreControls(
         title=label
         aria-expanded=move || is_open.get().to_string()
         aria-haspopup="dialog"
-        on:click=move |_| is_open.update(|open| *open = !*open)
+        on:click=move |_| {
+          // A click focuses the button in every engine but Safari; the popover gives the focus back
+          // to whatever had it when it opened.
+          if let Some(trigger) = trigger.get_untracked() {
+            drop(trigger.focus());
+          }
+          is_open.update(|open| *open = !*open);
+        }
       >
         <Icon name=IconName::More />
         <CountBadge count=badge tone=tone is_decorative=true maybe_cap=99 />

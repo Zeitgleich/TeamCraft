@@ -1613,6 +1613,20 @@
   font-size: var(--text-base);
 }
 
+.effects-popover .effect-group {
+  color: var(--call-muted);
+}
+
+/* Three in a row on a phone, so a name has room; a long one takes a second line. */
+:root[data-layout="compact"] .effects-popover .effect-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+:root[data-layout="compact"] .effects-popover .effect-name {
+  height: auto;
+  hyphens: auto;
+}
+
 .share-popover {
   width: min(380px, calc(100% - 32px));
   display: flex;
@@ -1901,7 +1915,7 @@
 
 .more-controls-list {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   gap: 4px;
 }
 
