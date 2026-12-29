@@ -1617,6 +1617,13 @@
   color: var(--call-muted);
 }
 
+/* What opens over a phone's call leaves its head in sight: the encryption and a recording. */
+:root[data-layout="compact"] .effects-popover,
+:root[data-layout="compact"] .more-controls-panel {
+  max-height: calc(100% - 164px);
+  overflow-y: auto;
+}
+
 /* Three in a row on a phone, so a name has room; a long one takes a second line. */
 :root[data-layout="compact"] .effects-popover .effect-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
