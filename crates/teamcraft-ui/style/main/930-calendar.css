@@ -185,9 +185,17 @@
 
   /* Both dates in full, also across the turn of the year. */
   :root[data-layout="compact"] .cal-range-btn {
-    padding-inline: var(--space-1);
+    padding-inline: 0;
+  }
+
+  :root[data-layout="compact"] .cal-range {
     font-size: var(--text-sm);
     letter-spacing: 0;
+  }
+
+  :root[data-layout="compact"] .cal-header .icon-btn {
+    width: 36px;
+    min-width: 36px;
   }
 }
 
