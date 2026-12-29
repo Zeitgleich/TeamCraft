@@ -165,6 +165,11 @@
   gap: var(--space-1);
 }
 
+/* A phone has no keys for them. */
+.sheet .menu-key {
+  display: none;
+}
+
 .cal-new-icon {
   padding-inline: var(--space-2);
 }
@@ -176,6 +181,13 @@
 
   .cal-range-btn > .icon {
     display: none;
+  }
+
+  /* Both dates in full, also across the turn of the year. */
+  :root[data-layout="compact"] .cal-range-btn {
+    padding-inline: var(--space-1);
+    font-size: var(--text-sm);
+    letter-spacing: 0;
   }
 }
 
