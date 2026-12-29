@@ -141,6 +141,44 @@
   }
 }
 
+/* A phone keeps one row: what doesn't fit is in the menu. */
+:root[data-layout="compact"] .cal-header {
+  flex-wrap: nowrap;
+  gap: 0;
+  padding: var(--space-1) var(--space-2);
+}
+
+:root[data-layout="compact"] .cal-header > .grow {
+  display: block;
+}
+
+:root[data-layout="compact"] .cal-nav {
+  flex: 0 1 auto;
+}
+
+:root[data-layout="compact"] .cal-nav > .menu-anchor {
+  min-width: 0;
+}
+
+:root[data-layout="compact"] .cal-actions {
+  flex: none;
+  gap: var(--space-1);
+}
+
+.cal-new-icon {
+  padding-inline: var(--space-2);
+}
+
+@container cal (max-width: 350px) {
+  :root[data-layout="compact"] .cal-actions {
+    gap: 0;
+  }
+
+  .cal-range-btn > .icon {
+    display: none;
+  }
+}
+
 @media (hover: hover) {
   .cal-range-btn:hover {
     background: var(--field-bg-hover);
