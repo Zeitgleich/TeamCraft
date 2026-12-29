@@ -1,6 +1,7 @@
 package de.zeitgleich.teamcraft.ui.screens
 
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalView
 import android.view.accessibility.AccessibilityManager
 import android.os.SystemClock
@@ -1523,7 +1524,12 @@ private fun Bubble(
   // The list has no bubble: the text sits on the feed in the others' colours, mine included.
   val colors = if (look.isList) bubbleColors(isMine = false).withContainer(Color.Transparent) else bubbleColors(isMine)
   val corners = bubbleCorners(isMine, entry.isContinuation, entry.isGroupEnd)
-  val shape = RoundedCornerShape(corners.topStart, corners.topEnd, corners.bottomEnd, corners.bottomStart)
+  // Without a bubble there is no corner to round: it would cut the first and last letters.
+  val shape = if (look.isList) {
+    RectangleShape
+  } else {
+    RoundedCornerShape(corners.topStart, corners.topEnd, corners.bottomEnd, corners.bottomStart)
+  }
   val files = maybeExtras?.files.orEmpty()
   // A picture going up whose thumbnail isn't made yet still takes its place in the album, so the
   // message doesn't show file rows until the thumbnails come.
