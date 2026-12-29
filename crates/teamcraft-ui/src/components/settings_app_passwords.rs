@@ -129,10 +129,10 @@ fn AppPasswordItem(hub: CalendarAccessHub, token: CalendarAccessResponse) -> imp
   };
   view! {
     <li class="set-device" aria-labelledby=labelled_by>
-      <Icon name=if is_link { IconName::Link } else { IconName::Key } />
-      <div class="grow">
-        <strong id=label_id translate="no">{token.name}</strong>
-        <p class="muted-text small">
+      <span class="set-device-icon" aria-hidden="true"><Icon name=if is_link { IconName::Link } else { IconName::Key } /></span>
+      <div class="set-device-text">
+        <span class="set-device-name" id=label_id translate="no">{token.name}</span>
+        <span class="set-row-hint">
           {move || i18n.t(kind_key)}
           " · "
           {move || if is_all_shared {
@@ -144,15 +144,23 @@ fn AppPasswordItem(hub: CalendarAccessHub, token: CalendarAccessResponse) -> imp
             let names = calendars();
             (!is_all_shared && !names.is_empty()).then(|| view! { <span translate="no">{format!(": {names}")}</span> })
           }}
-        </p>
-        <p class="muted-text small">
+        </span>
+        <span class="set-row-hint">
           {move || i18n.t_with("settings-app-passwords-created", &[("when", &format_date(created, locale()))])}
           " · "
           {move || match maybe_last_used {
             Some(at) => i18n.t_with("settings-app-passwords-last-used", &[("when", &format_relative(at, now_ms(), locale()))]),
             None => i18n.t("settings-app-passwords-never-used"),
           }}
-        </p>
+        </span>
+      </div>
+      <div class="set-device-actions">
+        <Show when=move || !is_confirming.get() fallback=|| ()>
+          <button type="button" class="btn btn-small btn-danger-quiet" on:click=move |_| is_confirming.set(true)>
+            {move || i18n.t("settings-app-passwords-revoke")}
+          </button>
+        </Show>
+      </div>
         <Show when=move || is_confirming.get() fallback=|| ()>
           <div class="set-confirm" role="alertdialog" aria-labelledby=format!("app-password-revoke-{id}")>
             <p id=format!("app-password-revoke-{id}")>{
@@ -167,12 +175,6 @@ fn AppPasswordItem(hub: CalendarAccessHub, token: CalendarAccessResponse) -> imp
             </div>
           </div>
         </Show>
-      </div>
-      <Show when=move || !is_confirming.get() fallback=|| ()>
-        <button type="button" class="btn btn-small btn-danger-quiet" on:click=move |_| is_confirming.set(true)>
-          {move || i18n.t("settings-app-passwords-revoke")}
-        </button>
-      </Show>
     </li>
   }
 }
