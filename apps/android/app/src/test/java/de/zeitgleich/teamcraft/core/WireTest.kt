@@ -126,10 +126,10 @@ class WireTest {
        "former_users":[{"id":"3","username":"bea","display_name":"Bea Former","is_deactivated":true},
                        {"id":"4","username":"","display_name":"Deleted user","is_deactivated":true,"is_deleted":true}]}
       """,
-    ).namingDeletedUsers("Gelöschter Nutzer")
+    ).namingDeletedUsers("Gelöschte Person")
     assertEquals(listOf("2"), snapshot.users.map { it.id })
     assertEquals("Bea Former", snapshot.name("3"))
-    assertEquals("Gelöschter Nutzer", snapshot.name("4"))
+    assertEquals("Gelöschte Person", snapshot.name("4"))
     assertEquals("", snapshot.user("4")?.username)
     assertFalse(snapshot.user("3")!!.isOffered)
     assertTrue(snapshot.user("2")!!.isOffered)

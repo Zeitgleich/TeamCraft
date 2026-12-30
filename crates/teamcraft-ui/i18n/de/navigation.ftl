@@ -21,7 +21,7 @@ rail-activity-tip = Erwähnungen, Antworten in Threads, denen du folgst, und Rea
 rail-activity-unread = Aktivität, { $count } ungelesen
 rail-activity-mentions = Aktivität, { $count } ungelesen, auch Erwähnungen
 rail-files = Dateien
-rail-files-tip = Alle Dateien und Bilder, die mit dir geteilt wurden, nach Art und nach Bereich
+rail-files-tip = Alle Dateien und Bilder, die mit dir geteilt wurden, nach Art und nach Space
 chats-title = Chats
 chats-filter = Chats filtern
 home-filters = Anzeigen
@@ -175,8 +175,8 @@ activity-mentioned = { $name } hat dich in { $channel } erwähnt
 activity-reacted = { $name } hat mit { $emoji } auf deine Nachricht in { $channel } reagiert
 activity-replied = { $name } hat in einem Thread in { $channel } geantwortet
 
-# Bereiche: Kanäle verschieben, stummschalten, Suche im Bereich, gruppierte Seitenleiste, Aufbewahrung
-sidebar-all-spaces = Alle Bereiche
+# Spaces: Kanäle verschieben, stummschalten, Suche im Space, gruppierte Seitenleiste, Aufbewahrung
+sidebar-all-spaces = Alle Spaces
 
 ## Daily-use improvements (docs/ux-backlog.md)
 sidebar-mark-all-read = Alle als gelesen markieren
@@ -214,7 +214,7 @@ focus-30-minutes = Für 30 Minuten
 
 # Dateien-Ansicht und Einrichtungs-Checkliste (Issue #301)
 sidebar-shortcuts = Schnellzugriffe
-setup-title = Arbeitsbereich einrichten
+setup-title = Workspace einrichten
 setup-progress = { $done } von { $total }
 setup-dismiss = Checkliste ausblenden
 setup-picture = Profilbild hinzufügen
@@ -305,5 +305,5 @@ conversation-preview-empty = Noch nichts zu zeigen. Öffne die Unterhaltung, um 
 
 ## The calendar's place in the rail (its other texts load with it: calendar.ftl)
 rail-calendar = Kalender
-rail-calendar-tip = Deine Termine, Besprechungen und Aufgaben und die Teamkalender deiner Bereiche
+rail-calendar-tip = Deine Termine, Meetings und Aufgaben und die Teamkalender deiner Spaces
 calendar-title = Kalender

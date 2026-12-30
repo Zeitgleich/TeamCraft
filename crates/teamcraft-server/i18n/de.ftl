@@ -1,6 +1,6 @@
 # TeamCraft-Server – Deutsch
 # Mails, die der Server selbst schreibt: Erinnerungen an Kalendereinträge per E-Mail (docs/calendar.md §8.2).
-# Datum, Uhrzeit und der Besprechungsblock kommen aus den gemeinsamen Mailtexten (teamcraft-client-api/i18n/mail).
+# Datum, Uhrzeit und der Meeting-Block kommen aus den gemeinsamen Mailtexten (teamcraft-client-api/i18n/mail).
 
 ## Betreff
 reminder-subject-timed = Erinnerung: { $title } um { $time } am { $date }

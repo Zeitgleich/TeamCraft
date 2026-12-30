@@ -753,15 +753,15 @@ mod tests {
       data.method = InvitationMethod::Cancel;
       let body = data.plain_body(None);
       assert!(body.starts_with(
-        "Diese Besprechung wurde abgesagt.\n\nSprint review\nDonnerstag, 5. November 2026, 10:30–11:30 (Europe/Berlin)\nOrganisator: Olive Organizer\n"
+        "Dieses Meeting wurde abgesagt.\n\nSprint review\nDonnerstag, 5. November 2026, 10:30–11:30 (Europe/Berlin)\nOrganisator: Olive Organizer\n"
       ), "{body}");
-      assert!(body.contains("TeamCraft-Besprechung\nJetzt teilnehmen: https://"));
-      assert!(body.contains("Besprechungsoptionen: https://chat.example.com/meeting/42"));
+      assert!(body.contains("TeamCraft-Meeting\nJetzt teilnehmen: https://"));
+      assert!(body.contains("Meeting-Optionen: https://chat.example.com/meeting/42"));
       assert_eq!(data.subject(), "Abgesagt: Sprint review");
       let html = data.html_body(None);
       assert!(html.contains("<html lang=\"de\">") && html.contains(">Jetzt teilnehmen</a>"));
       let ics = unfold(&data.to_ics());
-      assert!(ics.contains("LOCATION;LANGUAGE=de:TeamCraft-Besprechung"));
+      assert!(ics.contains("LOCATION;LANGUAGE=de:TeamCraft-Meeting"));
     }
 
     #[test]

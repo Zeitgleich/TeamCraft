@@ -80,7 +80,7 @@ call-participants = { $count ->
     [one] { $count } Person
    *[other] { $count } Personen
   }
-call-elapsed = Gesprächsdauer { $time }
+call-elapsed = Anrufdauer { $time }
 call-encrypted = Ende-zu-Ende-verschlüsselt
 call-encrypted-detail = Nur Personen in diesem Anruf können ihn sehen und hören. Vergleiche den Code zur Kontrolle.
 call-verification-code = Code { $code }
@@ -352,13 +352,13 @@ calls-status-sounds-all = Meine und die Verbindungen anderer
 calls-status-sounds-own-only = Nur meine Verbindung
 calls-status-sounds-off = Aus
 calls-presence-sounds = Töne beim Kommen und Gehen
-calls-presence-sounds-hint = Kurze, leise Töne, wenn in Anrufen und Besprechungen jemand dazukommt oder geht. Deine anderen Geräte und Aufzeichnungs- oder Protokoll-Bots machen keine. Nur du hörst sie.
+calls-presence-sounds-hint = Kurze, leise Töne, wenn in Anrufen und Meetings jemand dazukommt oder geht. Deine anderen Geräte und Aufzeichnungs- oder Protokoll-Bots machen keine. Nur du hörst sie.
 calls-presence-answered = Anruf angenommen
 calls-presence-answered-hint = Wenn die angerufene Person abnimmt.
 calls-presence-joined = Jemand kommt dazu
 calls-presence-left = Jemand geht
 calls-presence-lobby = Jemand wartet in der Lobby
-calls-presence-lobby-hint = In Besprechungen, die du leitest.
+calls-presence-lobby-hint = In Meetings, die du leitest.
 calls-presence-volume = Lautstärke
 calls-presence-limit = Töne in großen Anrufen
 calls-presence-limit-hint = Größere Anrufe bleiben still.
@@ -389,7 +389,7 @@ call-connecting = Verbindung wird hergestellt …
 call-getting-ready = Anruf wird vorbereitet …
 call-retry-join = Erneut versuchen
 call-reconnecting = Verbindung unterbrochen, wird wiederhergestellt …
-call-limited-network = Eingeschränktes Netzwerk, die Gesprächsqualität kann geringer sein
+call-limited-network = Eingeschränktes Netzwerk, die Anrufqualität kann geringer sein
 call-device-busy = Dein Computer ist ausgelastet: Videoqualität reduziert
 call-video-held-for-voice = Schwache Verbindung: dein Video ist pausiert
 call-video-yielded-for-voice = Schwache Verbindung: eingehendes Video pausiert

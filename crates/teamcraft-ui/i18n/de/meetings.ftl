@@ -56,7 +56,7 @@ meetings-visit-failed = Das Meeting konnte nicht geöffnet werden. Prüfe den Li
 meetings-lobby = Wartet auf Einlass
 meetings-admit = Einlassen
 meetings-guest-device-pending = Das Gerät des Gasts richtet gerade die Verschlüsselung ein
-meetings-member-unconfirmed = Noch nicht als Mitglied bestätigt. Lade die Person stattdessen zur Besprechung ein.
+meetings-member-unconfirmed = Noch nicht als Mitglied bestätigt. Lade die Person stattdessen zum Meeting ein.
 meetings-deny = Abweisen
 meetings-error = Meetings konnten nicht aktualisiert werden: { $detail }
 schedule-title = Meeting planen
@@ -205,8 +205,8 @@ meetings-guest-code-hint = Der Gast sieht denselben Code auf seinem Bildschirm. 
 meetings-organizer-code = Gastcode:
 meetings-joined-by-link = { $name } ist mit dem Meeting-Link beigetreten
 meetings-remove-joined = Entfernen
-meetings-visit-from-outside = Ein Link möchte eine Besprechung öffnen. Bist du noch nicht dabei, bittet das Öffnen die Hosts, dich einzulassen.
-meetings-visit-open = Besprechung öffnen
+meetings-visit-from-outside = Ein Link möchte ein Meeting öffnen. Bist du noch nicht dabei, bittet das Öffnen die Hosts, dich einzulassen.
+meetings-visit-open = Meeting öffnen
 
 # Meetings-Seite: Ansichten, Jetzt / Als Nächstes, Antworten, Zeilen (#956)
 meetings-views = Meetings anzeigen
@@ -281,7 +281,7 @@ meetings-when = Wann
 
 ## Einladungen aus dem eigenen Mailprogramm (docs/meetings.md)
 meetings-send-myself = Einladungen selbst per E-Mail versenden
-meetings-send-myself-hint = TeamCraft verschickt dann keine Einladungen. Versand über „Per E-Mail senden“ in der Besprechung; Antworten kommen in dein Postfach.
+meetings-send-myself-hint = TeamCraft verschickt dann keine Einladungen. Versand über „Per E-Mail senden“ im Meeting; Antworten kommen in dein Postfach.
 meetings-own-mail = Einladung aus deinem Mailprogramm
 meetings-own-mail-to = Senden an
 meetings-own-mail-all = Alle per E-Mail Eingeladenen
