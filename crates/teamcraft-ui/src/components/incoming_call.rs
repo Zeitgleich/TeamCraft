@@ -77,7 +77,7 @@ pub fn IncomingCallDialog() -> impl IntoView {
           <Avatar user=caller size=AvatarSize::Large />
         </div>
         <div class="incoming-body">
-          <h2 id="incoming-title">{move || i18n.t("incoming-title")}</h2>
+          <h2 id="incoming-title" class="visually-hidden">{move || i18n.t("incoming-title")}</h2>
           <p id="incoming-text" aria-live="assertive" translate="no">
             {text}<span class="visually-hidden">" "{hint}</span>
           </p>

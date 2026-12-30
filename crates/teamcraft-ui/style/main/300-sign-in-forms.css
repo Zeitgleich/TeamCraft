@@ -650,7 +650,7 @@
 }
 
 .auth-organization {
-  margin: var(--space-1) 0 0;
+  margin: var(--space-6) 0 0;
   font-size: var(--text-xs);
   letter-spacing: var(--tracking-xs);
   text-align: center;

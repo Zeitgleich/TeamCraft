@@ -162,7 +162,12 @@
   min-width: 0;
 }
 
+/* A badge that doesn't fit beside the title goes below it, at the title's edge. */
 .step-point-text strong {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--space-2);
   font-weight: var(--weight-semibold);
 }
 
@@ -213,14 +218,12 @@
 
 .step-badge {
   display: inline-block;
-  margin-inline-start: var(--space-2);
   padding: 1px var(--space-2);
   border-radius: var(--radius-pill);
   background: var(--accent-soft);
   color: var(--accent);
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
-  vertical-align: 2px;
 }
 
 .step-numbered {

@@ -168,7 +168,7 @@ activity-thread-new = { $count ->
    *[other] { $count } new replies in { $channel }, in a thread you follow
   }
 activity-thread-quiet = A thread you follow in { $channel }
-activity-place-title = While you were away
+activity-place-title = Nothing selected
 activity-place-body = Choose an entry on the left to open it here: mentions of you, replies in threads you follow and reactions to your messages.
 activity-unread-mark = Unread
 activity-mentioned = { $name } mentioned you in { $channel }

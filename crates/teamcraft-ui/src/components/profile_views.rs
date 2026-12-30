@@ -331,6 +331,7 @@ fn SharedPlacesList(shared: SharedPlaces) -> impl IntoView {
                     <button type="button" class="profile-channel" on:click=move |_| { state.close_overlay(); state.open_conversation(id); }>
                       <Icon name=icon />
                       <span translate="no">{channel.name}</span>
+                      {channel.maybe_space_name.map(|space| view! { <span class="muted-text" translate="no">{space}</span> })}
                     </button>
                   </li>
                 }
@@ -389,18 +390,32 @@ pub struct SharedChannel {
   pub id: ConversationId,
   pub name: String,
   pub kind: ConversationKind,
+  /// Its space, when another shared channel has the same name.
+  pub maybe_space_name: Option<String>,
 }
 
 /// The channels among `channels` that have `user` as a member, and the spaces they are in.
 pub fn shared_places(spaces: &[Space], channels: &[Conversation], user: UserId) -> SharedPlaces {
-  let mut shared: Vec<SharedChannel> = channels
+  let found: Vec<&Conversation> = channels
     .iter()
     .filter(|channel| matches!(channel.kind, ConversationKind::Public | ConversationKind::Private))
     .filter(|channel| channel.member_ids.contains(&user))
+    .collect();
+  let is_name_shared =
+    |channel: &Conversation| found.iter().filter(|other| other.name == channel.name).count() > 1;
+  let space_name = |channel: &Conversation| {
+    spaces
+      .iter()
+      .find(|space| channel.maybe_space == Some(space.id))
+      .map(|space| space.name.clone())
+  };
+  let mut shared: Vec<SharedChannel> = found
+    .iter()
     .map(|channel| SharedChannel {
       id: channel.id,
       name: channel.name.clone(),
       kind: channel.kind,
+      maybe_space_name: is_name_shared(channel).then(|| space_name(channel)).flatten(),
     })
     .collect();
   shared.sort_by_key(|channel| channel.name.to_lowercase());
@@ -475,6 +490,31 @@ mod tests {
     assert_eq!(names, ["Design", "random"]);
     let space_names: Vec<&str> = shared.spaces.iter().map(|(_, name)| name.as_str()).collect();
     assert_eq!(space_names, ["Alpha", "Zeta"]);
+  }
+
+  #[test]
+  fn shared_channels_of_one_name_say_their_space() {
+    let (me, other) = (id_from_raw::<UserId>(1), id_from_raw::<UserId>(2));
+    let spaces = [space(10, "Project A"), space(11, "Project B")];
+    let channels = [
+      channel(20, Some(10), "general", ConversationKind::Public, &[me, other]),
+      channel(21, Some(11), "general", ConversationKind::Public, &[me, other]),
+      channel(22, Some(10), "design", ConversationKind::Public, &[me, other]),
+    ];
+    let shared = shared_places(&spaces, &channels, other);
+    let labels: Vec<(&str, Option<&str>)> = shared
+      .channels
+      .iter()
+      .map(|channel| (channel.name.as_str(), channel.maybe_space_name.as_deref()))
+      .collect();
+    assert_eq!(
+      labels,
+      [
+        ("design", None),
+        ("general", Some("Project A")),
+        ("general", Some("Project B")),
+      ]
+    );
   }
 
   #[test]

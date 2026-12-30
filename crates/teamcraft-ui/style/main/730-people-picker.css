@@ -195,7 +195,7 @@
 }
 
 .chats-filter {
-  margin: 0 12px 6px;
+  margin: var(--space-2) 12px 6px;
 }
 
 .chats-filter .input {

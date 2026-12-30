@@ -3,6 +3,10 @@
 .browse-list, .category-list { list-style: none; margin: .5rem 0; padding: 0; }
 .browse-row, .category-row { display: flex; align-items: center; gap: .5rem; padding: .4rem 0; border-bottom: 1px solid var(--border); }
 .browse-text { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+/* A badge is as wide as its word. */
+.browse-text > .badge { align-self: flex-start; }
+.browse-text > .browse-name { display: inline-flex; align-items: center; gap: var(--space-1); }
+.modal #browse-filter { width: 100%; max-width: none; }
 .browse-topic { color: var(--text-muted); font-size: var(--text-xs); letter-spacing: var(--tracking-xs); }
 .inline-form { display: flex; gap: .5rem; }
 .inline-form .input { flex: 1; min-width: 0; }

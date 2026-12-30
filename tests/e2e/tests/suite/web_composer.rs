@@ -232,7 +232,7 @@ async fn a_thread_has_its_own_composer(
       peer.thread_texts(channel, thread) == ["for the thread"]
     })
     .await;
-  click_selector(page, ".thread-panel .panel-header .icon-btn").await;
+  click_selector(page, ".thread-panel .panel-header .icon-btn:last-child").await;
   wait_until(page, &format!("!document.querySelector('{THREAD_EDITOR}')")).await;
   clear(page).await;
 }

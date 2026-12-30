@@ -168,7 +168,7 @@ activity-thread-new = { $count ->
    *[other] { $count } neue Antworten in { $channel }, in einem Thread, dem du folgst
   }
 activity-thread-quiet = Thread in { $channel }, dem du folgst
-activity-place-title = Während du weg warst
+activity-place-title = Kein Eintrag ausgewählt
 activity-place-body = Wähle links einen Eintrag, um ihn hier zu öffnen: Erwähnungen, Antworten in Threads, denen du folgst, und Reaktionen auf deine Nachrichten.
 activity-unread-mark = Ungelesen
 activity-mentioned = { $name } hat dich in { $channel } erwähnt
