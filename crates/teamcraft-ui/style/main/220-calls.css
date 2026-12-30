@@ -1613,6 +1613,27 @@
   font-size: var(--text-base);
 }
 
+.effects-popover .effect-group {
+  color: var(--call-muted);
+}
+
+/* What opens over a phone's call leaves its head in sight: the encryption and a recording. */
+:root[data-layout="compact"] .effects-popover,
+:root[data-layout="compact"] .more-controls-panel {
+  max-height: calc(100% - 164px);
+  overflow-y: auto;
+}
+
+/* Three in a row on a phone, so a name has room; a long one takes a second line. */
+:root[data-layout="compact"] .effects-popover .effect-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+:root[data-layout="compact"] .effects-popover .effect-name {
+  height: auto;
+  hyphens: auto;
+}
+
 .share-popover {
   width: min(380px, calc(100% - 32px));
   display: flex;
@@ -1814,6 +1835,121 @@
   color: var(--call-notice-text);
   font-size: var(--text-xs);
   white-space: nowrap;
+}
+
+/* The words of a control: its label for screen readers and its tooltip, seen only in the menu. */
+.control-label {
+  display: none;
+}
+
+/* A phone: the title and the time share the first line, the encryption has the second one. */
+:root[data-layout="compact"] .call-header {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px 10px;
+  padding: 8px 12px;
+}
+
+:root[data-layout="compact"] .call-heading {
+  flex: 1 0 100%;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+:root[data-layout="compact"] .call-heading h1 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-layout="compact"] .call-meta {
+  flex: none;
+}
+
+:root[data-layout="compact"] .e2ee-pill {
+  gap: 6px;
+  padding-inline: 10px;
+  font-size: var(--text-xs);
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+/* And one row of controls: microphone, camera, screen, hand, the menu and the hang-up. */
+:root[data-layout="compact"] .call-controls {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 10px 12px 14px;
+}
+
+:root[data-layout="compact"] .leave-split {
+  margin-left: 0;
+}
+
+:root[data-layout="compact"] .leave-btn {
+  justify-content: center;
+  min-width: 46px;
+  padding: 0 13px;
+}
+
+/* The hang-up is its red button and its icon; the word stays for screen readers. */
+:root[data-layout="compact"] .leave-btn > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.more-controls-panel {
+  position: absolute;
+  right: 12px;
+  bottom: 80px;
+  left: 12px;
+  z-index: 3;
+  padding: 8px;
+  border-radius: var(--radius-lg);
+  background: #161d2a;
+  box-shadow: var(--shadow);
+}
+
+.more-controls-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 4px;
+}
+
+.more-controls-panel .control-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  min-height: 46px;
+  padding: 6px 12px;
+  border-radius: var(--radius);
+  text-align: start;
+}
+
+.more-controls-panel .control-btn .icon {
+  flex: none;
+}
+
+.more-controls-panel .control-label {
+  display: block;
+  min-width: 0;
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.more-controls-panel .control-btn .badge-count {
+  position: static;
+  margin-inline-start: auto;
 }
 
 /* Short windows (#1801): a laptop window next to a document, a phone on its side. The header,

@@ -25,6 +25,8 @@ const MAX_PICTURE_BYTES: u64 = 8 * 1024 * 1024;
 const CUSTOM_SLUG_PREFIX: &str = "custom-";
 /// How many photos the compact picker shows: one row of the grid. The chosen one is among them.
 const COMPACT_PHOTOS: usize = 4;
+/// Marks in a translated name where it may break; never read out.
+const SOFT_HYPHEN: char = '\u{AD}';
 /// Gives each picker's grid an element id of its own (the toggle button points at it).
 static NEXT_GRID: AtomicU32 = AtomicU32::new(0);
 
@@ -259,6 +261,11 @@ fn EffectTile(
       }
     }
   };
+  // The name as a word: some screen readers stop at a soft hyphen.
+  let spoken_name = {
+    let name_view = name_view.clone();
+    move || name_view().replace(SOFT_HYPHEN, "")
+  };
   let delete = maybe_image.map(|image| {
     let name = image.name.clone();
     let id: BackgroundId = image.id;
@@ -285,6 +292,7 @@ fn EffectTile(
         type="button"
         class="effect-tile"
         role="radio"
+        aria-label=spoken_name
         id=format!("effect-{}", effect_slug(option))
         aria-checked=move || (effect.get() == option).to_string()
         tabindex=move || if effect.get() == option { "0" } else { "-1" }
@@ -425,7 +433,7 @@ fn focus_effect_tile(option: BackgroundEffect) {
 mod tests {
   use super::*;
   use crate::calls::BackgroundPreset;
-  use crate::i18n::{Locale, joined_source};
+  use crate::i18n::{I18n, Locale, joined_source};
 
   #[test]
   fn slugs_round_trip_for_every_option() {
@@ -524,6 +532,14 @@ mod tests {
         assert!(lang.lines().any(|line| line.starts_with(&key)), "missing {key}");
       }
     }
+  }
+
+  /// A long German name says where it breaks; the mark is one character, not the escape's text.
+  #[test]
+  fn a_long_name_says_where_it_breaks() {
+    let i18n = I18n::new(Locale::De);
+    let name = i18n.t("effect-meeting-room");
+    assert_eq!(name, format!("Bespre{SOFT_HYPHEN}chungs{SOFT_HYPHEN}raum"));
   }
 
   fn photo(index: usize) -> BackgroundEffect {
