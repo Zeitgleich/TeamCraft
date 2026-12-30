@@ -17,6 +17,8 @@ use crate::web::{
 
 /// Phones the layout is checked on: an iPhone 15 and a Pixel 8 Pro class device, both ways round.
 const PHONES: [(i64, i64); 4] = [(390, 844), (844, 390), (412, 915), (915, 412)];
+/// The narrowest phone the layout is made for.
+const NARROW_PHONE: (i64, i64) = (320, 640);
 /// A tablet in landscape and in portrait: wide enough for the sidebar, but a finger is the pointer.
 const TABLETS: [(i64, i64); 2] = [(1024, 768), (820, 1180)];
 const WAIT: Duration = Duration::from_secs(30);
@@ -42,6 +44,7 @@ async fn the_web_client_shows_one_pane_at_a_time_on_phones() {
         emulate_phone(&page, phone).await;
         check_phone(&page, phone).await;
       }
+      check_narrow_header(&page).await;
     })
     .await;
   rig.finish().await;
@@ -180,6 +183,24 @@ async fn check_phone(page: &Page, (width, height): (i64, i64)) {
     .await
     .unwrap();
   wait_for_gone(page, ".modal-switcher").await;
+}
+
+/// The narrowest phones: the name keeps its room, and what gave way is in the header's menu.
+async fn check_narrow_header(page: &Page) {
+  emulate_phone(page, NARROW_PHONE).await;
+  open_test_channel(page).await;
+  assert_header_fits(page, "320x640").await;
+  page
+    .evaluate("document.querySelector('.conversation-more > button').click()")
+    .await
+    .unwrap();
+  wait_for_element(page, ".sheet .menu-item").await;
+  let first = eval_string(
+    page,
+    "document.querySelector('.sheet .menu-item').innerText.trim()",
+  )
+  .await;
+  assert_eq!(first, "Search messages");
 }
 
 /// A conversation on a tablet: not the phone layout, yet 44px targets because the pointer is coarse.

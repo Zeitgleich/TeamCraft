@@ -64,6 +64,8 @@
 .source-picture-actions .field-error { flex-basis: 100%; margin: 0; }
 .plain-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .plain-fieldset:disabled { opacity: .7; }
+/* The group is faded as a whole already. */
+.plain-fieldset:disabled .btn { opacity: 1; }
 .radio-explained { align-items: flex-start; }
 .radio-explained > span { display: flex; flex-direction: column; gap: 2px; }
 .input-small { width: auto; padding: 2px 8px; font-size: var(--text-sm); }

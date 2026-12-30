@@ -28,6 +28,7 @@ use crate::keys::{SEARCH_IN_CONVERSATION, shortcut_text};
 use crate::model::{Conversation, ConversationId, ConversationKind, MembershipIssue, UserId};
 use crate::prefs::MuteFor;
 use crate::state::{AppState, Overlay, SidePanel, use_app_state};
+use crate::viewport::is_narrow_phone;
 
 /// How long after a DM's welcome wait ran out its banner is read again (the backend's clock).
 const DM_SETUP_EXPIRY_MARGIN_MS: u64 = 500;
@@ -757,7 +758,7 @@ fn ChannelHeader(
           <ConversationBell conversation=conversation />
         </Show>
         <button
-          class="header-btn compact-keep"
+          class="header-btn compact-keep narrow-in-menu"
           aria-label=search_label
           title=search_label
           on:click=move |_| state.open_scoped_switcher()
@@ -861,7 +862,7 @@ fn ChannelTabs(tab: RwSignal<ChannelTab>, tabs: &'static [ChannelTab]) -> impl I
 
 /// The "…" of a narrow conversation header (a phone, a half-screen window, a tablet; #365): what
 /// the wider header shows as its own buttons (Files, add people, pins, members, settings,
-/// favorite) as a menu.
+/// favorite) as a menu. On the narrowest phones search and the huddle too.
 #[component]
 fn ConversationMore(
   conversation: ConversationId,
@@ -881,6 +882,8 @@ fn ConversationMore(
       && access.can_add_members()
   };
   let is_member = !is_meeting_guest_page();
+  let has_huddle =
+    move || is_member && info.with(|maybe| maybe.as_ref().is_some_and(|conv| can_huddle(state, conv)));
   let choose = move |action: fn(AppState, ConversationId, RwSignal<ChannelTab>)| {
     is_open.set(false);
     action(state, conversation, tab);
@@ -904,6 +907,24 @@ fn ConversationMore(
           label=Signal::derive(move || i18n.t("conversation-more"))
           on_close=Callback::new(move |()| is_open.set(false))
         >
+          {is_narrow_phone().then(|| view! {
+            <button type="button" class="menu-item" role="menuitem" on:click=move |_| choose(|state, _, _| state.open_scoped_switcher())>
+              <Icon name=IconName::Search />
+              {move || i18n.t("search-input-label")}
+            </button>
+            <Show when=has_huddle fallback=|| ()>
+              <button
+                type="button"
+                class="menu-item"
+                role="menuitem"
+                disabled=move || state.call.phase.get() != CallPhase::Idle
+                on:click=move |_| choose(|state, conversation, _| start_huddle(state, conversation))
+              >
+                <Icon name=IconName::Headphones />
+                {move || i18n.t("huddle-start")}
+              </button>
+            </Show>
+          })}
           <button type="button" class="menu-item" role="menuitem" on:click=move |_| choose(|_, _, tab| {
             tab.update(|tab| *tab = if *tab == ChannelTab::Files { ChannelTab::Messages } else { ChannelTab::Files });
           })>
@@ -1016,16 +1037,7 @@ fn CallButtons(conversation: ConversationId, info: Memo<Option<Conversation>>) -
   // Without call support (an old browser, a second tab) the buttons still show and say why.
   let has_calls = state.read(|backend| backend.has_calls());
   let is_callable = move || kind().is_some_and(|kind| kind != ConversationKind::Integration);
-  // A meeting chat's call is the meeting's call, never a huddle (#1932).
-  let is_channel = move || {
-    has_calls
-      && info.with(|maybe| {
-        maybe.as_ref().is_some_and(|conv| {
-          matches!(conv.kind, ConversationKind::Public | ConversationKind::Private)
-            && !crate::meetings::is_meeting_chat(conv)
-        })
-      })
-  };
+  let has_huddle = move || info.with(|maybe| maybe.as_ref().is_some_and(|conv| can_huddle(state, conv)));
   let is_busy = move || call.phase.get() != CallPhase::Idle;
   let start = move |with_video: bool| {
     if has_calls {
@@ -1061,22 +1073,37 @@ fn CallButtons(conversation: ConversationId, info: Memo<Option<Conversation>>) -
       >
         <Icon name=IconName::Video />
       </button>
-      <Show when=is_channel fallback=|| ()>
+      <Show when=has_huddle fallback=|| ()>
         <button
-          class="icon-btn"
+          class="icon-btn narrow-in-menu"
           disabled=is_busy
           aria-label=move || i18n.t("huddle-start")
           title=move || i18n.t("huddle-start")
-          on:click=move |_| {
-            call.is_camera_on.set(false);
-            call.join(CallRequest { conversation, kind: CallKind::Huddle });
-          }
+          on:click=move |_| start_huddle(state, conversation)
         >
           <Icon name=IconName::Headphones />
         </button>
       </Show>
     </Show>
   }
+}
+
+/// Whether the conversation has a drop-in huddle: a channel, where calls work. A meeting chat's call
+/// is the meeting's call, never a huddle (#1932).
+fn can_huddle(state: AppState, conversation: &Conversation) -> bool {
+  matches!(
+    conversation.kind,
+    ConversationKind::Public | ConversationKind::Private
+  ) && !crate::meetings::is_meeting_chat(conversation)
+    && state.read(|backend| backend.has_calls())
+}
+
+fn start_huddle(state: AppState, conversation: ConversationId) {
+  state.call.is_camera_on.set(false);
+  state.call.join(CallRequest {
+    conversation,
+    kind: CallKind::Huddle,
+  });
 }
 
 /// "Seen by …" for the newest message of mine, when a group DM member has read it. Receipts are

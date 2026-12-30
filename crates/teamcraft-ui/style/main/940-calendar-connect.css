@@ -273,10 +273,6 @@
   border-radius: var(--control-radius);
 }
 
-.cal-share-line .btn:disabled {
-  opacity: 0.45;
-}
-
 /* Hairlines between people, none under the last one. */
 .cal-share-person:last-child {
   border-bottom: 0;

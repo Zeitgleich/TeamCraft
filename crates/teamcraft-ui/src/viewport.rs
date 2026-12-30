@@ -15,6 +15,9 @@ pub const COMPACT_BELOW_PX: u32 = 768;
 pub const COMPACT_BELOW_HEIGHT_PX: u32 = 500;
 /// Below this width the sidebar shows but side panels lie over the conversation.
 pub const MEDIUM_BELOW_PX: u32 = 1100;
+/// Up to this width a conversation's header has no room for all of its buttons beside the name; its
+/// "…" lists search and the huddle then (`690-compact.css` hides the buttons at the same width).
+pub const NARROW_PHONE_MAX_PX: u32 = 375;
 /// A visual viewport at least this much shorter than the layout has the keyboard below it; less is
 /// browser chrome or the home indicator (#663).
 const KEYBOARD_MIN_HEIGHT_PX: f64 = 120.0;
@@ -211,6 +214,18 @@ pub fn watch_layout(layout: RwSignal<Layout>) {
 pub fn is_touch_primary() -> bool {
   web_sys::window()
     .and_then(|window| window.match_media("(pointer: coarse)").ok().flatten())
+    .is_some_and(|query| query.matches())
+}
+
+/// Whether the window is as narrow as the smallest phones ([`NARROW_PHONE_MAX_PX`]).
+pub fn is_narrow_phone() -> bool {
+  web_sys::window()
+    .and_then(|window| {
+      window
+        .match_media(&format!("(max-width: {NARROW_PHONE_MAX_PX}px)"))
+        .ok()
+        .flatten()
+    })
     .is_some_and(|query| query.matches())
 }
 
