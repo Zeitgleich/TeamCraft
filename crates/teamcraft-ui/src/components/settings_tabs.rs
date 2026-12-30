@@ -1101,18 +1101,18 @@ pub fn HelpSection() -> impl IntoView {
   });
   view! {
     <SettingsCard heading="settings-help-app">
-      <SettingRow label="settings-help-version" live_hint=Signal::derive(move || format!("TeamCraft {version}"))>
+      <SettingRow label="settings-help-version" live_hint=Signal::derive(move || format!("TeamCraft {version}"))>""</SettingRow>
+      <SettingRow label="settings-help-server" live_hint=server_hint>
         <button type="button" class="btn btn-small" id=row_id("settings-help-copy-debug") on:click=copy_debug>
           <Icon name=IconName::Copy />
           <span>{move || i18n.t("settings-help-copy-debug")}</span>
         </button>
       </SettingRow>
-      <SettingRow label="settings-help-server" live_hint=server_hint>""</SettingRow>
       <p class="set-note">{move || i18n.t("settings-help-copy-debug-hint")}</p>
     </SettingsCard>
     <HelpLinks />
     {tauri::is_available().then(|| view! { <div class="set-card" id=row_id("settings-updates")><UpdatesSection /></div> })}
-    <div class="set-card set-about" id=row_id("about-title")><AboutSection /></div>
+    <AboutSection />
     {demo_tools()}
   }
 }

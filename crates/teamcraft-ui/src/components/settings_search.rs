@@ -208,6 +208,7 @@ mod tests {
   #[test]
   fn every_entry_has_an_element_to_jump_to() {
     let sources = [
+      include_str!("bundle_banner.rs"),
       include_str!("settings_account.rs"),
       include_str!("settings_app_passwords.rs"),
       include_str!("settings_calendar.rs"),

@@ -80,6 +80,16 @@
   pointer-events: none;
 }
 
+/* The same field on a page (the keyboard shortcuts), in line with the cards below it. */
+.set-search.is-on-page {
+  padding: 0;
+}
+
+.set-search.is-on-page .set-search-icon {
+  left: 9px;
+  transform: translateY(-50%);
+}
+
 .set-nav-list {
   flex: 1;
   min-height: 0;
@@ -226,16 +236,11 @@
 }
 
 .set-rows,
-.set-card > .set-row,
-.set-about {
+.set-card > .set-row {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface);
   overflow: hidden;
-}
-
-.set-about {
-  padding: var(--space-1) var(--space-4) var(--space-4);
 }
 
 /* What a card holds besides rows gets the rows' inner spacing. */
@@ -245,6 +250,8 @@
 .set-rows > .set-empty,
 .set-rows > .set-note,
 .set-rows > p,
+.set-rows > .shortcut-table,
+.set-rows > .set-notices,
 .set-rows > .effect-grid {
   margin: 0;
   padding: var(--space-3) var(--space-4);
@@ -543,6 +550,7 @@
 }
 
 .set-profile-name {
+  margin: 0;
   font-size: var(--text-2xl);
   letter-spacing: -0.015em;
   line-height: 1.2;
@@ -966,6 +974,11 @@
   color: var(--away);
 }
 
+/* Beside several lines the icon stands at the first ones, not in the middle of them. */
+.set-status-icon {
+  align-self: flex-start;
+}
+
 .set-status-text {
   flex: 1;
   min-width: 0;
@@ -1119,6 +1132,8 @@
 
 .set-theme-check {
   display: none;
+  align-self: flex-start;
+  margin-top: 2px;
   color: var(--accent);
 }
 

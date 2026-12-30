@@ -82,7 +82,7 @@ pub fn SettingsModal() -> impl IntoView {
               autocomplete="off"
               aria-label=move || i18n.t("settings-search")
               aria-controls="settings-nav-list"
-              placeholder=move || i18n.t("settings-search")
+              placeholder=move || i18n.t("search-placeholder")
               data-autofocus=is_list_page.get_untracked().then_some("")
               prop:value=move || query.get()
               on:input=move |ev| query.set(event_target_value(&ev))

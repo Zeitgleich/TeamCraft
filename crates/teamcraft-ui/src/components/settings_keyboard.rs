@@ -33,7 +33,8 @@ pub fn KeyboardSection() -> impl IntoView {
       .collect::<Vec<_>>()
   };
   view! {
-    <div class="set-row is-field" id=row_id("shortcuts-title")>
+    <div class="set-search is-on-page" id=row_id("shortcuts-title")>
+      <Icon name=IconName::Search class="set-search-icon" />
       <input
         type="search"
         class="input"
@@ -56,7 +57,9 @@ pub fn KeyboardSection() -> impl IntoView {
           view! {
             <section class="set-card">
               <h3 class="set-card-title">{move || i18n.t(heading)}</h3>
-              <ShortcutTable rows=group.rows />
+              <div class="set-rows">
+                <ShortcutTable rows=group.rows />
+              </div>
             </section>
           }
         })
