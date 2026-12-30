@@ -28,6 +28,7 @@ use crate::components::recovery_kit_setup::{
   KitCheckStep, KitFilePicker, KitSaveStep, SecondaryAction, new_kit_key,
 };
 use crate::components::security_ui::QrImage;
+use crate::components::technical_details::TechnicalDetails;
 use crate::feedback::failure_message;
 use crate::form_errors::focus_first_invalid;
 use crate::i18n::{I18n, use_i18n};
@@ -663,7 +664,7 @@ fn LinkThisDevice(device_name: String, control: SessionControl, on_back: Callbac
           <p class="field-error" role="alert">
             {move || if is_known { failure_message(i18n, &failure) } else { i18n.t("link-new-failed") }}
           </p>
-          {(!is_known).then(|| view! { <p class="small mono" translate="no">{message.clone()}</p> })}
+          {(!is_known).then(|| view! { <TechnicalDetails text=message.clone() /> })}
           <div class="step-actions">
             <button type="button" class="btn btn-primary" on:click=move |_| start()>{move || i18n.t("link-new-retry")}</button>
           </div>

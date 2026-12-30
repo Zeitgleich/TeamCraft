@@ -347,6 +347,21 @@
   padding-left: var(--space-4);
 }
 
+/* A page's title keeps the first line; the switch between its parts goes below it. */
+:root[data-layout="compact"] .page-view .panel-header:has(> .segmented) {
+  flex-wrap: wrap;
+  padding-bottom: var(--space-2);
+}
+
+:root[data-layout="compact"] .page-view .panel-header > .segmented {
+  flex: 1 0 calc(100% - var(--space-3));
+  margin-left: var(--space-3);
+}
+
+:root[data-layout="compact"] .page-view .panel-header > .segmented button {
+  flex: 1 0 auto;
+}
+
 :root[data-layout="compact"] .panel-header:has(> .segmented:last-child) {
   padding-right: var(--space-4);
 }
@@ -558,6 +573,13 @@
   .step-actions
 ) > .btn:not(:only-child) {
   flex: 1 1 auto;
+}
+
+/* A choice beside its label is cut on a phone: the label goes above it. */
+:root[data-layout="compact"] .field.inline:has(> select) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
 }
 
 /* A notice's answers share the row below its text, its icon stands at the first line. */
@@ -797,7 +819,8 @@
 :root[data-layout="compact"] .admin-content {
   flex: 1;
   min-height: 0;
-  padding: var(--space-4) var(--space-3);
+  --page-end: var(--space-4);
+  padding: var(--space-4) var(--space-3) var(--page-end);
   overflow-y: auto;
 }
 

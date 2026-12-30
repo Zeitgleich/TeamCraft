@@ -63,6 +63,8 @@
   display: grid;
   gap: 8px;
 }
+/* A table takes the whole row; cards with a few figures share one. */
+.instance-card:has(.data-table) { grid-column: 1 / -1; }
 .instance-card h3 { display: flex; align-items: center; gap: 8px; font-size: var(--text-md); margin: 0; }
 /* A hint belongs to the field above it: close to that one, further from the next. */
 .instance-card > .field { margin-bottom: 0; }

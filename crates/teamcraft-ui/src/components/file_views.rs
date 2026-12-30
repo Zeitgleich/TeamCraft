@@ -44,9 +44,11 @@ use crate::components::icons::{Icon, IconName};
 use crate::components::lightbox::prefers_reduced_motion;
 use crate::components::lightbox_controls::small_still_frame;
 use crate::components::live_photo::{LiveBadge, LiveMotion, LiveVideo};
+use crate::components::menu_placement::use_menu_placement;
 use crate::components::message_actions::{copy_to_clipboard, reply_to_file};
+use crate::components::message_toolbar::{ToolbarHost, move_in_menu, use_first_item_focus};
 use crate::components::progress_ring::{LoadPhase, LoadRing, ProgressRing};
-use crate::components::sheet::PopoverBackdrop;
+use crate::components::sheet::{PopoverBackdrop, Sheet};
 use crate::components::sliding_indicator::SlidingIndicator;
 use crate::components::video_player::has_network_error;
 use crate::drag_out::FileDrag;
@@ -1472,6 +1474,7 @@ pub(crate) fn transfer_status(transfer: &FileTransfer, actions: FileActions) -> 
 /// The "…" menu of a file: share link, forward, save, the link to the message.
 #[component]
 pub(crate) fn FileMenu(actions: FileActions) -> impl IntoView {
+  let state = use_app_state();
   let i18n = use_i18n();
   let is_open = RwSignal::new(false);
   let trigger = NodeRef::<html::Button>::new();
@@ -1495,12 +1498,47 @@ pub(crate) fn FileMenu(actions: FileActions) -> impl IntoView {
     if ev.key() == "Escape" {
       ev.stop_propagation();
       close();
+    } else {
+      move_in_menu(&ev, menu);
     }
   };
   let item = move |run: fn(FileActions)| {
     move |_| {
       run(actions);
       close();
+    }
+  };
+  let label = Signal::derive(move || i18n.t("lightbox-more"));
+  let on_close = Callback::new(move |()| is_open.set(false));
+  let maybe_list = use_context::<ToolbarHost>().map(|host| host.container());
+  let placement = use_menu_placement(is_open.into(), trigger, menu, maybe_list);
+  let items = move || {
+    view! {
+      <button class="menu-item" role="menuitem" on:click=item(FileActions::download)>
+        <Icon name=IconName::Download />
+        <span class="menu-label">{move || i18n.t("file-download")}</span>
+      </button>
+      {actions.can_share.then(|| view! {
+        <button class="menu-item" role="menuitem" on:click=item(FileActions::share)>
+          <Icon name=IconName::Link />
+          <span class="menu-label">{move || i18n.t("file-share")}</span>
+        </button>
+      })}
+      <button class="menu-item" role="menuitem" on:click=item(FileActions::forward)>
+        <Icon name=IconName::Forward />
+        <span class="menu-label">{move || i18n.t(actions.forward_label())}</span>
+      </button>
+      <button class="menu-item" role="menuitem" on:click=item(FileActions::toggle_saved)>
+        <Icon name=IconName::Bookmark />
+        <span class="menu-label">
+          {move || if is_saved.get() { i18n.t("action-unsave") } else { i18n.t("action-save") }}
+        </span>
+      </button>
+      <div class="menu-sep" role="separator"></div>
+      <button class="menu-item" role="menuitem" on:click=item(FileActions::copy_message_link)>
+        <Icon name=IconName::Link />
+        <span class="menu-label">{move || i18n.t("lightbox-copy-link")}</span>
+      </button>
     }
   };
   view! {
@@ -1517,34 +1555,35 @@ pub(crate) fn FileMenu(actions: FileActions) -> impl IntoView {
         <Icon name=IconName::More />
       </button>
       <Show when=move || is_open.get() fallback=|| ()>
-        <PopoverBackdrop on_close=Callback::new(move |()| is_open.set(false)) popover=menu />
-        <div class="popover file-menu" role="menu" node_ref=menu aria-label=move || i18n.t("lightbox-more") on:keydown=on_keydown>
-          <button class="menu-item" role="menuitem" on:click=item(FileActions::download)>
-            <Icon name=IconName::Download />
-            <span class="menu-label">{move || i18n.t("file-download")}</span>
-          </button>
-          {actions.can_share.then(|| view! {
-            <button class="menu-item" role="menuitem" on:click=item(FileActions::share)>
-              <Icon name=IconName::Link />
-              <span class="menu-label">{move || i18n.t("file-share")}</span>
-            </button>
-          })}
-          <button class="menu-item" role="menuitem" on:click=item(FileActions::forward)>
-            <Icon name=IconName::Forward />
-            <span class="menu-label">{move || i18n.t(actions.forward_label())}</span>
-          </button>
-          <button class="menu-item" role="menuitem" on:click=item(FileActions::toggle_saved)>
-            <Icon name=IconName::Bookmark />
-            <span class="menu-label">
-              {move || if is_saved.get() { i18n.t("action-unsave") } else { i18n.t("action-save") }}
-            </span>
-          </button>
-          <div class="menu-sep" role="separator"></div>
-          <button class="menu-item" role="menuitem" on:click=item(FileActions::copy_message_link)>
-            <Icon name=IconName::Link />
-            <span class="menu-label">{move || i18n.t("lightbox-copy-link")}</span>
-          </button>
-        </div>
+        {if state.layout.get_untracked().is_compact() {
+          view! {
+            <Sheet role="menu" label=label on_close=on_close node_ref=menu on_keydown=Callback::new(on_keydown)>
+              {items()}
+            </Sheet>
+          }
+          .into_any()
+        } else {
+          // On a phone the sheet takes the focus itself.
+          use_first_item_focus(menu);
+          view! {
+            <PopoverBackdrop on_close=on_close popover=menu />
+            <div
+              class=move || format!("popover file-menu {}", placement.with(|placement| placement.side.class()))
+              style:position="fixed"
+              style:right=move || placement.with(|placement| placement.right.clone())
+              style:top=move || placement.with(|placement| placement.top.clone())
+              style:bottom=move || placement.with(|placement| placement.bottom.clone())
+              style:max-height=move || placement.with(|placement| placement.max_height.clone())
+              role="menu"
+              node_ref=menu
+              aria-label=label
+              on:keydown=on_keydown
+            >
+              {items()}
+            </div>
+          }
+          .into_any()
+        }}
       </Show>
     </div>
   }

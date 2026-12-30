@@ -128,6 +128,29 @@
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
+/* The name keeps the first line; what else there is to say about the person goes below it. */
+.person-text {
+  flex: 1;
+  display: grid;
+  min-width: 0;
+}
+
+.person-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.person-line .person-handle {
+  flex-shrink: 100;
+}
+
+.person-state {
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-xs);
+}
+
 .person-name {
   min-width: 0;
   overflow: hidden;

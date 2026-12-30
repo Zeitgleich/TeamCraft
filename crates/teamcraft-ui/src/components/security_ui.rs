@@ -10,6 +10,7 @@ use crate::auth::tauri;
 use crate::clock::now_ms;
 use crate::components::icons::{Icon, IconName};
 use crate::components::modal::Modal;
+use crate::components::technical_details::TechnicalDetails;
 use crate::device_link_page::{self, PageCode};
 use crate::feedback::failure_message;
 use crate::i18n::use_i18n;
@@ -465,7 +466,7 @@ fn ApproveLinkDialog() -> impl IntoView {
               <p class="field-error" role="alert">
                 {move || if is_known { failure_message(i18n, &failure) } else { i18n.t("approve-link-failed") }}
               </p>
-              {(!is_known).then(|| view! { <p class="small mono" translate="no">{message.clone()}</p> })}
+              {(!is_known).then(|| view! { <TechnicalDetails text=message.clone() /> })}
               {if is_this_device {
                 // The page's code is used up: a new try starts in the app, with a fresh one.
                 view! {
@@ -553,7 +554,7 @@ fn DemoLinkDialog() -> impl IntoView {
           {move || i18n.t("link-simulate")}
         </button>
         <span class="grow"></span>
-        <button class="btn btn-primary" data-autofocus on:click=move |_| state.close_overlay()>
+        <button class="btn" class:btn-primary=move || is_linked.get() data-autofocus on:click=move |_| state.close_overlay()>
           {move || if is_linked.get() { i18n.t("close") } else { i18n.t("cancel") }}
         </button>
       </footer>
@@ -682,7 +683,33 @@ pub fn VerifyContactDialog(user: UserId) -> impl IntoView {
     .map(|found| found.display_name)
     .unwrap_or_default();
   let verification = Memo::new(move |_| state.read(|backend| backend.contact_verification(user)));
+  // Once verified there is nothing left to do here: closing is the main button, taking it back isn't.
+  let is_verified = move || verification.with(|verification| verification.is_verified);
   let title_name = name.clone();
+  let close = view! {
+    <button class="btn" class:btn-primary=is_verified data-autofocus=is_verified on:click=move |_| state.close_overlay()>
+      {move || i18n.t("close")}
+    </button>
+  };
+  let mark = view! {
+    <button
+      class="btn"
+      class:btn-primary=move || !is_verified()
+      data-autofocus=move || !is_verified()
+      on:click=move |_| {
+        let is_verified = verification.get_untracked().is_verified;
+        state.write(|backend| backend.set_contact_verified(user, !is_verified));
+      }
+    >
+      {move || if is_verified() { i18n.t("contact-unmark") } else { i18n.t("key-mark-verified") }}
+    </button>
+  };
+  // The main button is the last one. The order is the one at opening: a press never moves the buttons.
+  let buttons = if verification.get_untracked().is_verified {
+    (mark, close).into_any()
+  } else {
+    (close, mark).into_any()
+  };
 
   view! {
     <Modal labelled_by="verify-contact-title" class="modal-small">
@@ -704,17 +731,7 @@ pub fn VerifyContactDialog(user: UserId) -> impl IntoView {
       </div>
       <footer class="modal-foot">
         <span class="grow"></span>
-        <button class="btn" on:click=move |_| state.close_overlay()>{move || i18n.t("close")}</button>
-        <button
-          class="btn btn-primary"
-          data-autofocus
-          on:click=move |_| {
-            let is_verified = verification.get_untracked().is_verified;
-            state.write(|backend| backend.set_contact_verified(user, !is_verified));
-          }
-        >
-          {move || if verification.get().is_verified { i18n.t("contact-unmark") } else { i18n.t("key-mark-verified") }}
-        </button>
+        {buttons}
       </footer>
     </Modal>
   }
