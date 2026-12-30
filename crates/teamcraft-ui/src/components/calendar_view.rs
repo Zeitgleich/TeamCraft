@@ -36,7 +36,7 @@ use crate::components::compact_back::CompactBack;
 use crate::components::icons::{Icon, IconName};
 use crate::components::link_menu::{focus_first_item_when_open, menu_keydown};
 use crate::components::meetings_view::start_meeting_now;
-use crate::components::sheet::PopoverBackdrop;
+use crate::components::sheet::{PopoverBackdrop, Sheet};
 use crate::i18n::{I18n, use_i18n};
 use crate::meetings::MeetingsHub;
 use crate::reactive::use_interval_while_visible;
@@ -430,19 +430,38 @@ fn CalendarHeader(shown: Memo<ShownDays>) -> impl IntoView {
   };
   let (back_key, on_key) = match_step_keys();
   let can_meet = !is_guest(state);
-  view! {
-    <header class="panel-header cal-header">
-      <CompactBack />
+  let is_compact = Memo::new(move |_| state.layout.get().is_compact());
+  let steps = move || {
+    view! {
+      <button type="button" class="icon-btn" aria-label=move || i18n.t(back_key) title=move || i18n.t(back_key) on:click=move |_| step(false)>
+        <Icon name=IconName::ChevronLeft />
+      </button>
+      <button type="button" class="icon-btn" aria-label=move || i18n.t(on_key) title=move || i18n.t(on_key) on:click=move |_| step(true)>
+        <Icon name=IconName::ChevronRight />
+      </button>
+    }
+  };
+  // A phone has one row: the range, its arrows, a new event, and everything else in the menu.
+  let compact = move || {
+    view! {
+      <div class="cal-nav">
+        <RangePicker title=title short_title=short_title tiny_title=tiny_title />
+      </div>
+      <span class="grow"></span>
+      <div class="cal-actions">
+        {steps()}
+        <NewEventButton />
+        <CompactMenu can_meet=can_meet />
+      </div>
+    }
+  };
+  let wide = move || {
+    view! {
       <div class="cal-nav">
         <button type="button" class="btn" on:click=move |_| ctx.anchor.set(ctx.today()) title=move || i18n.t("calendar-today-tip")>
           {move || i18n.t("calendar-today")}
         </button>
-        <button type="button" class="icon-btn" aria-label=move || i18n.t(back_key) title=move || i18n.t(back_key) on:click=move |_| step(false)>
-          <Icon name=IconName::ChevronLeft />
-        </button>
-        <button type="button" class="icon-btn" aria-label=move || i18n.t(on_key) title=move || i18n.t(on_key) on:click=move |_| step(true)>
-          <Icon name=IconName::ChevronRight />
-        </button>
+        {steps()}
         <RangePicker title=title short_title=short_title tiny_title=tiny_title />
       </div>
       <span class="grow"></span>
@@ -464,7 +483,124 @@ fn CalendarHeader(shown: Memo<ShownDays>) -> impl IntoView {
         </Show>
         <NewMenu />
       </div>
+    }
+  };
+  view! {
+    <header class="panel-header cal-header">
+      <CompactBack />
+      {move || if is_compact.get() { compact().into_any() } else { wide().into_any() }}
     </header>
+  }
+}
+
+/// What the header of a phone has no room for: today, the views, tasks and the ways to meet.
+#[component]
+fn CompactMenu(can_meet: bool) -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let ctx = expect_context::<CalendarCtx>();
+  let is_open = RwSignal::new(false);
+  let is_join_open = RwSignal::new(false);
+  let is_starting = RwSignal::new(false);
+  let trigger = NodeRef::<html::Button>::new();
+  let menu = NodeRef::<html::Div>::new();
+  let maybe_hub = use_context::<MeetingsHub>().filter(|_| can_meet);
+  let can_write = Memo::new(move |_| ctx.default_calendar().is_some());
+  let label = Signal::derive(move || i18n.t("calendar-more-options"));
+  let close = move || {
+    is_open.set(false);
+    if let Some(trigger) = trigger.get_untracked() {
+      drop(trigger.focus());
+    }
+  };
+  let item = move |icon: IconName, key: &'static str, run: Callback<()>| {
+    view! {
+      <button
+        type="button"
+        class="menu-item"
+        role="menuitem"
+        on:click=move |_| {
+          close();
+          run.run(());
+        }
+      >
+        <Icon name=icon />
+        <span class="menu-label">{move || i18n.t(key)}</span>
+      </button>
+    }
+  };
+  let new_entry = move |kind: EntryKindView, is_meeting: bool| {
+    Callback::new(move |()| open_new(state, ctx, kind, is_meeting))
+  };
+  let items = move || {
+    view! {
+      {item(IconName::Clock, "calendar-today", Callback::new(move |()| ctx.anchor.set(ctx.today())))}
+      <div class="menu-sep" role="separator"></div>
+      <ViewItems on_choice=Callback::new(move |()| close()) />
+      <div class="menu-sep" role="separator"></div>
+      {move || can_write.get().then(|| view! {
+        {maybe_hub.is_some().then(|| item(IconName::Video, "calendar-new-meeting", new_entry(EntryKindView::Event, true)))}
+        {item(IconName::Plus, "calendar-new-task", new_entry(EntryKindView::Task, false))}
+      })}
+      {maybe_hub.map(|hub| item(
+        IconName::Video,
+        "meetings-start-now",
+        Callback::new(move |()| {
+          if !is_starting.get_untracked() {
+            start_meeting_now(state, hub, None, is_starting);
+          }
+        }),
+      ))}
+      {can_meet.then(|| item(IconName::Link, "calendar-join-link", Callback::new(move |()| is_join_open.set(true))))}
+      <button
+        type="button"
+        class="menu-item"
+        role="menuitemcheckbox"
+        aria-checked=move || ctx.is_tasks_open.get().to_string()
+        on:click=move |_| {
+          close();
+          ctx.is_tasks_open.update(|open| *open = !*open);
+        }
+      >
+        <Icon name=IconName::List />
+        <span class="menu-label">{move || i18n.t("calendar-tasks")}</span>
+        <span class="menu-check">{move || ctx.is_tasks_open.get().then(|| view! { <Icon name=IconName::Check /> })}</span>
+      </button>
+    }
+  };
+  view! {
+    <button
+      type="button"
+      class="icon-btn"
+      node_ref=trigger
+      aria-haspopup="menu"
+      aria-expanded=move || is_open.get().to_string()
+      aria-label=label
+      title=label
+      on:click=move |_| is_open.update(|open| *open = !*open)
+    >
+      <Icon name=IconName::More />
+    </button>
+    <Show when=move || is_open.get() fallback=|| ()>
+      <Sheet
+        role="menu"
+        label=label
+        on_close=Callback::new(move |()| is_open.set(false))
+        node_ref=menu
+        on_keydown=Callback::new(move |ev| menu_keydown(ev, menu, is_open, trigger))
+      >
+        {items()}
+      </Sheet>
+    </Show>
+    <Show when=move || is_join_open.get() fallback=|| ()>
+      <Sheet
+        class="cal-join-popover"
+        label=Signal::derive(move || i18n.t("calendar-join-link"))
+        on_close=Callback::new(move |()| is_join_open.set(false))
+      >
+        <JoinForm is_open=is_join_open />
+      </Sheet>
+    </Show>
   }
 }
 
@@ -624,37 +760,49 @@ fn ViewMenu() -> impl IntoView {
           aria-label=move || i18n.t("calendar-view-tip")
           on:keydown=move |ev| menu_keydown(ev, menu, is_open, trigger)
         >
-          {CalendarViewKind::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(index, kind)| {
-              let is_current = move || ctx.kind.get() == kind;
-              view! {
-                <button
-                  type="button"
-                  class="menu-item"
-                  role="menuitemradio"
-                  aria-checked=move || is_current().to_string()
-                  aria-keyshortcuts=(index + 1).to_string()
-                  on:click=move |_| {
-                    set_view(ctx, kind);
-                    is_open.set(false);
-                    if let Some(trigger) = trigger.get_untracked() {
-                      drop(trigger.focus());
-                    }
-                  }
-                >
-                  <span class="menu-check">{move || is_current().then(|| view! { <Icon name=IconName::Check /> })}</span>
-                  <Icon name=view_icon(kind) />
-                  <span class="menu-label">{move || i18n.t(view_key(kind))}</span>
-                  <kbd class="menu-key">{(index + 1).to_string()}</kbd>
-                </button>
-              }
-            })
-            .collect_view()}
+          <ViewItems on_choice=Callback::new(move |()| {
+            is_open.set(false);
+            if let Some(trigger) = trigger.get_untracked() {
+              drop(trigger.focus());
+            }
+          }) />
         </div>
       </Show>
     </div>
+  }
+}
+
+/// The views as menu entries, with a check mark at the current one.
+#[component]
+fn ViewItems(on_choice: Callback<()>) -> impl IntoView {
+  let i18n = use_i18n();
+  let ctx = expect_context::<CalendarCtx>();
+  view! {
+    {CalendarViewKind::ALL
+      .into_iter()
+      .enumerate()
+      .map(|(index, kind)| {
+        let is_current = move || ctx.kind.get() == kind;
+        view! {
+          <button
+            type="button"
+            class="menu-item"
+            role="menuitemradio"
+            aria-checked=move || is_current().to_string()
+            aria-keyshortcuts=(index + 1).to_string()
+            on:click=move |_| {
+              set_view(ctx, kind);
+              on_choice.run(());
+            }
+          >
+            <span class="menu-check">{move || is_current().then(|| view! { <Icon name=IconName::Check /> })}</span>
+            <Icon name=view_icon(kind) />
+            <span class="menu-label">{move || i18n.t(view_key(kind))}</span>
+            <kbd class="menu-key">{(index + 1).to_string()}</kbd>
+          </button>
+        }
+      })
+      .collect_view()}
   }
 }
 
@@ -680,24 +828,9 @@ fn view_icon(kind: CalendarViewKind) -> IconName {
 /// "Join with a link or code": a meeting link pasted here goes the way of every meeting link.
 #[component]
 fn JoinByLink() -> impl IntoView {
-  let state = use_app_state();
   let i18n = use_i18n();
   let is_open = RwSignal::new(false);
-  let text = RwSignal::new(String::new());
-  let is_refused = RwSignal::new(false);
   let popover = NodeRef::<html::Div>::new();
-  let submit = move |ev: leptos::ev::SubmitEvent| {
-    ev.prevent_default();
-    match meeting_route(&text.get_untracked()) {
-      Some(route) => {
-        is_open.set(false);
-        text.set(String::new());
-        is_refused.set(false);
-        state.follow_route(route);
-      },
-      None => is_refused.set(true),
-    }
-  };
   view! {
     <div class="menu-anchor">
       <button
@@ -714,27 +847,49 @@ fn JoinByLink() -> impl IntoView {
       <Show when=move || is_open.get() fallback=|| ()>
         <PopoverBackdrop on_close=Callback::new(move |()| is_open.set(false)) popover=popover />
         <div class="popover cal-join-popover align-end" role="dialog" aria-label=move || i18n.t("calendar-join-link") node_ref=popover>
-          <form class="field" on:submit=submit>
-            <label for="cal-join-input">{move || i18n.t("calendar-join-label")}</label>
-            <input
-              id="cal-join-input"
-              class="input"
-              data-autofocus
-              autocomplete="off"
-              aria-invalid=move || is_refused.get().then_some("true")
-              aria-describedby=move || is_refused.get().then_some("cal-join-input-error")
-              prop:value=move || text.get()
-              on:input=move |ev| {
-                text.set(event_target_value(&ev));
-                is_refused.set(false);
-              }
-            />
-            <p class="field-error" id="cal-join-input-error">{move || is_refused.get().then(|| i18n.t("calendar-join-invalid"))}</p>
-            <button type="submit" class="btn btn-primary">{move || i18n.t("meetings-join")}</button>
-          </form>
+          <JoinForm is_open=is_open />
         </div>
       </Show>
     </div>
+  }
+}
+
+/// The field for the link or code; closes what it stands in once it goes there.
+#[component]
+fn JoinForm(is_open: RwSignal<bool>) -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let text = RwSignal::new(String::new());
+  let is_refused = RwSignal::new(false);
+  let submit = move |ev: leptos::ev::SubmitEvent| {
+    ev.prevent_default();
+    match meeting_route(&text.get_untracked()) {
+      Some(route) => {
+        is_open.set(false);
+        state.follow_route(route);
+      },
+      None => is_refused.set(true),
+    }
+  };
+  view! {
+    <form class="field" on:submit=submit>
+      <label for="cal-join-input">{move || i18n.t("calendar-join-label")}</label>
+      <input
+        id="cal-join-input"
+        class="input"
+        data-autofocus
+        autocomplete="off"
+        aria-invalid=move || is_refused.get().then_some("true")
+        aria-describedby=move || is_refused.get().then_some("cal-join-input-error")
+        prop:value=move || text.get()
+        on:input=move |ev| {
+          text.set(event_target_value(&ev));
+          is_refused.set(false);
+        }
+      />
+      <p class="field-error" id="cal-join-input-error">{move || is_refused.get().then(|| i18n.t("calendar-join-invalid"))}</p>
+      <button type="submit" class="btn btn-primary">{move || i18n.t("meetings-join")}</button>
+    </form>
   }
 }
 
@@ -771,6 +926,27 @@ fn MeetNow() -> impl IntoView {
         <span class="cal-label-wide">{move || i18n.t("meetings-start-now")}</span>
       </button>
     })}
+  }
+}
+
+/// New event as a single button; a phone has the other kinds in its menu.
+#[component]
+fn NewEventButton() -> impl IntoView {
+  let state = use_app_state();
+  let i18n = use_i18n();
+  let ctx = expect_context::<CalendarCtx>();
+  let can_write = Memo::new(move |_| ctx.default_calendar().is_some());
+  view! {
+    <button
+      type="button"
+      class="btn btn-primary cal-new-icon"
+      aria-label=move || i18n.t("calendar-new-event")
+      title=move || i18n.t("calendar-new-event")
+      prop:disabled=move || !can_write.get()
+      on:click=move |_| open_new(state, ctx, EntryKindView::Event, false)
+    >
+      <Icon name=IconName::Plus />
+    </button>
   }
 }
 
