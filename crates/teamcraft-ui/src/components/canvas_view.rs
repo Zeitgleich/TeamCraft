@@ -327,6 +327,14 @@ fn PageEditor(
     show_history.update(|open| *open = !*open);
   };
 
+  let history_label = Signal::derive(move || {
+    i18n.t(if show_history.get() {
+      "canvas-history-close"
+    } else {
+      "canvas-history"
+    })
+  });
+
   let has_blocks = move || canvas.blocks.with(|blocks| !blocks.is_empty());
   let active = Memo::new(move |_| canvas.active());
   let on_action = Callback::new(move |action: CanvasAction| canvas.run_action(action));
@@ -342,9 +350,12 @@ fn PageEditor(
           type="button"
           class="btn canvas-history-button"
           aria-pressed=move || show_history.get().to_string()
+          aria-label=history_label
+          title=history_label
           on:click=toggle_history
         >
-          {move || i18n.t(if show_history.get() { "canvas-history-close" } else { "canvas-history" })}
+          <Icon name=IconName::Clock />
+          <span class="canvas-history-label">{history_label}</span>
         </button>
         {move || canvas.link_target.get().map(|target| view! { <LinkDialog canvas=canvas target=target /> })}
       </div>

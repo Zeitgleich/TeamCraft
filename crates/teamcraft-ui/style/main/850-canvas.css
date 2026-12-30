@@ -57,6 +57,40 @@
   flex: none;
 }
 
+.canvas-history-button > .icon {
+  display: none;
+}
+
+/* A phone: one row of tools that scrolls sideways, and the history as its icon at the end. With
+   the history open the tools are gone, so its button has room for the words. */
+:root[data-layout="compact"] .canvas-bar {
+  align-items: center;
+}
+
+:root[data-layout="compact"] .canvas-toolbar {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:root[data-layout="compact"] .canvas-toolbar > * {
+  flex: none;
+}
+
+:root[data-layout="compact"] .canvas-toolbar + .canvas-history-button {
+  padding-inline: var(--space-2);
+}
+
+:root[data-layout="compact"] .canvas-toolbar + .canvas-history-button > .icon {
+  display: block;
+}
+
+:root[data-layout="compact"] .canvas-toolbar + .canvas-history-button > .canvas-history-label {
+  display: none;
+}
+
 .canvas-note {
   margin: 0;
   font-size: var(--text-xs);
