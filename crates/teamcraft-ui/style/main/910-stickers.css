@@ -170,6 +170,7 @@
 .admin-sticker-add .field,
 .admin-sticker-edit .field {
   display: flex;
+  margin: 0;
   flex-direction: column;
   gap: 4px;
   min-width: 12rem;

@@ -61,8 +61,36 @@
   flex-direction: column;
 }
 
+/* A field and its explanation belong together; the next field stands apart. */
 .policy-group .field {
-  margin: 10px 0 0;
+  margin: var(--space-4) 0 0;
+}
+
+.policy-group > .field + .muted-text {
+  margin-top: var(--space-2);
+}
+
+.policy-group > .muted-text + :is(.btn, .checkbox, details) {
+  margin-top: var(--space-3);
+}
+
+.policy-group > .auth-alert {
+  margin-block: var(--space-3);
+}
+
+/* Beside a label with an explanation the box stands at the label. */
+.policy-group .checkbox {
+  align-items: flex-start;
+}
+
+.policy-group .checkbox > input:not([role="switch"]) {
+  margin-top: 4px;
+}
+
+/* Two digits need no field over the whole card. */
+.policy-group input:is([type="number"], [inputmode="numeric"]) {
+  width: 8rem;
+  max-width: 100%;
 }
 
 .field.inline {

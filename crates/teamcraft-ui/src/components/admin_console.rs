@@ -221,7 +221,7 @@ fn AdminNav(section: AdminSection, alerts: Memo<usize>) -> impl IntoView {
           class="input"
           type="search"
           autocomplete="off"
-          placeholder=move || i18n.t("admin-nav-search-placeholder")
+          placeholder=move || i18n.t("admin-search")
           prop:value=move || query.get()
           on:input=move |ev| query.set(event_target_value(&ev))
           on:keydown=move |ev| {

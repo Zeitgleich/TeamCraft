@@ -132,28 +132,32 @@ pub fn AuditSection() -> impl IntoView {
           <option value=entry.user.id.to_string() translate="no">{entry.user.display_name.clone()}</option>
         </For>
       </select>
-      <label for="audit-since">{move || i18n.t("audit-filter-since")}</label>
-      <input
-        id="audit-since"
-        class="input"
-        type="date"
-        prop:value=move || since.get()
-        on:change=move |ev| {
-          since.set(event_target_value(&ev));
-          apply();
-        }
-      />
-      <label for="audit-until">{move || i18n.t("audit-filter-until")}</label>
-      <input
-        id="audit-until"
-        class="input"
-        type="date"
-        prop:value=move || until.get()
-        on:change=move |ev| {
-          until.set(event_target_value(&ev));
-          apply();
-        }
-      />
+      <span class="toolbar-field">
+        <label for="audit-since">{move || i18n.t("audit-filter-since")}</label>
+        <input
+          id="audit-since"
+          class="input"
+          type="date"
+          prop:value=move || since.get()
+          on:change=move |ev| {
+            since.set(event_target_value(&ev));
+            apply();
+          }
+        />
+      </span>
+      <span class="toolbar-field">
+        <label for="audit-until">{move || i18n.t("audit-filter-until")}</label>
+        <input
+          id="audit-until"
+          class="input"
+          type="date"
+          prop:value=move || until.get()
+          on:change=move |ev| {
+            until.set(event_target_value(&ev));
+            apply();
+          }
+        />
+      </span>
       <span class="grow"></span>
       <PendingButton
         pending=exporting
