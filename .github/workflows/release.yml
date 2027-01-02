@@ -206,7 +206,7 @@ jobs:
           mkdir -p out
           echo "${IMAGE}:${VERSION}@${digest}" > "out/${NAME}.image"
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       # Keyless: the certificate names this workflow and the tag (cosign verify, release notes).
       - name: Sign the image
         env:
@@ -219,7 +219,7 @@ jobs:
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: true
       - name: SBOM of the image (SPDX)
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ env.IMAGE }}@${{ steps.digest.outputs.digest }}
           format: spdx-json
@@ -227,7 +227,7 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
       - name: SBOM of the image (CycloneDX)
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ${{ env.IMAGE }}@${{ steps.digest.outputs.digest }}
           format: cyclonedx-json
@@ -477,7 +477,7 @@ jobs:
           echo "::error::downloading the release files failed"
           exit 1
       - name: Source SBOM, SPDX (Cargo.lock and the Android/Gradle dependencies in the tree)
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: spdx-json
@@ -485,7 +485,7 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
       - name: Source SBOM, CycloneDX
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: cyclonedx-json
